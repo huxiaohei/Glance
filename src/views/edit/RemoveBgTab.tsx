@@ -1,6 +1,6 @@
 import { t, type MessageKey } from "../../i18n";
 import type { RemoveBgMemory } from "../../ipc/types";
-import { useEditUi } from "../../stores/editUi";
+import { tabUnsupported, useEditUi } from "../../stores/editUi";
 
 const hex = (rgb: readonly number[]) => `#${rgb.map((v) => v.toString(16).padStart(2, "0")).join("").toUpperCase()}`;
 
@@ -25,11 +25,14 @@ export default function RemoveBgTab() {
   const r = useEditUi((s) => s.removeBg);
   const hasAlpha = useEditUi((s) => s.opened?.hasAlpha === true);
   const bgColor = useEditUi((s) => s.bgColor);
+  const unsupported = useEditUi(tabUnsupported);
   const patch = (partial: Partial<RemoveBgMemory>) => useEditUi.getState().patch("removeBg", partial);
   const setMode = (mode: RemoveBgMemory["mode"]) => {
     if (r.mode === mode || (mode === "alpha" && !hasAlpha)) return;
     patch({ mode });
   };
+
+  if (unsupported) return <p className="edit-note">{t("edit.removeBg.unsupported")}</p>;
 
   return (
     <div className="edit-tab-body">

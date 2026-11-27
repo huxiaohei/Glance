@@ -2,7 +2,7 @@ import { useState, type MouseEvent } from "react";
 import { t, type MessageKey } from "../../i18n";
 import type { CropMemory, CropRatio, CropState } from "../../ipc/types";
 import { fitRatio, flip, orientedSize, ratioOf, resizeTo, rotate } from "../../lib/cropGeometry";
-import { useEditUi } from "../../stores/editUi";
+import { tabUnsupported, useEditUi } from "../../stores/editUi";
 
 /** 按下不把焦点移到按钮上：焦点留在页面，回车仍是“保存”命令。 */
 const keepFocus = (e: MouseEvent) => e.preventDefault();
@@ -83,6 +83,8 @@ export default function CropTab() {
   const mem = useEditUi((s) => s.crop);
   const cs = useEditUi((s) => s.cropState);
   const opened = useEditUi((s) => s.opened);
+  const unsupported = useEditUi(tabUnsupported);
+  if (unsupported) return <p className="edit-note">{t("edit.crop.unsupported")}</p>;
   if (!cs || !opened) return null;
   const dims = { w: opened.width, h: opened.height };
   const bounds = orientedSize(dims.w, dims.h, cs.quarterTurns);

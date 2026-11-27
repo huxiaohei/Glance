@@ -3,7 +3,7 @@ import { refreshPlan } from "../../app/batchMode";
 import { skipReasonText } from "../../app/batchToast";
 import { t, type MessageKey } from "../../i18n";
 import type { EditTab } from "../../ipc/types";
-import { compressUnsupported, useEditUi } from "../../stores/editUi";
+import { tabUnsupported, useEditUi } from "../../stores/editUi";
 import { useNav } from "../../stores/nav";
 import CompressTab from "./CompressTab";
 import { closeConfirmOverwrite } from "../../stores/confirmOverwrite";
@@ -42,7 +42,7 @@ function TabBody({ tab }: { tab: EditTab }) {
 function ErrorLine() {
   const saveError = useEditUi((s) => s.saveError);
   const previewError = useEditUi((s) => s.previewError);
-  const unsupported = useEditUi(compressUnsupported);
+  const unsupported = useEditUi(tabUnsupported);
   const text = saveError ?? (previewError !== null && !unsupported ? t("edit.err.preview") : null);
   if (text === null) return null;
   return (

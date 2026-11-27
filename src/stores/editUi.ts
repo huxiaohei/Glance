@@ -5,7 +5,7 @@ import type {
   PreviewResult, RemoveBgMemory,
 } from "../ipc/types";
 import { createPreviewScheduler } from "../lib/editPreview";
-import { noCompress } from "../lib/noCompress";
+import { tabAvailable } from "../lib/editAvailability";
 
 export interface EditUiState {
   status: "idle" | "opening" | "ready" | "saving";
@@ -82,10 +82,18 @@ export function inBatch(): boolean {
   return useEditUi.getState().batch !== null;
 }
 
-/** 源格式不支持压缩（GIF / BMP / HEIC / AVIF）且当前在压缩页：不能保存。 */
-export function compressUnsupported(s: Pick<EditUiState, "tab" | "opened">): boolean {
+/** 当前页签对这张图的源格式不可用（压缩、裁剪、去背景按 `tabAvailable`）：只显示说明，不能保存。 */
+export function tabUnsupported(s: Pick<EditUiState, "tab" | "opened">): boolean {
   const f = s.opened?.srcFormat;
-  return s.tab === "compress" && f !== undefined && noCompress(f);
+  return f !== undefined && !tabAvailable(f, s.tab);
+}
+
+/** 输出像素数上限，与后端 `MAX_PIXELS` 一致。 */
+export const MAX_OUTPUT_PIXELS = 100_000_000;
+
+/** 转格式页的预览结果超过输出像素上限（SVG 放得太大）：不能保存。 */
+export function outputTooLarge(s: Pick<EditUiState, "tab" | "result">): boolean {
+  return s.tab === "convert" && s.result !== null && s.result.width * s.result.height > MAX_OUTPUT_PIXELS;
 }
 
 /** 质量夹到后端接受的 1..=100（PNG 目标时滑块禁用，仍须带一个有效值）。 */
@@ -126,9 +134,9 @@ export function cropUnchanged(s: Pick<EditUiState, "tab" | "opened" | "cropState
   return s.tab === "crop" && s.opened !== null && s.cropState !== null && cropIsIdentity(s.cropState, s.opened);
 }
 
-/** 当前不能保存：压缩不支持，或裁剪未做改动。 */
-export function saveBlocked(s: Pick<EditUiState, "tab" | "opened" | "cropState">): boolean {
-  return compressUnsupported(s) || cropUnchanged(s);
+/** 当前不能保存：当前页签不支持这种格式、裁剪未做改动，或输出尺寸太大。 */
+export function saveBlocked(s: Pick<EditUiState, "tab" | "opened" | "cropState" | "result">): boolean {
+  return tabUnsupported(s) || cropUnchanged(s) || outputTooLarge(s);
 }
 
 const idle = {
@@ -214,7 +222,6 @@ export const useEditUi = create<EditUiState>()((set, get) => ({
       void editClose(opened.session).catch(() => {});
       return SUPERSEDED;
     }
-    const unavailable = noCompress(opened.srcFormat);
     const rememberedTab = memory?.tab ?? "compress";
     const session = opened.session;
     let bgColor = WHITE;
@@ -244,7 +251,7 @@ export const useEditUi = create<EditUiState>()((set, get) => ({
       set({
         status: "ready",
         opened,
-        tab: unavailable && wantedTab === "compress" ? "convert" : wantedTab,
+        tab: tabAvailable(opened.srcFormat, wantedTab) ? wantedTab : "convert",
         compress: memory?.compress ?? DEFAULT_COMPRESS,
         crop: memory?.crop ?? DEFAULT_CROP,
         removeBg: forceColor ? { ...removeBg, mode: "color" } : removeBg,

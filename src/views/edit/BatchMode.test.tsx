@@ -301,6 +301,18 @@ describe("批量模式", () => {
     expect([...useSelection.getState().ids]).toEqual([1, 3, 5]);
   });
 
+  it("convert_start_carries_svg_size", async () => {
+    await startBatchMode("convert");
+    act(() => useEditUi.getState().patch("convert", { svgSize: { kind: "longEdge", px: 2000 } }));
+    key("Enter");
+    await settle();
+    expect(batchStart).toHaveBeenCalledWith(
+      [1, 3, 5],
+      expect.objectContaining({ op: "convert", svgSize: { kind: "longEdge", px: 2000 } }),
+      expect.any(Function),
+    );
+  });
+
   it("esc_returns_to_grid_keeping_selection", async () => {
     await startBatchMode();
     key("Escape");

@@ -1,6 +1,6 @@
 import { t } from "../../i18n";
 import { formatBytes } from "../../lib/formatBytes";
-import { compressUnsupported, cropUnchanged, useEditUi } from "../../stores/editUi";
+import { tabUnsupported, cropUnchanged, useEditUi } from "../../stores/editUi";
 import { FORMAT_LABEL } from "./ConvertTab";
 
 /**
@@ -28,11 +28,12 @@ function SizeRow() {
   const opened = useEditUi((s) => s.opened);
   const result = useEditUi((s) => s.result);
   const tab = useEditUi((s) => s.tab);
-  const unsupported = useEditUi(compressUnsupported);
+  const unsupported = useEditUi(tabUnsupported);
   const cropSame = useEditUi(cropUnchanged);
   if (!opened) return null;
 
-  const crop = tab === "crop";
+  // 裁剪与 SVG 转格式：尺寸会变，两侧前面都带宽×高
+  const crop = tab === "crop" || (tab === "convert" && opened.srcFormat === "svg");
   const src = `${crop ? `${opened.width}×${opened.height} · ` : ""}${FORMAT_LABEL[opened.srcFormat]} · ${formatBytes(opened.fileSize)}`;
   const r = unsupported || cropSame || (tab === "removeBg" && result?.approx) ? null : result;
   let out = cropSame ? `${opened.width}×${opened.height} · —` : t("edit.size.computing");

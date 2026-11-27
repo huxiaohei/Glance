@@ -1,8 +1,8 @@
 import { save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { t } from "../i18n";
 import { editSave } from "../ipc/api";
-import type { EditParams, FileId, OutFormat, SaveMode, SaveReport, SrcFormat } from "../ipc/types";
-import { noCompress } from "../lib/noCompress";
+import type { EditOpened, EditParams, FileId, OutFormat, SaveMode, SaveReport, SrcFormat } from "../ipc/types";
+import { tabAvailable } from "../lib/editAvailability";
 import { useCatalog } from "../stores/catalog";
 import { currentParams, saveBlocked, useEditUi } from "../stores/editUi";
 import { topView, useNav } from "../stores/nav";
@@ -10,8 +10,6 @@ import { useSettings } from "../stores/settings";
 import { showToast, type ToastAction } from "../stores/toast";
 import { codeOf, errorText, undoLast } from "./fileOps";
 import { getSingleEntry, getSingleList, singleSource } from "./singleSource";
-
-export { noCompress };
 
 /** 保存后等新文件进列表的最长时间；等不到就停在原图。 */
 export const NAV_WAIT_MS = 3000;
@@ -23,17 +21,18 @@ const FAMILY: Record<OutFormat, { label: string; canonical: string; exts: string
 };
 
 /**
- * 输出格式，与后端 `out_format` 一致：转格式取目标格式；去背景一律 PNG；
- * 裁剪 JPEG / WebP 保持原格式，PNG / GIF / BMP 出 PNG，HEIC / AVIF 无透明出 JPEG、有透明出 PNG；
- * 压缩保持原格式，GIF / BMP / HEIC / AVIF 不能压缩，返回 null。
+ * 输出格式，与后端 `out_format` 一致：转格式取目标格式；去背景一律 PNG（SVG / PSD 不能去背景，null）；
+ * 裁剪 JPEG / WebP 保持原格式，PNG / GIF / BMP / TGA / TIFF 出 PNG，HEIC / AVIF 无透明出 JPEG、有透明出 PNG，SVG / PSD 不能裁剪（null）；
+ * 压缩保持原格式，除 PNG / JPEG / WebP 外都不能压缩，返回 null。
  */
 export function outFormatOf(src: SrcFormat, hasAlpha: boolean, params: EditParams): OutFormat | null {
   switch (params.op) {
     case "convert":
       return params.format;
     case "removeBg":
-      return "png";
+      return tabAvailable(src, "removeBg") ? "png" : null;
     case "crop":
+      if (!tabAvailable(src, "crop")) return null;
       if (src === "heif" || src === "avif") return hasAlpha ? "png" : "jpeg";
       return src === "jpeg" || src === "webp" ? src : "png";
     case "compress":
@@ -79,9 +78,11 @@ export function saveTarget(
   return { name: `${stem}${suffix}.${ext}`, filter: { name: fam.label, extensions } };
 }
 
-/** 回车与保存按钮的默认方式：按设置。 */
-function defaultMode(): SaveMode {
-  return useSettings.getState().settings.editSaveMode === "overwrite" ? { kind: "overwrite" } : { kind: "copy" };
+/** 回车与保存按钮的默认方式：按设置；设置为覆盖但这张图不能覆盖时按“另存副本”。 */
+export function defaultMode(opened: Pick<EditOpened, "overwriteAllowed">): SaveMode {
+  return useSettings.getState().settings.editSaveMode === "overwrite" && opened.overwriteAllowed
+    ? { kind: "overwrite" }
+    : { kind: "copy" };
 }
 
 /** 从点下保存到收尾（含另存对话框）：期间再来的保存一律忽略。 */
@@ -98,7 +99,7 @@ export async function saveEdit(mode?: SaveMode): Promise<void> {
   if (busy || s.status !== "ready" || s.opened === null || s.id === null || saveBlocked(s)) return;
   busy = true;
   try {
-    await run(mode ?? defaultMode());
+    await run(mode ?? defaultMode(s.opened));
   } finally {
     busy = false;
   }

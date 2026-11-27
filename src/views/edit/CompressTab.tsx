@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { t } from "../../i18n";
-import { compressUnsupported, useEditUi } from "../../stores/editUi";
+import { tabUnsupported, useEditUi } from "../../stores/editUi";
 
 const MAX_EDGE_MIN = 1;
 const MAX_EDGE_MAX = 65535;
@@ -55,7 +55,7 @@ function MaxEdgeInput({ value, disabled }: { value: number; disabled: boolean })
 export default function CompressTab() {
   const c = useEditUi((s) => s.compress);
   const srcFormat = useEditUi((s) => s.opened?.srcFormat);
-  const unsupported = useEditUi(compressUnsupported);
+  const unsupported = useEditUi(tabUnsupported);
   if (unsupported) return <p className="edit-note">{t("edit.compress.unsupported")}</p>;
   const patch = useEditUi.getState().patch;
   const isPng = srcFormat === "png";

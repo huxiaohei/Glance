@@ -8,7 +8,7 @@ import { useEditUi } from "../stores/editUi";
 import { topView, useNav } from "../stores/nav";
 import { DEFAULT_SETTINGS, useSettings } from "../stores/settings";
 import { useToast } from "../stores/toast";
-import { noCompress, outFormatOf, saveEdit, saveTarget } from "./editSave";
+import { outFormatOf, saveEdit, saveTarget } from "./editSave";
 
 vi.mock("../ipc/api");
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn(), save: vi.fn() }));
@@ -77,6 +77,13 @@ describe("saveEdit", () => {
     await editing();
     await saveEdit();
     expect(vi.mocked(editSave).mock.calls[0][2]).toEqual({ kind: "overwrite" });
+  });
+
+  it("default_overwrite_falls_back_to_copy", async () => {
+    useSettings.setState({ settings: { ...DEFAULT_SETTINGS, editSaveMode: "overwrite" } });
+    await editing({ srcFormat: "svg", overwriteAllowed: false });
+    await saveEdit();
+    expect(vi.mocked(editSave).mock.calls[0][2]).toEqual({ kind: "copy" });
   });
 
   it("navigates_after_entry_arrives", async () => {
@@ -215,7 +222,7 @@ describe("saveEdit", () => {
   });
 });
 
-describe("outFormatOf 与 noCompress", () => {
+describe("outFormatOf", () => {
   const compress = { op: "compress" as const, quality: 80, maxEdge: null, pngMode: "lossy" as const };
   const crop = { op: "crop" as const, rect: { x: 0, y: 0, w: 10, h: 10 }, quarterTurns: 0 as const, flipH: false, flipV: false };
   it("heif_avif_crop_and_compress", () => {
@@ -226,9 +233,18 @@ describe("outFormatOf 与 noCompress", () => {
     expect(outFormatOf("jpeg", true, crop)).toBe("jpeg");
     expect(outFormatOf("gif", false, compress)).toBeNull();
   });
-  it("no_compress_formats", () => {
-    for (const f of ["gif", "bmp", "heif", "avif"] as const) expect(noCompress(f)).toBe(true);
-    for (const f of ["png", "jpeg", "webp"] as const) expect(noCompress(f)).toBe(false);
+  it("new_formats", () => {
+    expect(outFormatOf("tga", false, crop)).toBe("png");
+    expect(outFormatOf("tiff", true, crop)).toBe("png");
+    expect(outFormatOf("svg", false, crop)).toBeNull();
+    expect(outFormatOf("psd", false, crop)).toBeNull();
+    const removeBg = { op: "removeBg" as const, mode: "alpha" as const, threshold: 16, below: true };
+    expect(outFormatOf("tga", true, removeBg)).toBe("png");
+    expect(outFormatOf("svg", true, removeBg)).toBeNull();
+    expect(outFormatOf("psd", true, removeBg)).toBeNull();
+    for (const f of ["tga", "tiff", "svg", "psd"] as const) expect(outFormatOf(f, false, compress)).toBeNull();
+    const convert = { op: "convert" as const, format: "webp" as const, quality: 80, fill: [255, 255, 255] as [number, number, number], svgSize: { kind: "scale" as const, scale: 1 as const } };
+    expect(outFormatOf("svg", false, convert)).toBe("webp");
   });
   it("heic_crop_names_jpg", () => {
     expect(saveTarget("IMG_1.heic", "heif", crop, false)).toEqual({

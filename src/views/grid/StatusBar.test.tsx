@@ -172,6 +172,17 @@ describe("StatusBar", () => {
       expect((screen.getByRole("button", { name: t("status.compress") }) as HTMLButtonElement).disabled).toBe(false);
     });
 
+    it("全选 TGA：“压缩”禁用；混选 PNG + TGA 可用", () => {
+      const e = (id: number, name: string) => ({ id, relPath: name, dir: "", name, size: 1, mtimeMs: 1 });
+      useCatalog.setState({ entries: new Map([[1, e(1, "a.tga")], [2, e(2, "b.TIFF")], [3, e(3, "c.png")]]) });
+      useSelection.getState().set({ ...selectOnly(1), ids: new Set([1, 2]), focus: 1 });
+      const { rerender } = render(<StatusBar total={3} />);
+      expect((screen.getByRole("button", { name: t("status.compress") }) as HTMLButtonElement).disabled).toBe(true);
+      act(() => useSelection.getState().set({ ...selectOnly(1), ids: new Set([1, 3]), focus: 1 }));
+      rerender(<StatusBar total={3} />);
+      expect((screen.getByRole("button", { name: t("status.compress") }) as HTMLButtonElement).disabled).toBe(false);
+    });
+
     it("选中的全在缺组件集合里：压缩、转格式都禁用并提示；E 不进入批量；有一张不在就可用", () => {
       useThumbs.setState({ unavailable: new Map([[1, "noCodec" as const], [2, "noCodec" as const]]) });
       useSelection.getState().set({ ...selectOnly(1), ids: new Set([1, 2]), focus: 1 });

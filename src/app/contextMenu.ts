@@ -1,6 +1,6 @@
 import { t } from "../i18n";
 import { fsRecentTargets } from "../ipc/api";
-import { allCodecNames } from "../lib/codecKind";
+import { allNoCompressNames } from "../lib/editAvailability";
 import { lastSegment } from "../lib/lastSegment";
 import { useAnimated } from "../stores/animated";
 import { useBasket } from "../stores/basket";
@@ -83,7 +83,7 @@ export function buildImageMenu(ctx: MenuCtx): MenuNode[] {
           ...commandItem("grid.open", single),
           ...(ctx.count >= 2
             ? [
-              ...commandItem("grid.batchCompress", !ctx.batchBusy && !ctx.unavailable && !allCodecNames(ctx.names ?? [])),
+              ...commandItem("grid.batchCompress", !ctx.batchBusy && !ctx.unavailable && !allNoCompressNames(ctx.names ?? [])),
               ...commandItem("grid.batchConvert", !ctx.batchBusy && !ctx.unavailable),
             ]
             : commandItem("grid.edit", single && !ctx.animated && !ctx.unavailable)),

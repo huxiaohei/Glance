@@ -6,7 +6,7 @@ import { t } from "../../i18n";
 import { useBasket } from "../../stores/basket";
 import { useBatch } from "../../stores/batch";
 import { useCatalog } from "../../stores/catalog";
-import { allCodecNames } from "../../lib/codecKind";
+import { allNoCompressNames } from "../../lib/editAvailability";
 import { gridHints } from "../../lib/keyHints";
 import { useSelection } from "../../stores/selection";
 import { unavailableTip } from "../../lib/unavailableTip";
@@ -44,11 +44,11 @@ function BatchButton({ id, label, busy, blocked = null }: { id: string; label: s
   );
 }
 
-/** 选中的图全是 HEIC / HEIF / AVIF：这些图不能压缩，“压缩”按钮置灰（混选时由后端跳过）。 */
-function useAllCodecSelected(): boolean {
+/** 选中的图全是不能压缩的格式（GIF / BMP / HEIC / HEIF / AVIF / SVG / TGA / TIFF / PSD）：“压缩”按钮置灰（混选时由后端跳过）。 */
+function useNoneCompressible(): boolean {
   const ids = useSelection((s) => s.ids);
   const entries = useCatalog((s) => s.entries);
-  return useMemo(() => allCodecNames([...ids].map((id) => entries.get(id)?.name ?? "")), [ids, entries]);
+  return useMemo(() => allNoCompressNames([...ids].map((id) => entries.get(id)?.name ?? "")), [ids, entries]);
 }
 
 /** 选中的图全都不能显示（缺系统解码组件或没有预览图）：压缩、转格式都置灰；返回说明文字，否则 null。 */
@@ -78,7 +78,7 @@ export default function StatusBar({ total }: { total: number }) {
   const showHints = useSettings((s) => s.settings.showKeyHints);
   const notInBasket = useSelectedNotInBasket();
   const busy = useBatch((s) => s.progress !== null);
-  const noneCompressible = useAllCodecSelected();
+  const noneCompressible = useNoneCompressible();
   const codecTip = useUnavailableTip();
   return (
     <div className="status-bar">

@@ -2,7 +2,7 @@ import { useEffect, useRef, type MouseEvent } from "react";
 import { exitBatch, runBatch } from "../../app/batchMode";
 import { saveEdit } from "../../app/editSave";
 import { t } from "../../i18n";
-import { compressUnsupported, cropUnchanged, useEditUi } from "../../stores/editUi";
+import { cropUnchanged, outputTooLarge, tabUnsupported, useEditUi } from "../../stores/editUi";
 import { useSettings } from "../../stores/settings";
 import { useConfirmOverwrite } from "../../stores/confirmOverwrite";
 import { setSaveMenuOpen, useSaveMenu } from "../../stores/saveMenu";
@@ -45,13 +45,17 @@ export default function SaveBar() {
 function SingleSaveBar() {
   const mode = useSettings((s) => s.settings.editSaveMode);
   const status = useEditUi((s) => s.status);
-  const unsupported = useEditUi(compressUnsupported);
+  const unsupported = useEditUi(tabUnsupported);
   const unchanged = useEditUi(cropUnchanged);
+  const tooLarge = useEditUi(outputTooLarge);
+  // 后端按内容算出的能否覆盖（SVG / PSD / 多页 TIFF 为假）：不能时没有“覆盖原图”，主按钮永远是“另存副本”
+  const canOverwrite = useEditUi((s) => s.opened?.overwriteAllowed !== false);
   const menuOpen = useSaveMenu((s) => s.open);
   const setMenuOpen = setSaveMenuOpen;
   const root = useRef<HTMLDivElement>(null);
   const saving = status === "saving";
-  const disabled = status !== "ready" || unsupported || unchanged;
+  const disabled = status !== "ready" || unsupported || unchanged || tooLarge;
+  const overwriteDefault = mode === "overwrite" && canOverwrite;
 
   // 卸下（退出编辑）时收起
   useEffect(() => () => setSaveMenuOpen(false), []);
@@ -70,14 +74,16 @@ function SingleSaveBar() {
     setMenuOpen(false);
     run();
   };
-  const other =
-    mode === "copy"
-      ? { label: t("edit.save.overwrite"), run: () => useConfirmOverwrite.setState({ open: true }) }
-      : { label: t("edit.save.copy"), run: () => void saveEdit({ kind: "copy" }) };
+  const other = !canOverwrite
+    ? null
+    : overwriteDefault
+      ? { label: t("edit.save.copy"), run: () => void saveEdit({ kind: "copy" }) }
+      : { label: t("edit.save.overwrite"), run: () => useConfirmOverwrite.setState({ open: true }) };
 
   return (
     <>
       {unchanged && <p className="edit-note edit-unchanged">{t("edit.crop.unchanged")}</p>}
+      {tooLarge && <p className="edit-note edit-unchanged">{t("edit.convert.tooLarge")}</p>}
       <div className="edit-savebar" ref={root}>
         <div className="edit-split">
           <button
@@ -87,7 +93,7 @@ function SingleSaveBar() {
             onMouseDown={keepFocus}
             onClick={() => void saveEdit()}
           >
-            {saving ? t("edit.save.saving") : t(mode === "overwrite" ? "edit.save.overwrite" : "edit.save.copy")}
+            {saving ? t("edit.save.saving") : t(overwriteDefault ? "edit.save.overwrite" : "edit.save.copy")}
           </button>
           <button
             type="button"
@@ -106,9 +112,11 @@ function SingleSaveBar() {
           </button>
           {menuOpen && !disabled && (
             <div className="edit-menu" role="menu">
-              <button type="button" role="menuitem" onMouseDown={keepFocus} onClick={() => pick(other.run)}>
-                {other.label}
-              </button>
+              {other && (
+                <button type="button" role="menuitem" onMouseDown={keepFocus} onClick={() => pick(other.run)}>
+                  {other.label}
+                </button>
+              )}
               <button
                 type="button"
                 role="menuitem"

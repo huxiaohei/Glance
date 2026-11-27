@@ -17,7 +17,7 @@ vi.mock("../ipc/api", () => ({
   editResultUrl: (s: number, r: number) => `u/${s}/${r}`,
 }));
 
-const { useEditUi, currentParams, cropIsIdentity, compressUnsupported } = await import("./editUi");
+const { useEditUi, currentParams, cropIsIdentity, tabUnsupported } = await import("./editUi");
 
 const memory = (tab: EditParamsMemory["tab"] = "compress"): EditParamsMemory => ({
   tab,
@@ -62,9 +62,37 @@ describe("useEditUi", () => {
     await useEditUi.getState().open(7);
     const s = useEditUi.getState();
     expect(s.tab).toBe("convert");
-    expect(compressUnsupported({ tab: "compress", opened: s.opened })).toBe(true);
-    expect(compressUnsupported(s)).toBe(false);
+    expect(tabUnsupported({ tab: "compress", opened: s.opened })).toBe(true);
+    expect(tabUnsupported(s)).toBe(false);
     s.close();
+  });
+
+  it("svg_lands_on_convert", async () => {
+    editParamsGet.mockResolvedValue(memory("crop"));
+    editOpen.mockResolvedValue(opened(1, "svg"));
+    await useEditUi.getState().open(7);
+    const s = useEditUi.getState();
+    expect(s.tab).toBe("convert");
+    expect(tabUnsupported({ tab: "crop", opened: s.opened })).toBe(true);
+    expect(tabUnsupported({ tab: "removeBg", opened: s.opened })).toBe(true);
+    expect(tabUnsupported(s)).toBe(false);
+    s.close();
+  });
+
+  it("tga_keeps_crop", async () => {
+    editParamsGet.mockResolvedValue(memory("crop"));
+    editOpen.mockResolvedValue(opened(1, "tga"));
+    await useEditUi.getState().open(7);
+    expect(useEditUi.getState().tab).toBe("crop");
+    useEditUi.getState().close();
+  });
+
+  it("fixed_unavailable_tab_falls_to_convert", async () => {
+    editParamsGet.mockResolvedValue(memory("compress"));
+    editOpen.mockResolvedValue(opened(1, "psd"));
+    await useEditUi.getState().open(7, { tab: "removeBg" });
+    expect(useEditUi.getState().tab).toBe("convert");
+    useEditUi.getState().close();
   });
 
   it("open_keeps_remembered_tab_for_jpeg", async () => {
