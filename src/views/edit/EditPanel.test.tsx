@@ -338,10 +338,10 @@ describe("编辑面板", () => {
 
   it("unsupported_preview_error_does_not_follow_to_crop_tab", async () => {
     await editing({ srcFormat: "gif" });
-    vi.mocked(editPreview).mockRejectedValue("unsupported");
+    // 压缩页对 GIF 不发预览（不可用），错误码由状态直接放上去
     fireEvent.click(screen.getByRole("tab", { name: t("edit.tab.compress") }));
     await settle();
-    expect(useEditUi.getState().previewError).toBe("unsupported");
+    act(() => useEditUi.setState({ previewError: "unsupported" }));
     fireEvent.click(screen.getByRole("tab", { name: t("edit.tab.crop") }));
     await settle();
     expect(screen.queryByText(t("edit.err.preview"))).toBeNull();

@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { useEditUi } from "../../stores/editUi";
+import { tabUnsupported, useEditUi } from "../../stores/editUi";
 import "./edit.css";
 
 /**
@@ -13,7 +13,7 @@ import "./edit.css";
 export default function EditLayer({ onEl }: { onEl(el: HTMLDivElement | null): void }) {
   const resultUrl = useEditUi((s) => s.resultUrl);
   const showOriginal = useEditUi((s) => s.showOriginal);
-  const cropping = useEditUi((s) => s.tab === "crop");
+  const cropping = useEditUi((s) => s.tab === "crop" && !tabUnsupported(s));
   const checker = useEditUi((s) => s.tab === "removeBg");
   // 已加载完成、正在显示的结果地址
   const [current, setCurrent] = useState<string | null>(null);

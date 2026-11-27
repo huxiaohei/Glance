@@ -111,7 +111,8 @@ async function run(requested: SaveMode): Promise<void> {
   const srcId = start.id!;
   const params = currentParams(start);
 
-  let mode = requested;
+  // 防御：不能覆盖的图（SVG / PSD / 多页 TIFF）按“另存副本”，不依赖界面已经挡住
+  let mode: SaveMode = requested.kind === "overwrite" && !start.opened!.overwriteAllowed ? { kind: "copy" } : requested;
   if (requested.kind === "saveAs") {
     const { name, filter } = saveTarget(getSingleEntry(srcId)?.name ?? "image", start.opened!.srcFormat, params, start.opened!.hasAlpha);
     let picked: string | null;

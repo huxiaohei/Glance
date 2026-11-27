@@ -566,6 +566,17 @@ describe("Stage 去背景吸管", () => {
     expect(pick).not.toHaveBeenCalled();
   });
 
+  it("SVG 在裁剪页与去背景页：不显示裁剪舞台，不取色", () => {
+    editing({ tab: "removeBg" });
+    const { container } = render(<Stage id={1} preloader={preloader} />);
+    act(() => useEditUi.setState({ opened: { ...useEditUi.getState().opened!, srcFormat: "svg" } }));
+    expect(box(container).classList.contains("is-picking")).toBe(false);
+    act(() => useEditUi.setState({ tab: "crop", cropState: { rect: { x: 0, y: 0, w: 10, h: 10 }, quarterTurns: 0, flipH: false, flipV: false } }));
+    expect(container.querySelector(".crop-stage")).toBeNull();
+    act(() => useEditUi.setState({ opened: { ...useEditUi.getState().opened!, srcFormat: "png" } }));
+    expect(container.querySelector(".crop-stage")).not.toBeNull();
+  });
+
   it("不在编辑中不取色", () => {
     const { container } = render(<Stage id={1} preloader={preloader} />);
     tap(container, 10, 5);

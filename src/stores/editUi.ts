@@ -88,12 +88,12 @@ export function tabUnsupported(s: Pick<EditUiState, "tab" | "opened">): boolean 
   return f !== undefined && !tabAvailable(f, s.tab);
 }
 
-/** 输出像素数上限，与后端 `MAX_PIXELS` 一致。 */
-export const MAX_OUTPUT_PIXELS = 100_000_000;
-
-/** 转格式页的预览结果超过输出像素上限（SVG 放得太大）：不能保存。 */
-export function outputTooLarge(s: Pick<EditUiState, "tab" | "result">): boolean {
-  return s.tab === "convert" && s.result !== null && s.result.width * s.result.height > MAX_OUTPUT_PIXELS;
+/**
+ * 转格式页的预览被后端以 "tooLarge" 拒绝（SVG 输出超过像素上限）：不能保存。
+ * 后端不会返回超限的结果，只会拒绝这次预览，所以看错误码而不是结果尺寸。
+ */
+export function outputTooLarge(s: Pick<EditUiState, "tab" | "previewError">): boolean {
+  return s.tab === "convert" && s.previewError === "tooLarge";
 }
 
 /** 质量夹到后端接受的 1..=100（PNG 目标时滑块禁用，仍须带一个有效值）。 */
@@ -135,7 +135,7 @@ export function cropUnchanged(s: Pick<EditUiState, "tab" | "opened" | "cropState
 }
 
 /** 当前不能保存：当前页签不支持这种格式、裁剪未做改动，或输出尺寸太大。 */
-export function saveBlocked(s: Pick<EditUiState, "tab" | "opened" | "cropState" | "result">): boolean {
+export function saveBlocked(s: Pick<EditUiState, "tab" | "opened" | "cropState" | "previewError">): boolean {
   return tabUnsupported(s) || cropUnchanged(s) || outputTooLarge(s);
 }
 
@@ -172,7 +172,8 @@ function memoryOf(s: EditUiState): EditParamsMemory {
  */
 function refresh(get: () => EditUiState, set: (p: Partial<EditUiState>) => void): void {
   if (scheduler === null) return;
-  if (cropUnchanged(get())) {
+  // 当前页签对这种格式不可用（如 SVG 的裁剪、去背景）：不发预览
+  if (tabUnsupported(get()) || cropUnchanged(get())) {
     scheduler.cancel();
     if (get().result !== null || get().resultUrl !== null) set({ result: null, resultUrl: null });
     return;
@@ -269,7 +270,9 @@ export const useEditUi = create<EditUiState>()((set, get) => ({
       },
       onError: (err) => {
         if (get().opened?.session !== session) return;
-        set({ previewError: typeof err === "string" ? err : "encode" });
+        const code = typeof err === "string" ? err : "encode";
+        // 输出太大：后端保留上一张图，这里丢掉旧结果，免得底栏显示旧尺寸
+        set(code === "tooLarge" ? { previewError: code, result: null, resultUrl: null } : { previewError: code });
       },
     });
     refresh(get, set);
@@ -307,7 +310,9 @@ export const useEditUi = create<EditUiState>()((set, get) => ({
 
   patch(tab, partial) {
     // 各页的记忆各存一份；PatchMap 保证 partial 与 tab 对得上。
-    set((s) => ({ [tab]: { ...s[tab], ...partial }, saveError: null }) as Partial<EditUiState>);
+    // SVG 输出尺寸一变，旧结果的尺寸就不是新输出的了：先清掉，等新结果（期间底栏显示“计算中”）
+    const staleResult = tab === "convert" && "svgSize" in partial ? { result: null } : {};
+    set((s) => ({ [tab]: { ...s[tab], ...partial }, saveError: null, ...staleResult }) as Partial<EditUiState>);
     if (tab === "removeBg" && "mode" in partial) rememberedBgMode = null;
     // 裁剪的记忆（比例等）不进参数；框的变化都走 setCropState
     if (tab !== "crop" && get().tab === tab) refresh(get, set);

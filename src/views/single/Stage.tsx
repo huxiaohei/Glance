@@ -7,7 +7,7 @@ import { glanceUrl } from "../../lib/glanceUrl";
 import { markSwitchPainted } from "../../lib/perfMarks";
 import type { Size } from "../../lib/viewport";
 import { useSingleEntry } from "../../app/singleSource";
-import { useEditUi } from "../../stores/editUi";
+import { tabUnsupported, useEditUi } from "../../stores/editUi";
 import { useThumbs } from "../../stores/thumbs";
 import CropStage from "../edit/CropStage";
 import EditLayer from "../edit/EditLayer";
@@ -66,11 +66,11 @@ export default function Stage({ id, preloader, children }: { id: FileId; preload
   // 编辑模式中：结果图层叠在原图之上，跟随同一个视口
   const editing = useEditUi((s) => s.status !== "idle" && s.id === id);
   // 裁剪页：CropStage 盖住画面，固定适应窗口
-  const cropping = useEditUi((s) => s.status !== "idle" && s.id === id && s.tab === "crop" && s.opened !== null);
+  const cropping = useEditUi((s) => s.status !== "idle" && s.id === id && s.tab === "crop" && s.opened !== null && !tabUnsupported(s));
   const [overlay, setOverlay] = useState<HTMLDivElement | null>(null);
   // 去背景“按颜色”：单击画面取背景色（吸管）
   const picking = useEditUi(
-    (s) => s.status !== "idle" && s.id === id && s.opened !== null && s.tab === "removeBg" && s.removeBg.mode === "color",
+    (s) => s.status !== "idle" && s.id === id && s.opened !== null && s.tab === "removeBg" && !tabUnsupported(s) && s.removeBg.mode === "color",
   );
 
   const w = entry?.width;

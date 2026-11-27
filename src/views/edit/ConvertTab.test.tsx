@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { t } from "../../i18n";
 import { editClose, editOpen, editParamsGet, editPreview } from "../../ipc/api";
 import type { EditOpened, PreviewResult } from "../../ipc/types";
+import { useCatalog } from "../../stores/catalog";
 import { useEditUi } from "../../stores/editUi";
 import { DEFAULT_SETTINGS, useSettings } from "../../stores/settings";
 import ConvertTab from "./ConvertTab";
@@ -74,9 +75,53 @@ describe("ConvertTab 的 SVG 输出尺寸", () => {
   });
 
   it("too_large_blocks_save", async () => {
-    await mount({}, { width: 16000, height: 8000 });
-    expect(screen.getByText(t("edit.convert.tooLarge"))).toBeTruthy();
+    vi.mocked(editOpen).mockResolvedValue(opened());
+    vi.mocked(editPreview).mockRejectedValue("tooLarge");
+    await act(() => useEditUi.getState().open(2, { tab: "convert" }));
+    render(<><ConvertTab /><SizeFooter /><SaveBar /></>);
+    await settle();
+    expect(screen.getAllByText(t("edit.convert.tooLarge")).length).toBeGreaterThan(0);
     expect((screen.getByRole("button", { name: t("edit.save.copy") }) as HTMLButtonElement).disabled).toBe(true);
+    expect(useEditUi.getState().result).toBeNull();
+  });
+
+  it("svg_size_change_clears_stale_result", async () => {
+    await mount({}, { width: 200, height: 100 });
+    expect(useEditUi.getState().result).not.toBeNull();
+    let release: (r: PreviewResult) => void = () => {};
+    vi.mocked(editPreview).mockImplementation(() => new Promise<PreviewResult | null>((r) => (release = r)));
+    await act(async () => { fireEvent.click(screen.getByRole("radio", { name: "3×" })); });
+    expect(useEditUi.getState().result).toBeNull();
+    expect(screen.queryByText(/200×100/)).toBeNull();
+    release(result({ rev: 99 }));
+  });
+
+  it("long_edge_input_ignores_invalid_and_resets_on_blur", async () => {
+    await mount();
+    await act(async () => { fireEvent.click(screen.getByRole("radio", { name: t("edit.convert.custom") })); });
+    const input = screen.getByRole("spinbutton", { name: t("edit.convert.svgSize") }) as HTMLInputElement;
+    const before = useEditUi.getState().convert.svgSize;
+    for (const bad of ["", "0", "1.5"]) {
+      await act(async () => { fireEvent.change(input, { target: { value: bad } }); });
+      expect(useEditUi.getState().convert.svgSize, bad).toEqual(before);
+    }
+    await act(async () => { fireEvent.blur(input); });
+    expect(input.value).toBe(String((before as { px: number }).px));
+  });
+
+  it("batch_selection_with_svg_shows_row_even_if_current_is_png", async () => {
+    useCatalog.getState().reset();
+    useCatalog.getState().begin({ generation: 1, path: "/p", name: "p", recursive: true, focus: null });
+    useCatalog.getState().apply({ type: "batch", generation: 1, entries: [
+      { id: 1, size: 1, mtimeMs: 1, relPath: "a.png" }, { id: 2, size: 1, mtimeMs: 1, relPath: "b.SVG" },
+    ] });
+    await mount({ srcFormat: "png" });
+    expect(screen.queryByText(t("edit.convert.svgSize"))).toBeNull();
+    act(() => useEditUi.setState({ batch: { ids: [1, 2], plan: null } }));
+    expect(screen.getByText(t("edit.convert.svgSize"))).toBeTruthy();
+    act(() => useEditUi.setState({ batch: { ids: [1], plan: null } }));
+    expect(screen.queryByText(t("edit.convert.svgSize"))).toBeNull();
+    act(() => useEditUi.setState({ batch: null }));
   });
 
   it("not_too_large_at_limit", async () => {

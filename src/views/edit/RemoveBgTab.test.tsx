@@ -36,6 +36,14 @@ const slider = (name: string) => screen.getByRole("slider", { name }) as HTMLInp
 beforeEach(() => patch.mockClear());
 afterEach(() => act(() => useEditUi.setState(initial, true)));
 
+describe("去背景页签不可用", () => {
+  it("svg_shows_unsupported_note", () => {
+    act(() => useEditUi.setState({ status: "ready", id: 2, tab: "removeBg", opened: opened({ srcFormat: "svg" }) }));
+    render(<RemoveBgTab />);
+    expect(screen.getByText(t("edit.removeBg.unsupported"))).toBeTruthy();
+  });
+});
+
 describe("去背景页签", () => {
   it("mode_switch_patches_remove_bg", () => {
     setup();

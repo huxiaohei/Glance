@@ -86,6 +86,12 @@ describe("saveEdit", () => {
     expect(vi.mocked(editSave).mock.calls[0][2]).toEqual({ kind: "copy" });
   });
 
+  it("explicit_overwrite_downgrades_to_copy_when_not_allowed", async () => {
+    await editing({ srcFormat: "psd", overwriteAllowed: false });
+    await saveEdit({ kind: "overwrite" });
+    expect(vi.mocked(editSave).mock.calls[0][2]).toEqual({ kind: "copy" });
+  });
+
   it("navigates_after_entry_arrives", async () => {
     await editing();
     await saveEdit();

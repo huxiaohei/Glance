@@ -79,6 +79,21 @@ describe("useEditUi", () => {
     s.close();
   });
 
+  it("svg_unsupported_tabs_send_no_preview", async () => {
+    editParamsGet.mockResolvedValue(memory("convert"));
+    editOpen.mockResolvedValue(opened(1, "svg"));
+    await useEditUi.getState().open(7);
+    await vi.advanceTimersByTimeAsync(500);
+    editPreview.mockClear();
+    useEditUi.getState().setTab("removeBg");
+    await vi.advanceTimersByTimeAsync(500);
+    useEditUi.getState().setTab("crop");
+    await vi.advanceTimersByTimeAsync(500);
+    expect(editPreview).not.toHaveBeenCalled();
+    expect(useEditUi.getState().result).toBeNull();
+    useEditUi.getState().close();
+  });
+
   it("tga_keeps_crop", async () => {
     editParamsGet.mockResolvedValue(memory("crop"));
     editOpen.mockResolvedValue(opened(1, "tga"));

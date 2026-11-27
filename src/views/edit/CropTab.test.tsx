@@ -27,6 +27,14 @@ afterEach(() => {
 const cs = () => useEditUi.getState().cropState!;
 const btn = (name: string) => screen.getByRole("button", { name });
 
+describe("CropTab 不可用", () => {
+  it("svg_shows_unsupported_note", () => {
+    useEditUi.setState({ opened: { ...opened, srcFormat: "svg" } });
+    render(<CropTab />);
+    expect(screen.getByText(t("edit.crop.unsupported"))).toBeTruthy();
+  });
+});
+
 describe("CropTab", () => {
   it("比例预设：记住选择并在当前中心放下最大框", () => {
     render(<CropTab />);

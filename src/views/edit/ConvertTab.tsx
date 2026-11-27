@@ -1,6 +1,7 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { t } from "../../i18n";
 import type { OutFormat, SrcFormat, SvgSize } from "../../ipc/types";
+import { useCatalog } from "../../stores/catalog";
 import { useEditUi } from "../../stores/editUi";
 import { QualitySlider } from "./CompressTab";
 
@@ -87,11 +88,24 @@ function SvgSizeRow({ size, width, height }: { size: SvgSize; width: number; hei
   );
 }
 
+/** 批量模式且选中的图里有 `.svg`（按名字）。 */
+function useBatchHasSvg(): boolean {
+  const ids = useEditUi((s) => s.batch?.ids ?? null);
+  const entries = useCatalog((s) => s.entries);
+  return useMemo(
+    () => ids !== null && ids.some((id) => entries.get(id)?.name.toLowerCase().endsWith(".svg") === true),
+    [ids, entries],
+  );
+}
+
 /** 转格式页：目标格式、质量（PNG 时禁用）；SVG 多一行输出尺寸；目标为 JPG 且原图有透明通道时出现背景填充色。 */
 export default function ConvertTab() {
   const v = useEditUi((s) => s.convert);
   const hasAlpha = useEditUi((s) => s.opened?.hasAlpha === true);
-  const svg = useEditUi((s) => (s.opened?.srcFormat === "svg" ? s.opened : null));
+  const opened = useEditUi((s) => s.opened);
+  // 批量模式：选中的图里有 SVG 就显示（整批共用一个输出尺寸），不只看当前预览的这张
+  const batchHasSvg = useBatchHasSvg();
+  const showSvg = opened?.srcFormat === "svg" || batchHasSvg;
   const patch = useEditUi.getState().patch;
   const custom = !same(v.fill, WHITE) && !same(v.fill, BLACK);
 
@@ -108,7 +122,7 @@ export default function ConvertTab() {
           ))}
         </div>
       </div>
-      {svg && <SvgSizeRow size={v.svgSize} width={svg.width} height={svg.height} />}
+      {showSvg && <SvgSizeRow size={v.svgSize} width={opened?.width ?? 1} height={opened?.height ?? 1} />}
       <QualitySlider value={v.quality} disabled={v.format === "png"} onChange={(quality) => patch("convert", { quality })} />
       {v.format === "jpeg" && hasAlpha && (
         <div className="edit-row" role="radiogroup" aria-label={t("edit.fill")}>

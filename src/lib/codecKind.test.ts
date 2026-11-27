@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { allCodecNames, codecKindOf } from "./codecKind";
+import { codecKindOf } from "./codecKind";
 
 describe("codecKindOf", () => {
   it("按扩展名认 heif 与 avif，不分大小写", () => {
@@ -13,13 +13,5 @@ describe("codecKindOf", () => {
     expect(codecKindOf("noext")).toBeNull();
     expect(codecKindOf("heic")).toBeNull();
     expect(codecKindOf(".heic")).toBeNull();
-  });
-});
-
-describe("allCodecNames", () => {
-  it("全部是 heif / avif 才为真，空列表为假", () => {
-    expect(allCodecNames(["a.heic", "b.avif"])).toBe(true);
-    expect(allCodecNames(["a.heic", "c.jpg"])).toBe(false);
-    expect(allCodecNames([])).toBe(false);
   });
 });
