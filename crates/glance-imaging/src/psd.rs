@@ -444,6 +444,17 @@ pub fn slim<R: Read + Seek>(r: &mut R, file_len: u64) -> Result<Vec<u8>, Imaging
     Ok(out)
 }
 
+/// 只看文件头的宽高（目录扫描用，不读资源段）：签名 `8BPS`、版本 1，宽高须在 1..=30000，
+/// 与解码时的文件头检查一致。`header` 至少 22 字节，否则 None。
+pub fn dims(header: &[u8]) -> Option<(u32, u32)> {
+    let h = header.get(..22)?;
+    if &h[..4] != b"8BPS" || be16(&h[4..]) != 1 {
+        return None;
+    }
+    let (height, width) = (be32(&h[14..]), be32(&h[18..]));
+    ((1..=MAX_DIM).contains(&width) && (1..=MAX_DIM).contains(&height)).then_some((width, height))
+}
+
 /// 只读文件头、色彩模式数据、资源段与图层段开头 10 字节，不读合成图。
 /// 文件头或资源段读不出时返回 None；图层段读不出时 `has_alpha` 为 None。
 pub fn probe<R: Read + Seek>(r: &mut R, file_len: u64) -> Option<PsdInfo> {
@@ -674,6 +685,30 @@ fn to_u8(src: &[u8], depth: u16, out: &mut [u8]) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn dims_reads_header_only() {
+        let mut h = b"8BPS\0\x01\0\0\0\0\0\0\0\x03".to_vec();
+        h.extend(200u32.to_be_bytes());
+        h.extend(300u32.to_be_bytes());
+        assert_eq!(super::dims(&h), Some((300, 200)));
+        assert_eq!(super::dims(&h[..21]), None);
+        let mut psb = h.clone();
+        psb[5] = 2;
+        assert_eq!(super::dims(&psb), None);
+        let mut sig = h.clone();
+        sig[0] = b'X';
+        assert_eq!(super::dims(&sig), None);
+        for (hh, ww) in [(0u32, 300u32), (200, 0), (30001, 300), (200, 30001)] {
+            let mut b = h.clone();
+            b[14..18].copy_from_slice(&hh.to_be_bytes());
+            b[18..22].copy_from_slice(&ww.to_be_bytes());
+            assert_eq!(super::dims(&b), None, "{hh}x{ww}");
+        }
+        let mut max = h.clone();
+        max[14..18].copy_from_slice(&30000u32.to_be_bytes());
+        assert_eq!(super::dims(&max), Some((300, 30000)));
+    }
+
     use super::*;
     use crate::testkit::{self, PsdSpec};
     use std::io::{Cursor, Read, Seek, SeekFrom};

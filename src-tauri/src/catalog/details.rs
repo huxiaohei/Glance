@@ -96,7 +96,8 @@ pub fn display_size(path: &Path) -> Option<(u32, u32)> {
             return tga_of(&peek).map(|t| (t.width, t.height));
         }
         Some(SrcFormat::Psd) => {
-            return glance_imaging::psd::probe(&mut r, len).map(|i| (i.width, i.height));
+            // 目录扫描对每张图都要调：只看文件头，不读资源段
+            return glance_imaging::psd::dims(&peek);
         }
         Some(SrcFormat::Svg) => {
             if len > SVG_MAX {
@@ -187,49 +188,8 @@ pub enum ImageStatus {
     Broken,
 }
 
-/// TIFF 是否多页：读第一个 IFD 的条目数，跳到其后的“下一个 IFD 偏移”字段，非 0 即多页；
-/// 偏移指向文件之外也算单页（不跟进后续 IFD）。从读源开头读起，支持 BigTIFF。
-/// 不是 TIFF、文件头或第一个 IFD 读不出（含条目数大到超出文件）返回 None。
-pub fn tiff_multi_page<R: Read + Seek>(r: &mut R) -> Option<bool> {
-    let len = r.seek(SeekFrom::End(0)).ok()?;
-    r.seek(SeekFrom::Start(0)).ok()?;
-    let le = match &read_uint(r, 2, true)?.to_le_bytes()[..2] {
-        b"II" => true,
-        b"MM" => false,
-        _ => return None,
-    };
-    // (偏移字节数, 条目数字节数, 每项字节数)
-    let (off, cnt, entry) = match read_uint(r, 2, le)? {
-        42 => (4, 2, 12),
-        // BigTIFF：其后是偏移字节数（8）与保留的 0
-        43 if read_uint(r, 4, le)? == 8 => (8, 8, 20),
-        _ => return None,
-    };
-    let ifd = read_uint(r, off, le)?;
-    r.seek(SeekFrom::Start(ifd)).ok()?;
-    let n = read_uint(r, cnt, le)?;
-    let field = ifd
-        .checked_add(cnt as u64)?
-        .checked_add(n.checked_mul(entry)?)?;
-    if field.checked_add(off as u64)? > len {
-        return None;
-    }
-    r.seek(SeekFrom::Start(field)).ok()?;
-    let next = read_uint(r, off, le)?;
-    Some(next != 0 && next.checked_add(cnt as u64).is_some_and(|end| end <= len))
-}
-
-/// 读 n（≤ 8）字节的无符号整数。
-fn read_uint(r: &mut impl Read, n: usize, le: bool) -> Option<u64> {
-    let mut b = [0u8; 8];
-    r.read_exact(&mut b[..n]).ok()?;
-    let b = &b[..n];
-    Some(if le {
-        b.iter().rev().fold(0, |v, &x| (v << 8) | u64::from(x))
-    } else {
-        b.iter().fold(0, |v, &x| (v << 8) | u64::from(x))
-    })
-}
+/// TIFF 是否多页，见 [`glance_imaging::tiffhead::tiff_multi_page`]（编辑会话据此决定能否覆盖）。
+pub use glance_imaging::tiffhead::tiff_multi_page;
 
 /// 判断一张加载失败的图为什么失败。文件头是 HEIF / AVIF 且组件已知缺失 → NoCodec（不再试解）；
 /// 否则经 [`read_image`] 读出后试解一次（长边 64）：NoCodec → NoCodec（并记下缺失），
@@ -1647,26 +1607,25 @@ mod tests {
     }
 
     #[test]
-    fn tiff_multi_page_flag() {
+    fn display_size_of_psd_reads_only_the_header() {
+        use glance_imaging::psd::PsdMode;
+        // 资源段声明 16 MB、文件在段长字段之后就结束：目录扫描只看文件头，照样给出宽高
+        let full = psd_spec(PsdMode::Rgb, 8, true);
+        let color_len = u32::from_be_bytes(full[26..30].try_into().unwrap()) as usize;
+        let res_at = 30 + color_len;
+        let mut b = full[..res_at + 4].to_vec();
+        b[res_at..res_at + 4].copy_from_slice(&(16u32 << 20).to_be_bytes());
+        let tmp = tempfile::tempdir().unwrap();
+        let p = write(tmp.path(), "big-res.psd", &b);
+        assert_eq!(display_size(&p), Some((5, 4)));
+    }
+
+    #[test]
+    fn multi_page_reexported_for_callers() {
         use glance_imaging::testkit::tiff_multipage;
-        let cur = |b: Vec<u8>| tiff_multi_page(&mut std::io::Cursor::new(b));
-        assert_eq!(cur(tiff_multipage(2, 2, 1)), Some(false));
-        assert_eq!(cur(tiff_multipage(2, 2, 2)), Some(true));
-        // 把单页文件的“下一个 IFD 偏移”改成指向文件之外
-        let mut b = tiff_multipage(2, 2, 1);
-        assert_eq!(&b[..4], b"II*\0");
-        let ifd = u32::from_le_bytes(b[4..8].try_into().unwrap()) as usize;
-        let n = usize::from(u16::from_le_bytes([b[ifd], b[ifd + 1]]));
-        let at = ifd + 2 + 12 * n;
-        b[at..at + 4].copy_from_slice(&0x7FFF_0000u32.to_le_bytes());
-        assert_eq!(cur(b.clone()), Some(false));
-        // 字段本身被截掉、不是 TIFF：读不出
-        assert_eq!(cur(b[..at + 2].to_vec()), None);
-        assert_eq!(cur(b"not a tiff".to_vec()), None);
-        // 条目数很大、文件很小：立即失败
-        let mut huge = b"II*\0\x08\0\0\0".to_vec();
-        huge.extend(0xFFFFu16.to_le_bytes());
-        assert_eq!(cur(huge), None);
+        let mp = |b: Vec<u8>| tiff_multi_page(&mut std::io::Cursor::new(b));
+        assert_eq!(mp(tiff_multipage(2, 2, 2)), Some(true));
+        assert_eq!(mp(tiff_multipage(2, 2, 1)), Some(false));
     }
 
     #[test]
