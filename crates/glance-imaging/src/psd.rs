@@ -8,8 +8,11 @@ use std::io::{Cursor, Read, Seek, SeekFrom};
 use crate::error::ImagingError;
 use crate::thumb::{Decoded, DecodedWithIcc};
 
-/// 色彩模式数据段的上限（调色板 768 字节；双色调的规格数据也在这个范围内）。
+/// 色彩模式数据段保留的上限：调色板图必须正好 768 字节；其他模式超过就跳过不读
+/// （只有调色板图用得到这段数据）。
 const MAX_COLOR_MODE_DATA: u64 = 768;
+/// 图层段里附加信息块最多走多少个。
+const MAX_EXTRA_BLOCKS: usize = 64;
 /// 图像资源段的上限：超过就整段跳过（拿不到 ICC 与版本信息）。
 const MAX_RESOURCES: u64 = 16 * 1024 * 1024;
 /// PSD 宽高的上限（PSB 才更大，这里不认 PSB）。
@@ -114,6 +117,11 @@ fn io_err(e: std::io::Error) -> ImagingError {
     ImagingError::Decode(format!("PSD 读取失败：{e}"))
 }
 
+/// 文件里来的长度转 usize；转不了（32 位平台上过大）就当损坏。
+fn to_usize(v: u64) -> Result<usize, ImagingError> {
+    usize::try_from(v).map_err(|_| bad("长度超出范围"))
+}
+
 fn be16(b: &[u8]) -> u16 {
     u16::from_be_bytes([b[0], b[1]])
 }
@@ -138,7 +146,7 @@ impl<R: Read + Seek> Src<'_, R> {
         if n > self.remaining() {
             return Err(bad("数据被截断"));
         }
-        let mut v = vec![0u8; n as usize];
+        let mut v = vec![0u8; to_usize(n)?];
         self.r.read_exact(&mut v).map_err(io_err)?;
         self.pos += n;
         Ok(v)
@@ -218,7 +226,10 @@ fn pick_resources(res: &[u8]) -> (Option<Vec<u8>>, Option<Vec<u8>>) {
             break;
         };
         let data_at = size_at + 4;
-        let Some(data_end) = data_at.checked_add(size as usize) else {
+        let Ok(size) = usize::try_from(size) else {
+            break;
+        };
+        let Some(data_end) = data_at.checked_add(size) else {
             break;
         };
         let Some(data) = res.get(data_at..data_end) else {
@@ -229,7 +240,7 @@ fn pick_resources(res: &[u8]) -> (Option<Vec<u8>>, Option<Vec<u8>>) {
             RES_VERSION => version = Some(data.to_vec()),
             _ => {}
         }
-        p = data_end + (size as usize & 1);
+        p = data_end + (size & 1);
     }
     (icc, version)
 }
@@ -237,10 +248,17 @@ fn pick_resources(res: &[u8]) -> (Option<Vec<u8>>, Option<Vec<u8>>) {
 fn read_prefix<R: Read + Seek>(s: &mut Src<R>) -> Result<Prefix, ImagingError> {
     let (head, header) = read_header(s)?;
     let cmd_len = u64::from(s.read_u32()?);
-    if cmd_len > MAX_COLOR_MODE_DATA {
-        return Err(bad("色彩模式数据过长"));
-    }
-    let color_data = s.read_vec(cmd_len)?;
+    let color_data = if header.mode == PsdMode::Indexed {
+        if cmd_len != MAX_COLOR_MODE_DATA {
+            return Err(bad("调色板长度不是 768 字节"));
+        }
+        s.read_vec(cmd_len)?
+    } else if cmd_len > MAX_COLOR_MODE_DATA {
+        s.skip(cmd_len)?;
+        Vec::new()
+    } else {
+        s.read_vec(cmd_len)?
+    };
     let res_len = u64::from(s.read_u32()?);
     if res_len > s.remaining() {
         return Err(bad("资源段超出文件"));
@@ -266,25 +284,64 @@ fn read_prefix<R: Read + Seek>(s: &mut Src<R>) -> Result<Prefix, ImagingError> {
     })
 }
 
-/// 图层与蒙版段：只读开头 10 字节取图层数的正负，然后按段长跳过整段。
-/// 返回合成图是否带透明度（图层数为负）。
+/// 图层与蒙版段：读开头 10 字节（段长、图层信息长度、图层数）取图层数的正负，然后按段长跳过整段。
+/// 图层信息长度为 0 时（16 / 32 位文档），图层信息放在附加信息块 `Lr16` / `Lr32` 里：
+/// 跳过全局蒙版，逐个读块头（签名 + 键 + 长度，12 字节）找它，最多 64 个块、不越出段尾；
+/// 块结构有问题就停下按不透明处理，不报错。返回合成图是否带透明度（图层数为负）。
 fn read_layer_head<R: Read + Seek>(s: &mut Src<R>) -> Result<bool, ImagingError> {
     let lm_len = u64::from(s.read_u32()?);
     if lm_len > s.remaining() {
         return Err(bad("图层段超出文件"));
     }
-    let mut transparent = false;
-    let mut used = 0u64;
-    if lm_len >= 6 {
-        let v = s.read_vec(6)?;
-        used = 6;
-        let info_len = be32(&v);
-        if info_len >= 2 {
-            transparent = (be16(&v[4..]) as i16) < 0;
-        }
-    }
-    s.skip(lm_len - used)?;
+    let end = s.pos + lm_len;
+    let transparent = layer_count_negative(s, end).unwrap_or(false);
+    s.skip(end - s.pos)?;
     Ok(transparent)
+}
+
+/// 在 `[s.pos, end)` 内找图层数；找不到或结构不对返回 None。
+fn layer_count_negative<R: Read + Seek>(s: &mut Src<R>, end: u64) -> Option<bool> {
+    let left = |s: &Src<R>| end - s.pos;
+    if left(s) < 4 {
+        return None;
+    }
+    let info_len = s.read_u32().ok()?;
+    if info_len > 0 {
+        if info_len < 2 || left(s) < 2 {
+            return None;
+        }
+        return Some((be16(&s.read_vec(2).ok()?) as i16) < 0);
+    }
+    // 全局图层蒙版信息
+    if left(s) < 4 {
+        return None;
+    }
+    let mask_len = u64::from(s.read_u32().ok()?);
+    if mask_len > left(s) {
+        return None;
+    }
+    s.skip(mask_len).ok()?;
+    for _ in 0..MAX_EXTRA_BLOCKS {
+        if left(s) < 12 {
+            return None;
+        }
+        let h = s.read_vec(12).ok()?;
+        if &h[..4] != b"8BIM" && &h[..4] != b"8B64" {
+            return None;
+        }
+        let len = u64::from(be32(&h[8..]));
+        if len > left(s) {
+            return None;
+        }
+        if &h[4..8] == b"Lr16" || &h[4..8] == b"Lr32" {
+            if len < 2 {
+                return None;
+            }
+            return Some((be16(&s.read_vec(2).ok()?) as i16) < 0);
+        }
+        s.skip(len).ok()?;
+    }
+    None
 }
 
 /// 合成图数据的布局：压缩方式、RLE 的行长表、数据（不含压缩方式字段与行长表）的总长。
@@ -426,96 +483,110 @@ pub fn decode(bytes: &[u8], max_pixels: u64) -> Result<DecodedWithIcc, ImagingEr
     };
     let p = read_prefix(&mut s)?;
     let h = p.header;
-    match h.mode {
-        PsdMode::Rgb | PsdMode::Gray | PsdMode::Duotone | PsdMode::Cmyk => {
-            if !matches!(h.depth, 8 | 16 | 32) {
-                return Err(ImagingError::Unsupported);
-            }
-        }
-        PsdMode::Indexed => {
-            if h.depth != 8 {
-                return Err(ImagingError::Unsupported);
-            }
-        }
-        PsdMode::Bitmap | PsdMode::Multichannel | PsdMode::Lab => {
-            return Err(ImagingError::Unsupported);
-        }
-    }
+    let kind = match (h.mode, h.depth) {
+        (PsdMode::Rgb, 8 | 16 | 32) => Kind::Rgb,
+        (PsdMode::Gray | PsdMode::Duotone, 8 | 16 | 32) => Kind::Gray,
+        (PsdMode::Cmyk, 8 | 16 | 32) => Kind::Cmyk,
+        (PsdMode::Indexed, 8) => Kind::Indexed,
+        (
+            PsdMode::Rgb
+            | PsdMode::Gray
+            | PsdMode::Duotone
+            | PsdMode::Cmyk
+            | PsdMode::Indexed
+            | PsdMode::Bitmap
+            | PsdMode::Multichannel
+            | PsdMode::Lab,
+            _,
+        ) => return Err(ImagingError::Unsupported),
+    };
     let base = h.mode.color_channels(h.channels);
     if h.channels < base {
         return Err(bad("通道数不足"));
     }
-    if h.mode == PsdMode::Indexed && p.color_data.len() < 768 {
-        return Err(bad("缺少调色板"));
-    }
     if !p.has_merged {
         return Err(ImagingError::NoPreview);
     }
-    let (w, ht) = (h.width as usize, h.height as usize);
-    if (w as u64) * (ht as u64) > max_pixels {
+    if u64::from(h.width) * u64::from(h.height) > max_pixels {
         return Err(ImagingError::TooLarge);
     }
+    let (w, ht) = (to_usize(h.width.into())?, to_usize(h.height.into())?);
     let transparent = read_layer_head(&mut s)?;
     let layout = read_layout(&mut s, &h)?;
-    let data_at = s.pos as usize;
-    let data = &bytes[data_at..data_at + layout.data_len as usize];
-
+    let data_at = to_usize(s.pos)?;
+    let data = &bytes[data_at..data_at + to_usize(layout.data_len)?];
     let alpha = h.alpha_channel(transparent);
-    let row_len = h.row_len() as usize;
-    // 每个通道在数据里的起点
-    let chan_start = |c: usize| -> usize {
-        if layout.rle {
-            layout.rows[..c * ht].iter().map(|&n| usize::from(n)).sum()
-        } else {
-            c * ht * row_len
-        }
-    };
-    let plane = |c: u16| -> Result<Vec<u8>, ImagingError> {
-        let c = usize::from(c);
-        let mut out = vec![0u8; w * ht];
-        let mut row = vec![0u8; row_len];
-        let mut at = chan_start(c);
-        for y in 0..ht {
-            let src = if layout.rle {
-                let n = usize::from(layout.rows[c * ht + y]);
-                unpack_bits(&data[at..at + n], &mut row)?;
-                at += n;
-                &row[..]
-            } else {
-                let r = &data[at..at + row_len];
-                at += row_len;
-                r
-            };
-            to_u8(src, h.depth, &mut out[y * w..(y + 1) * w]);
-        }
-        Ok(out)
-    };
+    let row_len = to_usize(h.row_len())?;
 
-    let planes: Vec<Vec<u8>> = (0..base).map(plane).collect::<Result<_, _>>()?;
-    let alpha_plane = alpha.map(plane).transpose()?;
-    let mut rgba = vec![0u8; w * ht * 4];
-    for (i, px) in rgba.chunks_exact_mut(4).enumerate() {
-        let rgb = match h.mode {
-            PsdMode::Rgb => [planes[0][i], planes[1][i], planes[2][i]],
-            PsdMode::Gray | PsdMode::Duotone => [planes[0][i]; 3],
-            PsdMode::Indexed => {
-                let k = usize::from(planes[0][i]);
-                [
-                    p.color_data[k],
-                    p.color_data[256 + k],
-                    p.color_data[512 + k],
-                ]
+    // 各通道逐行解出、转 8 位后直接写进 RGBA 缓冲，不留整张的通道平面。
+    let size = w
+        .checked_mul(ht)
+        .and_then(|n| n.checked_mul(4))
+        .ok_or(ImagingError::TooLarge)?;
+    let mut rgba = vec![255u8; size];
+    let mut row = vec![0u8; row_len];
+    let mut row8 = vec![0u8; w];
+    let mut at = 0usize;
+    let mut chan = 0u16;
+    let wanted = |c: u16| c < base || Some(c) == alpha;
+    let last = alpha.unwrap_or(base - 1);
+    while chan <= last {
+        for y in 0..ht {
+            let n = if layout.rle {
+                usize::from(layout.rows[usize::from(chan) * ht + y])
+            } else {
+                row_len
+            };
+            if wanted(chan) {
+                let src = &data[at..at + n];
+                let src = if layout.rle {
+                    unpack_bits(src, &mut row)?;
+                    &row[..]
+                } else {
+                    src
+                };
+                to_u8(src, h.depth, &mut row8);
+                let line = &mut rgba[y * w * 4..(y + 1) * w * 4];
+                if chan >= base {
+                    for (px, &v) in line.chunks_exact_mut(4).zip(&row8) {
+                        px[3] = v;
+                    }
+                } else if kind == Kind::Cmyk && chan == 3 {
+                    // PSD 里 CMYK 存的是反向值：存 255 即无墨。R = (255-C)(255-K)/255 = 存C × 存K / 255。
+                    for (px, &k) in line.chunks_exact_mut(4).zip(&row8) {
+                        for c in &mut px[..3] {
+                            *c = ((u32::from(*c) * u32::from(k) + 127) / 255) as u8;
+                        }
+                    }
+                } else {
+                    let slot = usize::from(chan);
+                    for (px, &v) in line.chunks_exact_mut(4).zip(&row8) {
+                        px[slot] = v;
+                    }
+                }
             }
-            PsdMode::Cmyk => {
-                // PSD 里 CMYK 存的是反向值：存 255 即无墨。R = (255-C)(255-K)/255 = 存C × 存K / 255。
-                let k = u32::from(planes[3][i]);
-                let ch = |v: u8| ((u32::from(v) * k + 127) / 255) as u8;
-                [ch(planes[0][i]), ch(planes[1][i]), ch(planes[2][i])]
+            at += n;
+        }
+        chan += 1;
+    }
+
+    for px in rgba.chunks_exact_mut(4) {
+        match kind {
+            Kind::Rgb | Kind::Cmyk => {}
+            Kind::Gray => {
+                px[1] = px[0];
+                px[2] = px[0];
             }
-            PsdMode::Bitmap | PsdMode::Multichannel | PsdMode::Lab => unreachable!(),
-        };
-        px[..3].copy_from_slice(&rgb);
-        px[3] = alpha_plane.as_ref().map_or(255, |a| a[i]);
+            Kind::Indexed => {
+                let k = usize::from(px[0]);
+                px[0] = p.color_data[k];
+                px[1] = p.color_data[256 + k];
+                px[2] = p.color_data[512 + k];
+            }
+        }
+        if alpha.is_some() {
+            unmatte(px);
+        }
     }
     Ok(DecodedWithIcc {
         decoded: Decoded {
@@ -525,6 +596,31 @@ pub fn decode(bytes: &[u8], max_pixels: u64) -> Result<DecodedWithIcc, ImagingEr
         },
         icc: p.icc,
     })
+}
+
+/// 解码支持的颜色种类（由模式与位深决定，不支持的在入口就返回 Unsupported）。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Rgb,
+    /// 灰度与双色调
+    Gray,
+    Cmyk,
+    Indexed,
+}
+
+/// 带透明的合成图颜色是与白底混合过的：还原成未混合的颜色。a = 0 时颜色记 0。
+fn unmatte(px: &mut [u8]) {
+    let a = u32::from(px[3]);
+    match a {
+        0 => px[..3].fill(0),
+        255 => {}
+        _ => {
+            for c in &mut px[..3] {
+                let v = u32::from(*c).saturating_sub(255 - a);
+                *c = ((v * 255 + a / 2) / a).min(255) as u8;
+            }
+        }
+    }
 }
 
 /// PackBits 解一行：n 在 0..=127 复制 n+1 字节，-127..=-1 重复下一字节 1-n 次，-128 跳过。
@@ -726,7 +822,7 @@ mod tests {
         let mut s = spec(2, 1, PsdMode::Gray, 8, 2, vec![9, 9, 0, 255]);
         s.transparent = true;
         let d = dec(&testkit::psd(s)).unwrap();
-        assert_eq!(px(&d, 0, 0), [9, 9, 9, 0]);
+        assert_eq!(px(&d, 0, 0), [0, 0, 0, 0]);
         assert_eq!(px(&d, 1, 0), [9, 9, 9, 255]);
     }
 
@@ -837,6 +933,166 @@ mod tests {
         ));
     }
 
+    /// 把样本的图层段换成 `section`（不含段长字段）。
+    fn with_layer_section(f: &[u8], section: &[u8]) -> Vec<u8> {
+        let be32 = |at: usize| u32::from_be_bytes(f[at..at + 4].try_into().unwrap()) as usize;
+        let res_at = 26 + 4 + be32(26);
+        let lm_at = res_at + 4 + be32(res_at);
+        let mut g = f[..lm_at].to_vec();
+        g.extend_from_slice(&(section.len() as u32).to_be_bytes());
+        g.extend_from_slice(section);
+        g.extend_from_slice(&f[lm_at + 4 + be32(lm_at)..]);
+        g
+    }
+
+    fn block(sig: &[u8; 4], key: &[u8; 4], len: u32, data: &[u8]) -> Vec<u8> {
+        let mut v = sig.to_vec();
+        v.extend_from_slice(key);
+        v.extend_from_slice(&len.to_be_bytes());
+        v.extend_from_slice(data);
+        v
+    }
+
+    /// 图层信息长度为 0、全局蒙版 4 字节，然后是给定的附加信息块。
+    fn lr_section(blocks: &[Vec<u8>]) -> Vec<u8> {
+        let mut v = 0u32.to_be_bytes().to_vec();
+        v.extend_from_slice(&4u32.to_be_bytes());
+        v.extend_from_slice(&[0; 4]);
+        for b in blocks {
+            v.extend_from_slice(b);
+        }
+        v
+    }
+
+    fn gray16_alpha_sample() -> Vec<u8> {
+        // 2×1 灰度 16 位，2 通道：灰度全 0xFFFF，透明度 0 与 0xFFFF
+        let mut planes = vec![0xFF; 4];
+        planes.extend([0, 0, 0xFF, 0xFF]);
+        testkit::psd(spec(2, 1, PsdMode::Gray, 16, 2, planes))
+    }
+
+    #[test]
+    fn lr16_block_gives_transparency() {
+        let base = gray16_alpha_sample();
+        for key in [b"Lr16", b"Lr32"] {
+            let sec = lr_section(&[
+                block(b"8BIM", b"Patt", 4, &[1, 2, 3, 4]),
+                block(b"8B64", b"FMsk", 2, &[0, 0]),
+                block(b"8BIM", key, 4, &[0xFF, 0xFF, 0, 0]),
+            ]);
+            let f = with_layer_section(&base, &sec);
+            for bytes in [f.clone(), slim_of(&f).unwrap()] {
+                let d = dec(&bytes).unwrap();
+                assert_eq!(px(&d, 0, 0)[3], 0, "{key:?}");
+                assert_eq!(px(&d, 1, 0), [255, 255, 255, 255], "{key:?}");
+            }
+            let info = probe(&mut Cursor::new(&f), f.len() as u64).unwrap();
+            assert_eq!(info.has_alpha, Some(true));
+        }
+        // Lr16 里图层数非负：不透明
+        let sec = lr_section(&[block(b"8BIM", b"Lr16", 2, &[0, 3])]);
+        let f = with_layer_section(&base, &sec);
+        assert_eq!(px(&dec(&f).unwrap(), 0, 0)[3], 255);
+    }
+
+    #[test]
+    fn malformed_extra_blocks_are_opaque() {
+        let base = gray16_alpha_sample();
+        let t = Instant::now();
+        let cases = [
+            // 前一个块长度越界：停下，不再找 Lr16
+            lr_section(&[
+                block(b"8BIM", b"Patt", u32::MAX, &[]),
+                block(b"8BIM", b"Lr16", 2, &[0xFF, 0xFF]),
+            ]),
+            // 签名不对
+            lr_section(&[block(b"XXXX", b"Lr16", 2, &[0xFF, 0xFF])]),
+            // Lr16 数据不足 2 字节
+            lr_section(&[block(b"8BIM", b"Lr16", 0, &[])]),
+            // 全局蒙版长度越界
+            {
+                let mut v = 0u32.to_be_bytes().to_vec();
+                v.extend_from_slice(&u32::MAX.to_be_bytes());
+                v
+            },
+            // 超过 64 个块之后才出现 Lr16
+            lr_section(
+                &(0..64)
+                    .map(|_| block(b"8BIM", b"Patt", 0, &[]))
+                    .chain([block(b"8BIM", b"Lr16", 2, &[0xFF, 0xFF])])
+                    .collect::<Vec<_>>(),
+            ),
+        ];
+        for (k, sec) in cases.iter().enumerate() {
+            let f = with_layer_section(&base, sec);
+            let d = dec(&f).unwrap();
+            assert_eq!(px(&d, 0, 0)[3], 255, "case {k}");
+            assert_eq!(px(&dec(&slim_of(&f).unwrap()).unwrap(), 0, 0)[3], 255);
+            let info = probe(&mut Cursor::new(&f), f.len() as u64).unwrap();
+            assert_eq!(info.has_alpha, Some(false), "case {k}");
+        }
+        // 63 个块之后的 Lr16 仍能找到
+        let sec = lr_section(
+            &(0..63)
+                .map(|_| block(b"8BIM", b"Patt", 0, &[]))
+                .chain([block(b"8BIM", b"Lr16", 2, &[0xFF, 0xFF])])
+                .collect::<Vec<_>>(),
+        );
+        let f = with_layer_section(&base, &sec);
+        assert_eq!(px(&dec(&f).unwrap(), 0, 0)[3], 0);
+        assert!(t.elapsed() < Duration::from_millis(50));
+    }
+
+    #[test]
+    fn transparent_composite_is_unmatted_from_white() {
+        // 3 个像素：c=191 a=128（原色约 127）；a=0；a=255
+        let planes = vec![
+            191, 10, 200, // R
+            191, 20, 100, // G
+            255, 30, 50, // B
+            128, 0, 255, // A
+        ];
+        let mut s = spec(3, 1, PsdMode::Rgb, 8, 4, planes);
+        s.transparent = true;
+        let d = dec(&testkit::psd(s)).unwrap();
+        let p0 = px(&d, 0, 0);
+        assert!((126..=128).contains(&p0[0]), "{p0:?}");
+        assert!((126..=128).contains(&p0[1]), "{p0:?}");
+        assert_eq!(p0[2], 255);
+        assert_eq!(p0[3], 128);
+        assert_eq!(px(&d, 1, 0), [0, 0, 0, 0]);
+        assert_eq!(px(&d, 2, 0), [200, 100, 50, 255]);
+        // 比白底还暗的值夹到 0
+        let mut s = spec(1, 1, PsdMode::Rgb, 8, 4, vec![0, 0, 0, 10]);
+        s.transparent = true;
+        assert_eq!(px(&dec(&testkit::psd(s)).unwrap(), 0, 0), [0, 0, 0, 10]);
+    }
+
+    #[test]
+    fn long_color_mode_data_skipped_unless_indexed() {
+        let base = testkit::psd(spec(1, 1, PsdMode::Rgb, 8, 3, vec![1, 2, 3]));
+        let mut f = base[..26].to_vec();
+        f.extend_from_slice(&1000u32.to_be_bytes());
+        f.resize(f.len() + 1000, 9);
+        f.extend_from_slice(&base[30..]);
+        assert_eq!(px(&dec(&f).unwrap(), 0, 0), [1, 2, 3, 255]);
+        let sl = slim_of(&f).unwrap();
+        assert_eq!(&sl[26..30], &0u32.to_be_bytes());
+        assert_eq!(px(&dec(&sl).unwrap(), 0, 0), [1, 2, 3, 255]);
+        assert!(probe(&mut Cursor::new(&f), f.len() as u64).is_some());
+
+        // 调色板图必须正好 768 字节
+        let idx = testkit::psd(spec(1, 1, PsdMode::Indexed, 8, 1, vec![0]));
+        for n in [767u32, 769] {
+            let mut f = idx[..26].to_vec();
+            f.extend_from_slice(&n.to_be_bytes());
+            f.resize(f.len() + n as usize, 0);
+            f.extend_from_slice(&idx[30 + 768..]);
+            assert!(slim_of(&f).is_err(), "{n}");
+            assert!(dec(&f).is_err(), "{n}");
+        }
+    }
+
     struct Counting<R> {
         inner: R,
         read: u64,
@@ -913,9 +1169,9 @@ mod tests {
         assert!(slim_of(&f).is_err());
         assert!(dec(&f).is_err());
 
-        // 色彩模式数据超过 768 字节
+        // 色彩模式数据长度超出文件
         let mut f = base.clone();
-        f[26..30].copy_from_slice(&769u32.to_be_bytes());
+        f[26..30].copy_from_slice(&u32::MAX.to_be_bytes());
         assert!(slim_of(&f).is_err());
 
         // 合成图估算超出剩余字节：头部宽高写成 30000×30000（原始与 RLE 各一）
