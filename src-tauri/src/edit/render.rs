@@ -8,6 +8,7 @@ use glance_imaging::{Decoded, EditParams, Encoded, RgbaView, SrcFormat, apply, s
 
 use super::session::{EditError, MAX_PIXELS, out_format};
 use crate::catalog::details::{exif_blob, image_details};
+use crate::catalog::source::read_image;
 use crate::decode::{DecodeError, Decoder};
 
 /// 解码好的源图（已按 EXIF 方向转正）。
@@ -44,13 +45,17 @@ fn read_source_with(
     if details.animated {
         return Err(EditError::Animated);
     }
-    let bytes = std::fs::read(path).map_err(|_| EditError::NotFound)?;
+    let bytes = read_image(path).map_err(|e| match e.kind() {
+        std::io::ErrorKind::InvalidData => EditError::Decode,
+        _ => EditError::NotFound,
+    })?;
     after_read(path);
     let src_format = src_format_of(&bytes).ok_or(EditError::Unsupported)?;
     let d = decoder.decode(&bytes, MAX_PIXELS).map_err(|e| match e {
         DecodeError::TooLarge => EditError::TooLarge,
         DecodeError::NoCodec => EditError::NoCodec,
-        DecodeError::Decode => EditError::Decode,
+        // 没有合成图的 PSD 在编辑里按读不出处理（任务 6 再区分）。
+        DecodeError::Decode | DecodeError::NoPreview => EditError::Decode,
     })?;
     let has_alpha = any_transparent(&d.decoded);
     Ok(Source {

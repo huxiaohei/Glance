@@ -8,6 +8,7 @@ use super::cache::ThumbCache;
 use super::queue::{Job, WantQueue};
 use crate::catalog::registry::{FileId, Registry};
 use crate::catalog::scan::stamp_of;
+use crate::catalog::source::read_image;
 use crate::decode::{DecodeError, Decoder};
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
@@ -68,7 +69,7 @@ fn process_with(
         if cache.contains(&key) {
             return ready;
         }
-        let Ok(bytes) = std::fs::read(&path) else {
+        let Ok(bytes) = read_image(&path) else {
             return broken;
         };
         // 解码库万一 panic，也只算这张图损坏，不能带走工作线程。
@@ -80,6 +81,7 @@ fn process_with(
         return match made {
             Ok(Ok(thumb)) if cache.put(&key, &thumb.webp).is_ok() => ready,
             Ok(Err(DecodeError::NoCodec)) => ThumbEvent::NoCodec { id: id.0 },
+            // 没有合成图的 PSD 暂按损坏处理（任务 6 引入 Unavailable）。
             _ => broken,
         };
     }
@@ -202,6 +204,42 @@ mod tests {
         )
         .unwrap();
         std::fs::write(path, png).unwrap();
+    }
+
+    #[test]
+    fn thumbnail_new_formats() {
+        use glance_imaging::psd::PsdMode;
+        use glance_imaging::testkit::{PsdSpec, psd, tga, tiff_rgb16};
+        let dir = tempfile::tempdir().unwrap();
+        let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"><rect width="40" height="20" fill="#0a0"/></svg>"##;
+        let psd_bytes = psd(PsdSpec {
+            w: 5,
+            h: 4,
+            mode: PsdMode::Rgb,
+            depth: 8,
+            channels: 3,
+            rle: false,
+            merged: true,
+            transparent: false,
+            icc: None,
+            layer_bytes: 4096,
+            pixels: vec![9; 3 * 5 * 4],
+        });
+        let files: Vec<(&str, Vec<u8>)> = vec![
+            ("a.svg", svg.to_vec()),
+            ("a.tga", tga(3, 2, 2, 24, 0, false, &[7; 18])),
+            ("a.tif", tiff_rgb16(6, 5, None)),
+            ("a.psd", psd_bytes),
+        ];
+        let registry = Registry::default();
+        let cache = ThumbCache::new(tempfile::tempdir().unwrap().keep());
+        for (name, bytes) in files {
+            let path = dir.path().join(name);
+            std::fs::write(&path, bytes).unwrap();
+            let id = registry.register(&path);
+            let ev = process((id, Tier::S), &registry, &cache);
+            assert!(matches!(ev, ThumbEvent::Ready { .. }), "{name}: {ev:?}");
+        }
     }
 
     fn file_count(dir: &Path) -> usize {

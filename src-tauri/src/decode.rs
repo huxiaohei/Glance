@@ -8,7 +8,10 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Condvar, Mutex};
 
 use glance_imaging::heif::{self, HeifKind};
-use glance_imaging::{Decoded, DecodedWithIcc, ImagingError, RgbaView, Thumbnail};
+use glance_imaging::svg::{self, Fit};
+use glance_imaging::{
+    Decoded, DecodedWithIcc, ImagingError, RgbaView, SrcFormat, Thumbnail, src_format_of,
+};
 use glance_syscodec::{CodecError, Image, Kind};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -19,6 +22,8 @@ pub enum DecodeError {
     Decode,
     /// 像素数超过调用方给的上限。
     TooLarge,
+    /// 文件本身没有可用的预览（如没有合成图的 PSD）。
+    NoPreview,
 }
 
 /// 系统解码器的函数签名；测试里换成替身。
@@ -152,6 +157,7 @@ fn system(
 fn imaging_err(e: ImagingError) -> DecodeError {
     match e {
         ImagingError::TooLarge => DecodeError::TooLarge,
+        ImagingError::NoPreview => DecodeError::NoPreview,
         _ => DecodeError::Decode,
     }
 }
@@ -194,6 +200,72 @@ impl Decoder {
     pub fn display_png(&self, bytes: &[u8]) -> Result<Vec<u8>, DecodeError> {
         display_png_with(self.sys, self.codecs, self.gate, bytes)
     }
+
+    /// 按 `fit` 栅格化 SVG（不进显示闸门，调用方自己决定并发）。
+    pub fn decode_svg(
+        &self,
+        bytes: &[u8],
+        fit: Fit,
+        max_pixels: u64,
+    ) -> Result<Decoded, DecodeError> {
+        decode_svg(bytes, fit, max_pixels)
+    }
+
+    /// SVG 的锐利图块（不压缩 PNG），在显示闸门里。
+    pub fn svg_tile_png(
+        &self,
+        bytes: &[u8],
+        zoom: f32,
+        x: u32,
+        y: u32,
+        w: u32,
+        h: u32,
+    ) -> Result<Vec<u8>, DecodeError> {
+        svg_tile_png_with(self.gate, bytes, zoom, x, y, w, h)
+    }
+}
+
+/// 内容要由后端解码后再显示（浏览器不能直接显示）：HEIC / HEIF / AVIF / SVG / TGA / TIFF / PSD。
+pub fn backend_decoded(bytes: &[u8]) -> bool {
+    match src_format_of(bytes) {
+        Some(
+            SrcFormat::Heif
+            | SrcFormat::Avif
+            | SrcFormat::Svg
+            | SrcFormat::Tga
+            | SrcFormat::Tiff
+            | SrcFormat::Psd,
+        ) => true,
+        Some(
+            SrcFormat::Png | SrcFormat::Jpeg | SrcFormat::Webp | SrcFormat::Gif | SrcFormat::Bmp,
+        )
+        | None => false,
+    }
+}
+
+/// 栅格化 SVG；像素数超过 `max_pixels` → TooLarge。
+pub fn decode_svg(bytes: &[u8], fit: Fit, max_pixels: u64) -> Result<Decoded, DecodeError> {
+    svg::render(bytes, fit, max_pixels).map_err(imaging_err)
+}
+
+/// SVG 的锐利图块：按 `zoom` 倍渲染画面里 (x, y, w, h) 的一块，编成不压缩 PNG。在闸门里。
+pub fn svg_tile_png_with(
+    gate: &Gate,
+    bytes: &[u8],
+    zoom: f32,
+    x: u32,
+    y: u32,
+    w: u32,
+    h: u32,
+) -> Result<Vec<u8>, DecodeError> {
+    let _permit = gate.enter();
+    let d = decode_svg(bytes, Fit::Region { zoom, x, y, w, h }, u64::MAX)?;
+    let view = RgbaView {
+        width: d.width,
+        height: d.height,
+        data: &d.rgba,
+    };
+    glance_imaging::encode_png_stored(view, None).map_err(imaging_err)
 }
 
 pub fn decode(bytes: &[u8], max_pixels: u64) -> Result<DecodedWithIcc, DecodeError> {
@@ -252,6 +324,18 @@ pub fn display_png_with(
     bytes: &[u8],
 ) -> Result<Vec<u8>, DecodeError> {
     let _permit = gate.enter();
+    if src_format_of(bytes) == Some(SrcFormat::Svg) {
+        // 直接按目标长边栅格化，不先出大图再缩。
+        let (w, h) = svg::size(bytes).map_err(imaging_err)?;
+        let edge = w.max(h).clamp(1, DISPLAY_MAX_EDGE);
+        let d = decode_svg(bytes, Fit::LongEdge(edge), u64::MAX)?;
+        let view = RgbaView {
+            width: d.width,
+            height: d.height,
+            data: &d.rgba,
+        };
+        return glance_imaging::encode_png_stored(view, None).map_err(imaging_err);
+    }
     let d = match system_kind(bytes) {
         Some(kind) => split(system(
             sys,
@@ -512,6 +596,87 @@ mod tests {
         assert_eq!((back.decoded.width, back.decoded.height), (2, 1));
         assert_eq!(back.decoded.rgba, tiny().rgba);
         assert_eq!(back.icc, Some(fake_icc()));
+    }
+
+    fn svg_bytes(w: u32, h: u32) -> Vec<u8> {
+        format!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}"><rect width="{w}" height="{h}" fill="#f00"/></svg>"##
+        )
+        .into_bytes()
+    }
+
+    fn psd_bytes(merged: bool) -> Vec<u8> {
+        use glance_imaging::psd::PsdMode;
+        use glance_imaging::testkit::{PsdSpec, psd};
+        psd(PsdSpec {
+            w: 5,
+            h: 4,
+            mode: PsdMode::Rgb,
+            depth: 8,
+            channels: 3,
+            rle: false,
+            merged,
+            transparent: false,
+            icc: None,
+            layer_bytes: 0,
+            pixels: vec![9; 3 * 5 * 4],
+        })
+    }
+
+    #[test]
+    fn dispatch_new_formats() {
+        let st = CodecState::new();
+        let dims = |b: &[u8]| {
+            let d = decode_with(ok_sys, &st, b, u64::MAX).unwrap();
+            (d.decoded.width, d.decoded.height)
+        };
+        assert_eq!(dims(&svg_bytes(30, 20)), (30, 20));
+        let tga = glance_imaging::testkit::tga(3, 2, 2, 24, 0, false, &[7; 18]);
+        assert_eq!(dims(&tga), (3, 2));
+        assert_eq!(
+            dims(&glance_imaging::testkit::tiff_rgb16(6, 5, None)),
+            (6, 5)
+        );
+        assert_eq!(dims(&psd_bytes(true)), (5, 4));
+        assert!(calls().is_empty(), "新格式不走系统解码器");
+        assert_eq!(
+            decode_with(ok_sys, &st, &psd_bytes(false), u64::MAX).err(),
+            Some(DecodeError::NoPreview)
+        );
+        assert_eq!(
+            thumbnail_with(ok_sys, &st, &psd_bytes(false), 64).err(),
+            Some(DecodeError::NoPreview)
+        );
+        assert!(backend_decoded(&svg_bytes(1, 1)));
+        assert!(backend_decoded(&psd_bytes(true)));
+        assert!(backend_decoded(&tga));
+        assert!(backend_decoded(&heic()));
+        assert!(!backend_decoded(&png(2, 2)));
+        assert!(!backend_decoded(b"junk"));
+    }
+
+    #[test]
+    fn display_png_svg_caps_long_edge() {
+        let st = CodecState::new();
+        let gate = Gate::new(2);
+        let out = display_png_with(ok_sys, &st, &gate, &svg_bytes(20000, 100)).unwrap();
+        let back = glance_imaging::decode_rgba(&out, u64::MAX).unwrap();
+        assert_eq!((back.width, back.height), (8000, 40));
+        let out = display_png_with(ok_sys, &st, &gate, &svg_bytes(64, 32)).unwrap();
+        let back = glance_imaging::decode_rgba(&out, u64::MAX).unwrap();
+        assert_eq!((back.width, back.height), (64, 32));
+    }
+
+    #[test]
+    fn svg_tile_png_size() {
+        let gate = Gate::new(2);
+        let out = svg_tile_png_with(&gate, &svg_bytes(100, 100), 2.0, 10, 20, 16, 16).unwrap();
+        let back = glance_imaging::decode_rgba(&out, u64::MAX).unwrap();
+        assert_eq!((back.width, back.height), (16, 16));
+        assert_eq!(
+            svg_tile_png_with(&gate, b"junk", 1.0, 0, 0, 16, 16).err(),
+            Some(DecodeError::Decode)
+        );
     }
 
     static IN_FLIGHT: AtomicUsize = AtomicUsize::new(0);

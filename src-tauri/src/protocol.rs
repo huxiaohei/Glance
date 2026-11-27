@@ -1,9 +1,10 @@
 use crate::catalog::registry::{FileId, Registry};
-use crate::decode::{DecodeError, Decoder};
+use crate::catalog::scan::is_image_path;
+use crate::catalog::source::read_image;
+use crate::decode::{DecodeError, Decoder, backend_decoded};
 use crate::edit::EditState;
 use crate::state::recents::is_cache_key;
 use crate::thumbs::{ThumbCache, Tier};
-use glance_imaging::heif;
 use glance_imaging::{SrcFormat, src_format_of};
 use std::sync::atomic::{AtomicU64, Ordering};
 use tauri::http;
@@ -21,6 +22,15 @@ pub enum Route {
     Edit(u32, u32),
     /// 编辑会话的代理图（已转正）。
     EditSource(u32),
+    /// SVG 的锐利图块：`zoom_milli` 是倍率 ×1000，(x, y, w, h) 是该倍率下的输出像素矩形。
+    SvgTile {
+        id: FileId,
+        zoom_milli: u32,
+        x: u32,
+        y: u32,
+        w: u32,
+        h: u32,
+    },
 }
 
 /// 协议处理所需的共享状态。
@@ -50,9 +60,38 @@ fn parse_u32(s: &str) -> Option<u32> {
     s.parse().ok()
 }
 
+/// "/svgtile/{id}/{zoomMilli}/{x}/{y}/{w}/{h}" 之后的部分；`w`、`h` 在 1..=4096，`zoomMilli` 在 1..=64000。
+fn parse_svg_tile(rest: &str) -> Option<Route> {
+    let mut it = rest.split('/');
+    let id = parse_u32(it.next()?)?;
+    let zoom_milli = parse_u32(it.next()?)?;
+    let x = parse_u32(it.next()?)?;
+    let y = parse_u32(it.next()?)?;
+    let w = parse_u32(it.next()?)?;
+    let h = parse_u32(it.next()?)?;
+    if it.next().is_some()
+        || !(1..=64000).contains(&zoom_milli)
+        || !(1..=4096).contains(&w)
+        || !(1..=4096).contains(&h)
+    {
+        return None;
+    }
+    Some(Route::SvgTile {
+        id: FileId(id),
+        zoom_milli,
+        x,
+        y,
+        w,
+        h,
+    })
+}
+
 /// 输入是请求 URI 的 path 部分，如 "/image/42"、"/thumb/42/320"、"/thumb-key/<32 位小写十六进制>"、
-/// "/edit/3/7"。
+/// "/edit/3/7"、"/svgtile/42/2000/0/0/256/256"。
 pub fn parse_route(path: &str) -> Option<Route> {
+    if let Some(rest) = path.strip_prefix("/svgtile/") {
+        return parse_svg_tile(rest);
+    }
     if let Some(rest) = path.strip_prefix("/edit/") {
         let (session, rev) = rest.split_once('/')?;
         if rev == "source" {
@@ -81,13 +120,6 @@ fn content_type(path: &std::path::Path) -> Option<&'static str> {
         "bmp" => Some("image/bmp"),
         _ => None,
     }
-}
-
-/// 扩展名是 HEIC / HEIF / AVIF 之一：内容才决定怎么返回。
-fn is_heif_ext(path: &std::path::Path) -> bool {
-    path.extension()
-        .and_then(|e| e.to_str())
-        .is_some_and(|e| ["heic", "heif", "avif"].contains(&e.to_ascii_lowercase().as_str()))
 }
 
 /// 浏览器能直接显示的格式才有 MIME；SVG / TGA / TIFF / PSD 总走后端解码，没有。
@@ -155,27 +187,53 @@ fn serve_edit_source(ctx: &Ctx, session: u32) -> Option<http::Response<Vec<u8>>>
         .ok()
 }
 
-/// 原图。内容是 HEIF / AVIF（不论扩展名）→ 后端解码成不压缩的 PNG：本机没有解码器是 415，
-/// 解不出来是 404。其余原样返回：MIME 按扩展名，扩展名是 HEIC / HEIF / AVIF 而内容不是时按内容。
+/// 原图。扩展名要在 `IMAGE_EXTS` 里；内容需要后端解码（HEIC / HEIF / AVIF / SVG / TGA / TIFF / PSD，
+/// 不论扩展名）→ 解码成不压缩的 PNG：本机缺解码器或文件没有预览是 415，解不出来是 404。
+/// 其余原样返回：MIME 按扩展名，扩展名没有 MIME（如 `.tga`）时按内容。
 fn serve_image(ctx: &Ctx, id: FileId) -> Option<http::Response<Vec<u8>>> {
     let file = ctx.registry.path(id)?;
-    let by_ext = content_type(&file);
-    if by_ext.is_none() && !is_heif_ext(&file) {
+    if !is_image_path(&file) {
         return None;
     }
-    let bytes = std::fs::read(&file).ok()?;
-    if heif::sniff(&bytes).is_some() {
+    let bytes = read_image(&file).ok()?;
+    if backend_decoded(&bytes) {
         return Some(match ctx.decoder.display_png(&bytes) {
             Ok(png) => ok("image/png", png),
-            Err(DecodeError::NoCodec) => bare(415),
+            Err(DecodeError::NoCodec | DecodeError::NoPreview) => bare(415),
             Err(_) => not_found(),
         });
     }
-    let mime = match by_ext {
+    let mime = match content_type(&file) {
         Some(m) => m,
         None => mime_of(src_format_of(&bytes)?)?,
     };
     Some(ok(mime, bytes))
+}
+
+/// SVG 的锐利图块：同一份 SVG 按倍率栅格化一小块，不得缓存（迟到的请求由前端丢弃）。
+/// 内容不是 SVG、未登记、解不出来都是 404。
+fn serve_svg_tile(
+    ctx: &Ctx,
+    id: FileId,
+    zoom_milli: u32,
+    (x, y, w, h): (u32, u32, u32, u32),
+) -> Option<http::Response<Vec<u8>>> {
+    let file = ctx.registry.path(id)?;
+    let bytes = read_image(&file).ok()?;
+    if src_format_of(&bytes) != Some(SrcFormat::Svg) {
+        return None;
+    }
+    let png = ctx
+        .decoder
+        .svg_tile_png(&bytes, zoom_milli as f32 / 1000.0, x, y, w, h)
+        .ok()?;
+    http::Response::builder()
+        .status(200)
+        .header("content-type", "image/png")
+        .header("cache-control", "no-store")
+        .header("access-control-allow-origin", "*")
+        .body(png)
+        .ok()
 }
 
 /// 只读缓存，不触发生成；未缓存、未登记、原图已不存在都是 404。
@@ -185,7 +243,7 @@ fn serve_thumb(ctx: &Ctx, id: FileId, tier: Tier) -> Option<http::Response<Vec<u
     Some(ok("image/webp", ctx.thumbs.get(&key)?))
 }
 
-/// 读文件并组装响应；不 panic。失败都是 404，只有本机缺 HEIF / AVIF 解码器时是 415。
+/// 读文件并组装响应；不 panic。失败都是 404，只有本机缺 HEIF / AVIF 解码器或 PSD 没有合成图时是 415。
 pub fn respond(ctx: &Ctx, path: &str) -> http::Response<Vec<u8>> {
     HITS.fetch_add(1, Ordering::Relaxed);
     let response = match parse_route(path) {
@@ -194,6 +252,14 @@ pub fn respond(ctx: &Ctx, path: &str) -> http::Response<Vec<u8>> {
         Some(Route::ThumbKey(key)) => ctx.thumbs.get(&key).map(|b| ok("image/webp", b)),
         Some(Route::Edit(session, rev)) => serve_edit(ctx, session, rev),
         Some(Route::EditSource(session)) => serve_edit_source(ctx, session),
+        Some(Route::SvgTile {
+            id,
+            zoom_milli,
+            x,
+            y,
+            w,
+            h,
+        }) => serve_svg_tile(ctx, id, zoom_milli, (x, y, w, h)),
         None => None,
     };
     response.unwrap_or_else(not_found)
@@ -267,6 +333,130 @@ mod tests {
         let mut b = glance_imaging::heif::testkit::ftyp(b"heic", &[*b"mif1", *b"heic"]);
         b.extend_from_slice(&[0; 64]);
         b
+    }
+
+    fn svg_doc(w: u32, h: u32) -> Vec<u8> {
+        format!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}"><rect width="{w}" height="{h}" fill="#f00"/></svg>"##
+        )
+        .into_bytes()
+    }
+
+    fn psd_doc(merged: bool) -> Vec<u8> {
+        use glance_imaging::psd::PsdMode;
+        use glance_imaging::testkit::{PsdSpec, psd};
+        psd(PsdSpec {
+            w: 5,
+            h: 4,
+            mode: PsdMode::Rgb,
+            depth: 8,
+            channels: 3,
+            rle: false,
+            merged,
+            transparent: false,
+            icc: None,
+            layer_bytes: 0,
+            pixels: vec![9; 3 * 5 * 4],
+        })
+    }
+
+    #[test]
+    fn parses_svgtile_route() {
+        assert_eq!(
+            parse_route("/svgtile/42/2000/10/20/256/128"),
+            Some(Route::SvgTile {
+                id: FileId(42),
+                zoom_milli: 2000,
+                x: 10,
+                y: 20,
+                w: 256,
+                h: 128
+            })
+        );
+        assert!(parse_route("/svgtile/1/64000/0/0/4096/4096").is_some());
+        assert!(parse_route("/svgtile/1/1/0/0/1/1").is_some());
+        for bad in [
+            "/svgtile/42/2000/10/20/0/128",
+            "/svgtile/42/2000/10/20/256/0",
+            "/svgtile/42/2000/10/20/4097/128",
+            "/svgtile/42/2000/10/20/128/4097",
+            "/svgtile/42/0/10/20/256/128",
+            "/svgtile/42/64001/10/20/256/128",
+            "/svgtile/42/2000/10/20/256/128/9",
+            "/svgtile/42/2000/10/20/256",
+            "/svgtile/x/2000/10/20/256/128",
+            "/svgtile/42/2000/-1/20/256/128",
+        ] {
+            assert_eq!(parse_route(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn serve_image_by_content() {
+        let dir = tempfile::tempdir().unwrap();
+        let r = Registry::default();
+        let cache_dir = tempfile::tempdir().unwrap();
+        let cache = ThumbCache::new(cache_dir.path().to_path_buf());
+        let edit = EditState::default();
+        let ctx = Ctx::new(&r, &cache, &edit);
+        let get = |name: &str, bytes: &[u8]| {
+            let f = dir.path().join(name);
+            std::fs::write(&f, bytes).unwrap();
+            let id = r.register(&f);
+            respond(&ctx, &format!("/image/{}", id.0))
+        };
+        // .tga 里装 PNG：原样 image/png。
+        let f = dir.path().join("src.png");
+        real_png(&f);
+        let png = std::fs::read(&f).unwrap();
+        let resp = get("x.tga", &png);
+        assert_eq!(resp.status(), 200);
+        assert_eq!(resp.headers()["content-type"], "image/png");
+        assert_eq!(resp.body(), &png);
+        // .png 里装 PSD：解码成 PNG。
+        let resp = get("y.png", &psd_doc(true));
+        assert_eq!(resp.status(), 200);
+        assert_eq!(resp.headers()["content-type"], "image/png");
+        let back = glance_imaging::decode_rgba(resp.body(), u64::MAX).unwrap();
+        assert_eq!((back.width, back.height), (5, 4));
+        // .svg 里装 SVG：解码成 PNG。
+        let resp = get("z.svg", &svg_doc(30, 20));
+        assert_eq!(resp.status(), 200);
+        assert_eq!(resp.headers()["content-type"], "image/png");
+        // .svg 里装 HTML：404。
+        assert_eq!(get("h.svg", b"<html><body>hi</body></html>").status(), 404);
+        // PSD 没有合成图：415。
+        let resp = get("n.psd", &psd_doc(false));
+        assert_eq!(resp.status(), 415);
+        assert_eq!(resp.headers()["access-control-allow-origin"], "*");
+    }
+
+    #[test]
+    fn serve_svgtile() {
+        let dir = tempfile::tempdir().unwrap();
+        let r = Registry::default();
+        let cache_dir = tempfile::tempdir().unwrap();
+        let cache = ThumbCache::new(cache_dir.path().to_path_buf());
+        let edit = EditState::default();
+        let ctx = Ctx::new(&r, &cache, &edit);
+        let svg = dir.path().join("a.svg");
+        std::fs::write(&svg, svg_doc(100, 100)).unwrap();
+        let id = r.register(&svg);
+        let resp = respond(&ctx, &format!("/svgtile/{}/2000/10/20/16/16", id.0));
+        assert_eq!(resp.status(), 200);
+        assert_eq!(resp.headers()["content-type"], "image/png");
+        assert_eq!(resp.headers()["cache-control"], "no-store");
+        assert_eq!(resp.headers()["access-control-allow-origin"], "*");
+        let back = glance_imaging::decode_rgba(resp.body(), u64::MAX).unwrap();
+        assert_eq!((back.width, back.height), (16, 16));
+        // 非 SVG 的 id、未登记的 id：404。
+        let png = dir.path().join("a.png");
+        real_png(&png);
+        let pid = r.register(&png);
+        let resp = respond(&ctx, &format!("/svgtile/{}/2000/0/0/16/16", pid.0));
+        assert_eq!(resp.status(), 404);
+        assert_eq!(resp.headers()["access-control-allow-origin"], "*");
+        assert_eq!(respond(&ctx, "/svgtile/999/2000/0/0/16/16").status(), 404);
     }
 
     #[test]

@@ -25,8 +25,9 @@ pub const IGNORED_DIRS: [&str; 6] = [
 ];
 
 /// 支持的图片扩展名（小写）。系统侧的文件关联声明用测试与它比对。
-pub const IMAGE_EXTS: [&str; 9] = [
-    "png", "jpg", "jpeg", "webp", "gif", "bmp", "heic", "heif", "avif",
+pub const IMAGE_EXTS: [&str; 14] = [
+    "png", "jpg", "jpeg", "webp", "gif", "bmp", "heic", "heif", "avif", "svg", "tga", "tif",
+    "tiff", "psd",
 ];
 
 /// 扩展名属于 `IMAGE_EXTS`（不分大小写）。

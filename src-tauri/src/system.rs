@@ -10,6 +10,7 @@ use tauri::{AppHandle, State};
 use tauri_plugin_clipboard_manager::ClipboardExt;
 
 use crate::catalog::registry::{FileId, Registry};
+use crate::catalog::source::read_image;
 use crate::decode::{self, DecodeError};
 use crate::fileops::fsx::FsError;
 
@@ -20,13 +21,16 @@ const CLIPBOARD_MAX_PIXELS: u64 = 100_000_000;
 /// 解码失败 → Other；其他读文件错误按 io 错误归类。
 pub fn load_for_clipboard(registry: &Registry, id: u32) -> Result<Decoded, FsError> {
     let path = registry.path(FileId(id)).ok_or(FsError::NotFound)?;
-    let bytes = std::fs::read(&path).map_err(|e| FsError::from(&e))?;
+    let bytes = read_image(&path).map_err(|e| match e.kind() {
+        std::io::ErrorKind::InvalidData => FsError::Other,
+        _ => FsError::from(&e),
+    })?;
     // 按内容分派：HEIC / AVIF 走系统解码器，本机缺解码器暂且也算 Other。
     decode::decode(&bytes, CLIPBOARD_MAX_PIXELS)
         .map(|d| d.decoded)
         .map_err(|e| match e {
             DecodeError::TooLarge => FsError::TooLarge,
-            DecodeError::NoCodec | DecodeError::Decode => FsError::Other,
+            DecodeError::NoCodec | DecodeError::NoPreview | DecodeError::Decode => FsError::Other,
         })
 }
 
@@ -130,6 +134,42 @@ mod tests {
         assert_eq!(text, expected);
         assert_eq!(paths_text(&registry, &[999, 1000]), Err(FsError::NotFound));
         assert_eq!(paths_text(&registry, &[]), Err(FsError::NotFound));
+    }
+
+    #[test]
+    fn clipboard_decodes_psd_and_svg() {
+        use glance_imaging::psd::PsdMode;
+        use glance_imaging::testkit::{PsdSpec, psd};
+        let dir = tempfile::tempdir().unwrap();
+        let registry = Registry::default();
+        let psd_file = dir.path().join("a.psd");
+        std::fs::write(
+            &psd_file,
+            psd(PsdSpec {
+                w: 5,
+                h: 4,
+                mode: PsdMode::Rgb,
+                depth: 8,
+                channels: 3,
+                rle: false,
+                merged: true,
+                transparent: false,
+                icc: None,
+                layer_bytes: 2048,
+                pixels: vec![9; 3 * 5 * 4],
+            }),
+        )
+        .unwrap();
+        let svg_file = dir.path().join("a.svg");
+        std::fs::write(
+            &svg_file,
+            br##"<svg xmlns="http://www.w3.org/2000/svg" width="30" height="20"><rect width="30" height="20" fill="#f00"/></svg>"##,
+        )
+        .unwrap();
+        let d = load_for_clipboard(&registry, registry.register(&psd_file).0).unwrap();
+        assert_eq!((d.width, d.height), (5, 4));
+        let d = load_for_clipboard(&registry, registry.register(&svg_file).0).unwrap();
+        assert_eq!((d.width, d.height), (30, 20));
     }
 
     #[test]
