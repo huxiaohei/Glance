@@ -653,6 +653,24 @@ mod tests {
         assert!(!backend_decoded(b"junk"));
     }
 
+    /// 声明 1.44 亿像素、数据极少的 PSD：显示通道与缩略图都报 TooLarge，不去分配 576 MB。
+    #[test]
+    fn psd_over_budget_is_too_large() {
+        let mut b = psd_bytes(true);
+        b[14..18].copy_from_slice(&12000u32.to_be_bytes());
+        b[18..22].copy_from_slice(&12000u32.to_be_bytes());
+        let st = CodecState::new();
+        let gate = Gate::new(2);
+        assert_eq!(
+            display_png_with(ok_sys, &st, &gate, &b).err(),
+            Some(DecodeError::TooLarge)
+        );
+        assert_eq!(
+            thumbnail_with(ok_sys, &st, &b, 320).err(),
+            Some(DecodeError::TooLarge)
+        );
+    }
+
     #[test]
     fn display_png_svg_caps_long_edge() {
         let st = CodecState::new();

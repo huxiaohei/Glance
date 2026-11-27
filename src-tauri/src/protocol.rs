@@ -245,9 +245,17 @@ fn serve_thumb(ctx: &Ctx, id: FileId, tier: Tier) -> Option<http::Response<Vec<u
 }
 
 /// 读文件并组装响应；不 panic。失败都是 404，只有本机缺 HEIF / AVIF 解码器或 PSD 没有合成图时是 415。
+/// 解码库万一 panic 也兜住按 404 应答：应答发不出去，页面上的图就一直空着。
 pub fn respond(ctx: &Ctx, path: &str) -> http::Response<Vec<u8>> {
     HITS.fetch_add(1, Ordering::Relaxed);
-    let response = match parse_route(path) {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| route(ctx, path)))
+        .ok()
+        .flatten()
+        .unwrap_or_else(not_found)
+}
+
+fn route(ctx: &Ctx, path: &str) -> Option<http::Response<Vec<u8>>> {
+    match parse_route(path) {
         Some(Route::Image(id)) => serve_image(ctx, id),
         Some(Route::Thumb(id, tier)) => serve_thumb(ctx, id, tier),
         Some(Route::ThumbKey(key)) => ctx.thumbs.get(&key).map(|b| ok("image/webp", b)),
@@ -262,8 +270,7 @@ pub fn respond(ctx: &Ctx, path: &str) -> http::Response<Vec<u8>> {
             h,
         }) => serve_svg_tile(ctx, id, zoom_milli, (x, y, w, h)),
         None => None,
-    };
-    response.unwrap_or_else(not_found)
+    }
 }
 
 #[cfg(test)]
@@ -539,6 +546,37 @@ mod tests {
         let file = dir.path().join("x.heic");
         std::fs::write(&file, heic_head()).unwrap();
         let id = r.register(&file);
+        let resp = respond(&ctx, &format!("/image/{}", id.0));
+        assert_eq!(resp.status(), 404);
+        assert_eq!(resp.headers()["access-control-allow-origin"], "*");
+    }
+
+    #[test]
+    fn decoder_panic_is_404() {
+        fn boom(
+            _: &[u8],
+            _: glance_syscodec::Kind,
+            _: u64,
+            _: Option<u32>,
+        ) -> Result<glance_syscodec::Image, glance_syscodec::CodecError> {
+            panic!("替身 panic");
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let r = Registry::default();
+        let cache_dir = tempfile::tempdir().unwrap();
+        let cache = ThumbCache::new(cache_dir.path().to_path_buf());
+        let edit = EditState::default();
+        let ctx = Ctx {
+            decoder: crate::decode::Decoder {
+                sys: boom,
+                ..crate::decode::no_codec_decoder()
+            },
+            ..Ctx::new(&r, &cache, &edit)
+        };
+        let file = dir.path().join("x.heic");
+        std::fs::write(&file, heic_head()).unwrap();
+        let id = r.register(&file);
+        // 解码 panic 不得展开到协议回调之外（否则应答永远发不出去），按解不出来处理。
         let resp = respond(&ctx, &format!("/image/{}", id.0));
         assert_eq!(resp.status(), 404);
         assert_eq!(resp.headers()["access-control-allow-origin"], "*");

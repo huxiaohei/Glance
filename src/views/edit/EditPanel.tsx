@@ -38,12 +38,13 @@ function TabBody({ tab }: { tab: EditTab }) {
   }
 }
 
-/** 面板里的错误：保存失败的原因优先，其次是预览失败（压缩不支持时不算，已有说明）。仍允许保存：后端会自己算全尺寸。 */
+/** 面板里的错误：保存失败的原因优先，其次是预览失败（压缩不支持、输出尺寸太大时不算，各有说明）。仍允许保存：后端会自己算全尺寸。 */
 function ErrorLine() {
   const saveError = useEditUi((s) => s.saveError);
   const previewError = useEditUi((s) => s.previewError);
   const unsupported = useEditUi(tabUnsupported);
-  const text = saveError ?? (previewError !== null && !unsupported ? t("edit.err.preview") : null);
+  const shown = previewError !== null && previewError !== "tooLarge" && !unsupported;
+  const text = saveError ?? (shown ? t("edit.err.preview") : null);
   if (text === null) return null;
   return (
     <p className="edit-error" role="alert">

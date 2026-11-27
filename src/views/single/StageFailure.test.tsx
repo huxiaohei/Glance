@@ -104,4 +104,10 @@ describe("StageFailure", () => {
     ({ container } = render(<StageFailure id={2} url="u2" name="a.jpg" retry={() => false} />));
     expect(container.querySelector(".stage-unreadable")).not.toBeNull();
   });
+
+  it("等结果时：PSD 也先不显示“无法读取”（可能只是没有合成图）", async () => {
+    vi.mocked(imageStatus).mockReturnValue(new Promise(() => {}));
+    const { container } = render(<StageFailure id={3} url="u3" name="B.PSD" retry={() => false} />);
+    expect(container.textContent).toBe("");
+  });
 });

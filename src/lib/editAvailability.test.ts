@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { EditTab, SrcFormat } from "../ipc/types";
-import { allNoCompressNames, overwriteAllowedByFormat, tabAvailable } from "./editAvailability";
+import { allNoCompressNames, tabAvailable } from "./editAvailability";
 
 const TABS: EditTab[] = ["compress", "crop", "removeBg", "convert"];
 // 设计 §4.7 的表：压缩、裁剪、去背景、转格式
@@ -24,14 +24,6 @@ describe("tabAvailable", () => {
       TABS.forEach((tab, i) => expect(tabAvailable(f, tab), `${f}/${tab}`).toBe(row[i]));
     });
   }
-});
-
-describe("overwriteAllowedByFormat", () => {
-  it("only_svg_and_psd_are_false", () => {
-    for (const f of Object.keys(TABLE) as SrcFormat[]) {
-      expect(overwriteAllowedByFormat(f), f).toBe(f !== "svg" && f !== "psd");
-    }
-  });
 });
 
 describe("allNoCompressNames", () => {

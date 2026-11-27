@@ -24,12 +24,14 @@ const stop = (e: { stopPropagation(): void }) => e.stopPropagation();
  * 原图读不出时画面中央的说明。先问后端原因（imageStatus）：缺系统解码组件 → 说明缺什么，Windows 上加“如何安装”
  * 按钮打开商店页；没有预览图（noPreview，没有合成图的 PSD）→ 说明文字，没有按钮；其实能读（ok，之前的失败是
  * 一时的）→ 让预加载器重试一次；其余 → 现有的“无法读取”。
- * 等结果时 HEIC / AVIF 先不显示任何文字，免得“无法读取”一闪而过；其他格式照常先显示“无法读取”。
+ * 等结果时 HEIC / AVIF / PSD 先不显示任何文字，免得“无法读取”一闪而过（PSD 可能只是没有合成图）；
+ * 其他格式照常先显示“无法读取”。
  */
 export default function StageFailure(
   { id, url, name, retry }: { id: FileId; url: string; name: string; retry: () => boolean },
 ) {
   const kind = codecKindOf(name);
+  const waits = kind !== null || /\.psd$/i.test(name);
   const known = useThumbs((s) => s.unavailable.get(id));
   const key = `${id}\n${url}`;
   const [result, setResult] = useState<{ key: string; status: Exclude<Status, "pending"> } | null>(null);
@@ -58,7 +60,7 @@ export default function StageFailure(
     };
   }, [id, key]);
 
-  const status: Status = result?.key === key ? result.status : known ?? (kind ? "pending" : "broken");
+  const status: Status = result?.key === key ? result.status : known ?? (waits ? "pending" : "broken");
   if (status === "pending") return null;
   if (status === "broken") return <div className="stage-unreadable">{t("grid.unreadable")}</div>;
   if (status === "noPreview") {

@@ -336,6 +336,16 @@ describe("编辑面板", () => {
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
+  it("too_large_preview_error_shows_only_save_bar_note", async () => {
+    vi.mocked(editPreview).mockRejectedValue("tooLarge");
+    await editing();
+    fireEvent.click(screen.getByRole("tab", { name: t("edit.tab.convert") }));
+    await settle();
+    expect(useEditUi.getState().previewError).toBe("tooLarge");
+    expect(screen.getByText(t("edit.convert.tooLarge"))).toBeTruthy();
+    expect(screen.queryByText(t("edit.err.preview"))).toBeNull();
+  });
+
   it("unsupported_preview_error_does_not_follow_to_crop_tab", async () => {
     await editing({ srcFormat: "gif" });
     // 压缩页对 GIF 不发预览（不可用），错误码由状态直接放上去

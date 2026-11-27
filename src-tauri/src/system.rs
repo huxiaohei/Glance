@@ -11,7 +11,7 @@ use tauri_plugin_clipboard_manager::ClipboardExt;
 
 use crate::catalog::registry::{FileId, Registry};
 use crate::catalog::source::read_image;
-use crate::decode::{self, DecodeError};
+use crate::decode::{DecodeError, Decoder};
 use crate::fileops::fsx::FsError;
 
 /// 复制到剪贴板的图片像素数上限（宽 × 高）。
@@ -20,6 +20,15 @@ const CLIPBOARD_MAX_PIXELS: u64 = 100_000_000;
 /// 读出并解码要复制的图片。未登记或文件不存在 → NotFound；超过像素上限 → TooLarge；
 /// 解码失败 → Other；其他读文件错误按 io 错误归类。
 pub fn load_for_clipboard(registry: &Registry, id: u32) -> Result<Decoded, FsError> {
+    load_for_clipboard_with(registry, id, &Decoder::SYSTEM)
+}
+
+/// 同 [`load_for_clipboard`]，解码依赖由参数传入（测试换成替身）。
+fn load_for_clipboard_with(
+    registry: &Registry,
+    id: u32,
+    decoder: &Decoder,
+) -> Result<Decoded, FsError> {
     let path = registry.path(FileId(id)).ok_or(FsError::NotFound)?;
     let bytes = read_image(&path)
         .map_err(|e| match e.kind() {
@@ -28,12 +37,15 @@ pub fn load_for_clipboard(registry: &Registry, id: u32) -> Result<Decoded, FsErr
         })?
         .bytes;
     // 按内容分派：HEIC / AVIF 走系统解码器，本机缺解码器暂且也算 Other。
-    decode::decode(&bytes, CLIPBOARD_MAX_PIXELS)
-        .map(|d| d.decoded)
-        .map_err(|e| match e {
-            DecodeError::TooLarge => FsError::TooLarge,
-            DecodeError::NoCodec | DecodeError::NoPreview | DecodeError::Decode => FsError::Other,
-        })
+    // 解码库万一 panic，也只算解不出来
+    let decoded = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        decoder.decode(&bytes, CLIPBOARD_MAX_PIXELS)
+    }))
+    .map_err(|_| FsError::Other)?;
+    decoded.map(|d| d.decoded).map_err(|e| match e {
+        DecodeError::TooLarge => FsError::TooLarge,
+        DecodeError::NoCodec | DecodeError::NoPreview | DecodeError::Decode => FsError::Other,
+    })
 }
 
 /// 已登记的那些 id 的路径，按输入顺序以换行连接，末尾不带换行；未登记的跳过，一个都没有 → NotFound。
@@ -201,6 +213,33 @@ mod tests {
     fn codec_help_is_an_error_off_windows() {
         assert!(open_codec_help(CodecKind::Heif).is_err());
         assert!(open_codec_help(CodecKind::Avif).is_err());
+    }
+
+    #[test]
+    fn copy_image_decoder_panic_is_other() {
+        fn boom(
+            _: &[u8],
+            _: glance_syscodec::Kind,
+            _: u64,
+            _: Option<u32>,
+        ) -> Result<glance_syscodec::Image, glance_syscodec::CodecError> {
+            panic!("替身 panic");
+        }
+        let decoder = Decoder {
+            sys: boom,
+            ..crate::decode::no_codec_decoder()
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let registry = Registry::default();
+        let p = dir.path().join("x.heic");
+        let mut b = glance_imaging::heif::testkit::ftyp(b"heic", &[*b"mif1", *b"heic"]);
+        b.extend_from_slice(&[0; 64]);
+        std::fs::write(&p, b).unwrap();
+        let id = registry.register(&p);
+        assert_eq!(
+            load_for_clipboard_with(&registry, id.0, &decoder).err(),
+            Some(FsError::Other)
+        );
     }
 
     #[test]

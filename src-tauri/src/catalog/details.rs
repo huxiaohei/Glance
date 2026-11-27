@@ -75,9 +75,50 @@ const HEAD_LEN: u64 = 1024;
 /// SVG 文件的上限；超过视为损坏，不解析（与 `svg::size` 一致）。
 const SVG_MAX: u64 = 8 << 20;
 
+// 测试用：让新格式的头部解析处 panic，验证调用方兜得住。只在测试构建里有。
+#[cfg(test)]
+thread_local! {
+    static FORCE_PANIC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// 在当前线程上打开 [`panic_point`]，离开作用域时关上。
+#[cfg(test)]
+pub(crate) struct ForcePanic;
+
+#[cfg(test)]
+impl ForcePanic {
+    pub(crate) fn arm() -> Self {
+        FORCE_PANIC.with(|f| f.set(true));
+        ForcePanic
+    }
+}
+
+#[cfg(test)]
+impl Drop for ForcePanic {
+    fn drop(&mut self) {
+        FORCE_PANIC.with(|f| f.set(false));
+    }
+}
+
+/// 新格式交给第三方解析库之前的注入点；正式构建里是空函数。
+#[inline]
+fn panic_point() {
+    #[cfg(test)]
+    if FORCE_PANIC.with(|f| f.get()) {
+        panic!("测试注入的 panic");
+    }
+}
+
 /// 显示尺寸：文件头里的宽高，带 EXIF 方向 5–8（转 90°）时交换宽高。读不出返回 None。
 /// 只读文件头，不解码（SVG 例外：读整个文件解析出尺寸，至多 8 MB，不渲染）。
+/// 目录会话线程与监听线程都会调：解析库万一 panic 也只当读不出，不展开到调用方。
 pub fn display_size(path: &Path) -> Option<(u32, u32)> {
+    catch_unwind(AssertUnwindSafe(|| display_size_unguarded(path)))
+        .ok()
+        .flatten()
+}
+
+fn display_size_unguarded(path: &Path) -> Option<(u32, u32)> {
     let file = File::open(path).ok()?;
     let len = file.metadata().ok()?.len();
     let mut r = BufReader::new(file);
@@ -89,14 +130,17 @@ pub fn display_size(path: &Path) -> Option<(u32, u32)> {
     match glance_imaging::src_format_of(&peek) {
         // 方向 5 到 8 交换宽高，与 `image` 的转正一致
         Some(SrcFormat::Tiff) => {
+            panic_point();
             return glance_imaging::tiffhead::read(&mut r).map(|t| t.display_dims());
         }
         // 存储方向不影响宽高
         Some(SrcFormat::Tga) => {
+            panic_point();
             return tga_of(&peek).map(|t| (t.width, t.height));
         }
         Some(SrcFormat::Psd) => {
             // 目录扫描对每张图都要调：只看文件头，不读资源段
+            panic_point();
             return glance_imaging::psd::dims(&peek);
         }
         Some(SrcFormat::Svg) => {
@@ -105,6 +149,7 @@ pub fn display_size(path: &Path) -> Option<(u32, u32)> {
             }
             let mut bytes = Vec::new();
             r.take(SVG_MAX + 1).read_to_end(&mut bytes).ok()?;
+            panic_point();
             return glance_imaging::svg::size(&bytes).ok();
         }
         Some(
@@ -137,7 +182,8 @@ pub fn display_size(path: &Path) -> Option<(u32, u32)> {
 /// 与像素出自同一份字节，免得两次读文件之间文件被换掉。
 pub fn exif_blob(bytes: &[u8]) -> Option<Vec<u8>> {
     let mut r = BufReader::new(std::io::Cursor::new(bytes));
-    probe(&mut r)
+    catch_unwind(AssertUnwindSafe(|| probe(&mut r)))
+        .ok()?
         .exif
         .filter(|b| b.starts_with(b"II*\0") || b.starts_with(b"MM\0*"))
 }
@@ -148,10 +194,15 @@ pub fn image_details(path: &Path) -> Option<ImageDetails> {
     let mut head = Head::default();
     if let Ok(file) = File::open(path) {
         let mut r = BufReader::new(file);
-        head = probe(&mut r);
-        if head.gif {
-            let _ = gif_frames(&mut r, &mut head);
-        }
+        // 解析库万一 panic，各项当作读不出，详情照常给出
+        head = catch_unwind(AssertUnwindSafe(|| {
+            let mut head = probe(&mut r);
+            if head.gif {
+                let _ = gif_frames(&mut r, &mut head);
+            }
+            head
+        }))
+        .unwrap_or_default();
     }
     let exif = head.exif.as_deref().and_then(parse_exif);
     let dpi = head.dpi.or_else(|| exif.as_ref().and_then(exif_dpi));
@@ -309,11 +360,16 @@ fn probe(r: &mut Src<impl Read + Seek>) -> Head {
         return head;
     };
     match glance_imaging::src_format_of(&peek) {
-        Some(SrcFormat::Tiff) => tiff_head(r, &mut head),
+        Some(SrcFormat::Tiff) => {
+            panic_point();
+            tiff_head(r, &mut head);
+        }
         Some(SrcFormat::Psd) => {
+            panic_point();
             let _ = psd_head(r, &mut head);
         }
         Some(SrcFormat::Tga) => {
+            panic_point();
             if let Some(t) = tga_of(&peek) {
                 head.color = Some(t.color);
                 head.bit_depth = Some(t.depth);
@@ -321,7 +377,10 @@ fn probe(r: &mut Src<impl Read + Seek>) -> Head {
             }
         }
         // 矢量图：色彩模式、位深、DPI 都不适用
-        Some(SrcFormat::Svg) => head.vector = true,
+        Some(SrcFormat::Svg) => {
+            panic_point();
+            head.vector = true;
+        }
         Some(
             SrcFormat::Png
             | SrcFormat::Jpeg
@@ -1672,6 +1731,39 @@ mod tests {
                 let _ = display_size(&p);
                 let _ = image_details(&p);
             }
+        }
+    }
+
+    /// 新格式的头部解析若 panic（第三方解析库），显示尺寸返回 None、详情照常给出（各项为空），
+    /// 不把 panic 展开到目录会话线程。
+    #[test]
+    fn head_parser_panic_yields_none() {
+        let tmp = tempfile::tempdir().unwrap();
+        let svg = write(tmp.path(), "a.svg", SVG_DECL);
+        let psd = write(
+            tmp.path(),
+            "a.psd",
+            &psd_spec(glance_imaging::psd::PsdMode::Rgb, 8, true),
+        );
+        let tif = write(
+            tmp.path(),
+            "a.tif",
+            &glance_imaging::testkit::tiff_rgb16(4, 4, None),
+        );
+        let tga = write(
+            tmp.path(),
+            "a.tga",
+            &glance_imaging::testkit::tga(4, 4, 2, 24, 0, false, &[7; 48]),
+        );
+        let _armed = super::ForcePanic::arm();
+        for p in [&svg, &psd, &tif, &tga] {
+            assert_eq!(display_size(p), None, "{p:?}");
+            let d = image_details(p).expect("详情照常给出");
+            assert_eq!(
+                (d.color, d.bit_depth, d.vector),
+                (None, None, false),
+                "{p:?}"
+            );
         }
     }
 }

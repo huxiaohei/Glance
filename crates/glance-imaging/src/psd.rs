@@ -17,6 +17,9 @@ const MAX_EXTRA_BLOCKS: usize = 64;
 const MAX_RESOURCES: u64 = 16 * 1024 * 1024;
 /// PSD 宽高的上限（PSB 才更大，这里不认 PSB）。
 const MAX_DIM: u32 = 30000;
+/// 合成图的像素数上限（512 MiB 的 RGBA8，与 `image` 默认的分配预算一致）。PSD 是自己解的，
+/// 不走 `image` 的预算：调用方给的 `max_pixels` 再大，[`decode`] 也按这个上限截住。
+pub const PSD_MAX_PIXELS: u64 = 134_217_728;
 const RES_ICC: u16 = 0x040F;
 const RES_VERSION: u16 = 0x0421;
 
@@ -483,7 +486,8 @@ pub fn probe<R: Read + Seek>(r: &mut R, file_len: u64) -> Option<PsdInfo> {
 /// 解出合成图（RGBA8）。输入是 `slim` 的输出或完整文件。
 /// 支持 RGB、灰度、双色调（按灰度）、CMYK（朴素公式，不做色彩管理）、调色板（只 8 位）；
 /// 位深 8、16、32（浮点夹到 0..1）。位图、Lab、多通道返回 Unsupported；
-/// 版本信息说没有合成图时返回 NoPreview；宽 × 高超过 max_pixels 返回 TooLarge。
+/// 版本信息说没有合成图时返回 NoPreview；宽 × 高超过 max_pixels 或 [`PSD_MAX_PIXELS`] 返回 TooLarge
+/// （在分配像素缓冲之前）。
 /// ICC 原样带出（是否只留 RGB 由调用方决定）。
 pub fn decode(bytes: &[u8], max_pixels: u64) -> Result<DecodedWithIcc, ImagingError> {
     let mut cur = Cursor::new(bytes);
@@ -518,7 +522,7 @@ pub fn decode(bytes: &[u8], max_pixels: u64) -> Result<DecodedWithIcc, ImagingEr
     if !p.has_merged {
         return Err(ImagingError::NoPreview);
     }
-    if u64::from(h.width) * u64::from(h.height) > max_pixels {
+    if u64::from(h.width) * u64::from(h.height) > max_pixels.min(PSD_MAX_PIXELS) {
         return Err(ImagingError::TooLarge);
     }
     let (w, ht) = (to_usize(h.width.into())?, to_usize(h.height.into())?);
@@ -759,6 +763,30 @@ mod tests {
             planes.extend(px.iter().map(|p| p[c]));
         }
         (planes, px)
+    }
+
+    /// 文件头声明 12000 × 12000（1.44 亿像素）、数据只有几十字节的 PSD：缩略图与显示（不设上限的解码）
+    /// 都在分配像素缓冲之前报 TooLarge。
+    #[test]
+    fn psd_over_budget_is_too_large_before_allocating() {
+        let mut s = spec(2, 2, PsdMode::Rgb, 8, 3, vec![7; 12]);
+        s.rle = true;
+        let mut b = testkit::psd(s);
+        b[14..18].copy_from_slice(&12000u32.to_be_bytes());
+        b[18..22].copy_from_slice(&12000u32.to_be_bytes());
+        const { assert!(12000u64 * 12000 > PSD_MAX_PIXELS) };
+        let t = Instant::now();
+        assert!(matches!(
+            crate::make_thumbnail(&b, 320),
+            Err(ImagingError::TooLarge)
+        ));
+        assert!(matches!(
+            crate::decode_rgba_icc(&b, u64::MAX),
+            Err(ImagingError::TooLarge)
+        ));
+        assert!(matches!(dec(&b), Err(ImagingError::TooLarge)));
+        assert!(t.elapsed() < Duration::from_secs(1));
+        assert_eq!(PSD_MAX_PIXELS, 134_217_728);
     }
 
     #[test]

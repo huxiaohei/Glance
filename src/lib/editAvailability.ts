@@ -1,7 +1,7 @@
 import type { EditTab, SrcFormat } from "../ipc/types";
 
 /**
- * 各源格式能用哪些编辑页签与能否覆盖原图（设计 §4.7 的表，后端有对应的同一张表）。
+ * 各源格式能用哪些编辑页签（设计 §4.7 的表，后端有对应的同一张表）；能否覆盖原图以后端给的 `overwriteAllowed` 为准。
  * 逐项列出每种格式、不设默认分支：新增格式时这里编译不过，逼着补表。
  */
 export function tabAvailable(f: SrcFormat, tab: EditTab): boolean {
@@ -20,25 +20,6 @@ export function tabAvailable(f: SrcFormat, tab: EditTab): boolean {
     case "svg":
     case "psd":
       return tab === "convert";
-  }
-}
-
-/** 仅按格式判断能否覆盖原图（会话没打开时的默认值）；打开后以后端给的 `overwriteAllowed` 为准（多页 TIFF 要看内容）。 */
-export function overwriteAllowedByFormat(f: SrcFormat): boolean {
-  switch (f) {
-    case "png":
-    case "jpeg":
-    case "webp":
-    case "gif":
-    case "bmp":
-    case "heif":
-    case "avif":
-    case "tga":
-    case "tiff":
-      return true;
-    case "svg":
-    case "psd":
-      return false;
   }
 }
 
