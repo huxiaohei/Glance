@@ -315,12 +315,19 @@ mod tests {
     }
 
     /// 2×1、带 ICC；第二个像素半透明。
+    /// 头部标成 RGB 色彩空间，才不会被解码出口当作非 RGB 的配置文件丢掉。
+    fn fake_icc() -> Vec<u8> {
+        let mut v = vec![0u8; 128];
+        v[16..20].copy_from_slice(b"RGB ");
+        v
+    }
+
     fn tiny() -> Image {
         Image {
             width: 2,
             height: 1,
             rgba: vec![10, 20, 30, 255, 40, 50, 60, 128],
-            icc: Some(vec![1, 2, 3]),
+            icc: Some(fake_icc()),
         }
     }
 
@@ -387,7 +394,7 @@ mod tests {
         let d = decode_with(ok_sys, &st, &heic(), 1234).unwrap();
         assert_eq!((d.decoded.width, d.decoded.height), (2, 1));
         assert_eq!(d.decoded.rgba, tiny().rgba);
-        assert_eq!(d.icc, Some(vec![1, 2, 3]));
+        assert_eq!(d.icc, Some(fake_icc()));
         assert_eq!(calls(), vec![(Kind::Heif, 1234, None)]);
 
         decode_with(ok_sys, &st, &avif(), 99).unwrap();
@@ -504,7 +511,7 @@ mod tests {
         let back = glance_imaging::decode_rgba_icc(&out, u64::MAX).unwrap();
         assert_eq!((back.decoded.width, back.decoded.height), (2, 1));
         assert_eq!(back.decoded.rgba, tiny().rgba);
-        assert_eq!(back.icc, Some(vec![1, 2, 3]));
+        assert_eq!(back.icc, Some(fake_icc()));
     }
 
     static IN_FLIGHT: AtomicUsize = AtomicUsize::new(0);

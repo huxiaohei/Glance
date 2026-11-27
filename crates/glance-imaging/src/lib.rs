@@ -10,6 +10,8 @@ mod quantize;
 mod removebg;
 pub mod svg;
 mod tga;
+#[cfg(any(test, feature = "testkit"))]
+pub mod testkit;
 mod thumb;
 
 pub use encode::{

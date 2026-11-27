@@ -1534,6 +1534,7 @@ mod tests {
     fn source_image_keeps_icc() {
         let mut icc = vec![7u8; 192];
         icc[0..4].copy_from_slice(&192u32.to_be_bytes());
+        icc[16..20].copy_from_slice(b"RGB ");
         icc[36..40].copy_from_slice(b"acsp");
         let dir = tempfile::tempdir().unwrap();
         for (alpha, want_mime) in [(false, "image/jpeg"), (true, "image/png")] {

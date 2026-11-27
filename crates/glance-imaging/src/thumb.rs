@@ -2,10 +2,12 @@ use std::io::Cursor;
 
 use fast_image_resize::images::Image;
 use fast_image_resize::{MulDiv, PixelType, ResizeOptions, Resizer};
-use image::{DynamicImage, ImageDecoder, ImageReader};
+use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader};
 
+use crate::edit::{SrcFormat, src_format_of};
 use crate::encode::{RgbaView, encode_webp};
 use crate::error::ImagingError;
+use crate::tga;
 
 const THUMB_QUALITY: u8 = 80;
 
@@ -119,19 +121,37 @@ fn decode_oriented_icc(
 ) -> Result<(DynamicImage, Option<Vec<u8>>), ImagingError> {
     let decode_err = |e: &dyn std::fmt::Display| ImagingError::Decode(e.to_string());
 
-    let reader = ImageReader::new(Cursor::new(bytes))
-        .with_guessed_format()
-        .map_err(|e| decode_err(&e))?;
+    let fmt = src_format_of(bytes);
+    let is_tga = fmt == Some(SrcFormat::Tga);
+    let reader = if is_tga {
+        tga::check_size_plausible(bytes)?;
+        ImageReader::with_format(Cursor::new(bytes), ImageFormat::Tga)
+    } else {
+        ImageReader::new(Cursor::new(bytes))
+            .with_guessed_format()
+            .map_err(|e| decode_err(&e))?
+    };
     let mut decoder = reader.into_decoder().map_err(|e| decode_err(&e))?;
     let (w, h) = decoder.dimensions();
     if u64::from(w) * u64::from(h) > max_pixels {
         return Err(ImagingError::TooLarge);
     }
     let orientation = decoder.orientation().map_err(|e| decode_err(&e))?;
-    let icc = decoder.icc_profile().map_err(|e| decode_err(&e))?;
+    let icc = rgb_icc_only(decoder.icc_profile().map_err(|e| decode_err(&e))?);
     let mut img = DynamicImage::from_decoder(decoder).map_err(|e| decode_err(&e))?;
+    if is_tga && bytes.len() >= 18 && bytes[16] == 16 && bytes[17] & 0x0F == 1 {
+        let mut rgba = img.into_rgba8();
+        tga::fix_alpha16(bytes, &mut rgba)?;
+        img = DynamicImage::ImageRgba8(rgba);
+    }
     img.apply_orientation(orientation);
     Ok((img, icc))
+}
+
+/// 只保留 RGB 色彩空间的 ICC（头部第 16..20 字节为 `RGB `）：灰度、CMYK 等配置文件
+/// 套在已转成 RGB 的像素上会出错，一律丢弃。
+pub(crate) fn rgb_icc_only(icc: Option<Vec<u8>>) -> Option<Vec<u8>> {
+    icc.filter(|p| p.get(16..20) == Some(b"RGB ".as_slice()))
 }
 
 /// 长边缩到 max_edge（不放大），另一边四舍五入且不小于 1。
@@ -211,5 +231,146 @@ mod tests {
             thumbnail_from_rgba(d, false, 0),
             Err(ImagingError::InvalidMaxEdge)
         ));
+    }
+
+    use crate::testkit;
+
+    fn rgba_of(bytes: &[u8]) -> Decoded {
+        decode_rgba(bytes, u64::MAX).unwrap()
+    }
+    fn px(d: &Decoded, x: u32, y: u32) -> [u8; 4] {
+        let i = ((y * d.width + x) * 4) as usize;
+        d.rgba[i..i + 4].try_into().unwrap()
+    }
+
+    #[test]
+    fn tga_variants_decode() {
+        // 24 位：B G R
+        let d = rgba_of(&testkit::tga(
+            4,
+            2,
+            2,
+            24,
+            0,
+            true,
+            &[
+                10, 20, 30, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            ],
+        ));
+        assert_eq!((d.width, d.height), (4, 2));
+        assert_eq!(px(&d, 0, 0), [30, 20, 10, 255]);
+        // 32 位带透明：B G R A
+        let mut p = vec![0u8; 32];
+        p[..4].copy_from_slice(&[1, 2, 3, 128]);
+        let d = rgba_of(&testkit::tga(4, 2, 2, 32, 8, true, &p));
+        assert_eq!(px(&d, 0, 0), [3, 2, 1, 128]);
+        // 8 位灰度
+        let mut p = vec![0u8; 8];
+        p[0] = 77;
+        let d = rgba_of(&testkit::tga(4, 2, 3, 8, 0, true, &p));
+        assert_eq!(px(&d, 0, 0), [77, 77, 77, 255]);
+        // 8 位调色板：索引 5 → B=5 G=6 R=7
+        let mut p = vec![0u8; 8];
+        p[0] = 5;
+        let d = rgba_of(&testkit::tga(4, 2, 1, 8, 0, true, &p));
+        assert_eq!(px(&d, 0, 0), [7, 6, 5, 255]);
+        // RLE 24 位
+        let mut p = vec![0u8; 24];
+        p[..3].copy_from_slice(&[10, 20, 30]);
+        let d = rgba_of(&testkit::tga(4, 2, 10, 24, 0, true, &p));
+        assert_eq!((d.width, d.height), (4, 2));
+        assert_eq!(px(&d, 0, 0), [30, 20, 10, 255]);
+    }
+
+    #[test]
+    fn tga_bottom_up_is_flipped() {
+        let mut p = vec![0u8; 24];
+        p[..3].copy_from_slice(&[10, 20, 30]);
+        let d = rgba_of(&testkit::tga(4, 2, 2, 24, 0, false, &p));
+        assert_eq!(px(&d, 0, 1), [30, 20, 10, 255]);
+        assert_eq!(px(&d, 0, 0), [0, 0, 0, 255]);
+    }
+
+    #[test]
+    fn tga16_alpha_bit() {
+        for image_type in [2u8, 10] {
+            // 像素 0x7C00（透明位 0）与 0xFC00（透明位 1），小端存储
+            let mut p = Vec::new();
+            for k in 0..8 {
+                let v: u16 = if k == 0 {
+                    0x7C00
+                } else if k == 1 {
+                    0xFC00
+                } else {
+                    0
+                };
+                p.extend_from_slice(&v.to_le_bytes());
+            }
+            let d = rgba_of(&testkit::tga(4, 2, image_type, 16, 1, true, &p));
+            assert_eq!(px(&d, 0, 0)[3], 0, "type {image_type}");
+            assert_eq!(px(&d, 1, 0)[3], 255, "type {image_type}");
+            // 底朝上：同样的字节出现在最后一行
+            let d = rgba_of(&testkit::tga(4, 2, image_type, 16, 1, false, &p));
+            assert_eq!(px(&d, 0, 1)[3], 0);
+            assert_eq!(px(&d, 1, 1)[3], 255);
+            // 没有透明位：全不透明
+            let d = rgba_of(&testkit::tga(4, 2, image_type, 16, 0, true, &p));
+            assert_eq!(px(&d, 0, 0)[3], 255);
+            assert_eq!(px(&d, 1, 0)[3], 255);
+        }
+    }
+
+    #[test]
+    fn tga_huge_dims_small_file_fails_fast() {
+        let mut v = testkit::tga(1, 1, 2, 24, 0, true, &[0, 0, 0]);
+        v[12..14].copy_from_slice(&60000u16.to_le_bytes());
+        v[14..16].copy_from_slice(&60000u16.to_le_bytes());
+        v.resize(40, 0);
+        let t = std::time::Instant::now();
+        assert!(decode_rgba(&v, u64::MAX).is_err());
+        assert!(make_thumbnail(&v, 256).is_err());
+        assert!(t.elapsed() < std::time::Duration::from_millis(50));
+    }
+
+    #[test]
+    fn tiff_variants_decode() {
+        let d = rgba_of(&testkit::tiff_rgb16(4, 2, None));
+        assert_eq!(px(&d, 0, 0), [255, 255, 255, 255]);
+        let d = rgba_of(&testkit::tiff_cmyk8(4, 2));
+        assert_eq!(px(&d, 0, 0), [255, 255, 255, 255]);
+        let d = rgba_of(&testkit::tiff_multipage(4, 2, 2));
+        assert_eq!(px(&d, 0, 0), [255, 0, 0, 255]);
+    }
+
+    #[test]
+    fn tiff_orientation_applied() {
+        let d = rgba_of(&testkit::tiff_rgb16(4, 2, Some(6)));
+        assert_eq!((d.width, d.height), (2, 4));
+    }
+
+    #[test]
+    fn truncated_tga_tiff_is_error() {
+        let mut p = vec![0u8; 24];
+        p[..3].copy_from_slice(&[10, 20, 30]);
+        let tga = testkit::tga(4, 2, 2, 24, 0, true, &p);
+        let tiff = testkit::tiff_rgb16(16, 16, None);
+        for b in [tga, tiff] {
+            let cut = &b[..b.len() * 3 / 4];
+            assert!(decode_rgba(cut, u64::MAX).is_err());
+        }
+    }
+
+    #[test]
+    fn non_rgb_icc_dropped() {
+        let icc = |sig: &[u8; 4]| {
+            let mut v = vec![0u8; 128];
+            v[16..20].copy_from_slice(sig);
+            v
+        };
+        assert_eq!(rgb_icc_only(Some(icc(b"GRAY"))), None);
+        assert_eq!(rgb_icc_only(Some(icc(b"CMYK"))), None);
+        assert_eq!(rgb_icc_only(Some(icc(b"RGB "))), Some(icc(b"RGB ")));
+        assert_eq!(rgb_icc_only(Some(vec![1, 2, 3])), None);
+        assert_eq!(rgb_icc_only(None), None);
     }
 }

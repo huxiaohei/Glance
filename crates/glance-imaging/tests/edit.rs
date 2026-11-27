@@ -359,7 +359,8 @@ fn crop_is_deterministic() {
 #[test]
 fn crop_keeps_png_icc() {
     let d = gradient(8, 6);
-    let icc: Vec<u8> = (0..200u32).map(|i| (i * 7) as u8).collect();
+    let mut icc: Vec<u8> = (0..200u32).map(|i| (i * 7) as u8).collect();
+    icc[16..20].copy_from_slice(b"RGB ");
     let e = apply(
         view(8, 6, &d),
         SrcFormat::Png,

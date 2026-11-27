@@ -684,6 +684,7 @@ mod tests {
     fn fake_icc() -> Vec<u8> {
         let mut p = vec![7u8; 192];
         p[0..4].copy_from_slice(&192u32.to_be_bytes());
+        p[16..20].copy_from_slice(b"RGB ");
         p[36..40].copy_from_slice(b"acsp");
         p
     }
