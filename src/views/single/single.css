@@ -138,6 +138,23 @@
   inset: 0;
   pointer-events: none;
 }
+/* SVG 的锐利图块层：宽高与 transform 由视口写入，与原图重合；图块按原图像素定位，加载完成且仍是当前请求才显示 */
+.svg-tiles {
+  position: absolute;
+  left: 0;
+  top: 0;
+  transform-origin: 0 0;
+  pointer-events: none;
+}
+.svg-tile {
+  position: absolute;
+  max-width: none;
+  max-height: none;
+  visibility: hidden;
+}
+.svg-tile.is-shown {
+  visibility: visible;
+}
 .stage-unreadable {
   position: absolute;
   inset: 0;

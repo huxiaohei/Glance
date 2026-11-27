@@ -5,6 +5,7 @@ import type { FileId } from "../../ipc/types";
 import type { ImageEntry } from "../../lib/deriveList";
 import { glanceUrl } from "../../lib/glanceUrl";
 import { markSwitchPainted } from "../../lib/perfMarks";
+import { isSvgName } from "../../lib/svgTile";
 import type { Size } from "../../lib/viewport";
 import { useSingleEntry } from "../../app/singleSource";
 import { tabUnsupported, useEditUi } from "../../stores/editUi";
@@ -14,6 +15,7 @@ import EditLayer from "../edit/EditLayer";
 import StageFailure from "./StageFailure";
 import type { Loaded, Preloader } from "./preloader";
 import { useStageViewport, type StageApi } from "./useStageViewport";
+import { useSvgTile } from "./useSvgTile";
 
 export type { StageApi };
 
@@ -56,6 +58,7 @@ function useLoaded(preloader: Preloader, id: FileId, url: string | null): Loaded
  * 且与条目当前版本一致的缩略图（按原图像素尺寸、与原图同一变换，换上原图时不跳），没有这样的缩略图或
  * 尺寸未知时画面留空；解码失败 → 问过原因后显示“无法读取”或缺系统解码组件的说明（StageFailure）。编辑模式中结果图层（EditLayer）叠在原图上、跟随同一视口。换了一张图时旧图不会留在画面上；同一张图被改写时，
  * 新版本解码完成（或失败）前保留旧图，按旧尺寸与旧视口显示。左下角显示当前比例；children 叠在画面之上。
+ * SVG（按条目扩展名认）不在编辑中时，叠层通道挂的是锐利图块层（useSvgTile）：放大停下后补出按设备像素渲染的一块。
  */
 export default function Stage({ id, preloader, children }: { id: FileId; preloader: Preloader; children?: ReactNode }) {
   const entry = useSingleEntry(id);
@@ -68,6 +71,8 @@ export default function Stage({ id, preloader, children }: { id: FileId; preload
   // 裁剪页：CropStage 盖住画面，固定适应窗口
   const cropping = useEditUi((s) => s.status !== "idle" && s.id === id && s.tab === "crop" && s.opened !== null && !tabUnsupported(s));
   const [overlay, setOverlay] = useState<HTMLDivElement | null>(null);
+  // SVG 的锐利图块层：与原图同一套 transform，编辑中不挂（编辑结果层占用叠层通道）
+  const [tileLayer, setTileLayer] = useState<HTMLDivElement | null>(null);
   // 去背景“按颜色”：单击画面取背景色（吸管）
   const picking = useEditUi(
     (s) => s.status !== "idle" && s.id === id && s.opened !== null && s.tab === "removeBg" && !tabUnsupported(s) && s.removeBg.mode === "color",
@@ -77,6 +82,7 @@ export default function Stage({ id, preloader, children }: { id: FileId; preload
   const h = entry?.height;
   const size = useMemo<Size | null>(() => (w && h ? { w, h } : null), [w, h]);
   const url = entry ? imageUrl(entry) : null;
+  const svg = !!entry && isSvgName(entry.name) && !editing;
   const loaded = useLoaded(preloader, id, url);
   const full = loaded?.state === "ready" ? loaded.img : null;
   const failed = loaded?.state === "error";
@@ -137,13 +143,16 @@ export default function Stage({ id, preloader, children }: { id: FileId; preload
     },
     [id, vpSize, shown],
   );
+  const tiles = useSvgTile({ id, layer: svg ? tileLayer : null, box, base: vpSize, full: size });
   const { api, percent } = useStageViewport({
     box,
     img: shown,
     size: vpSize,
     imageKey: hold ? hold.url : (url ?? ""),
-    overlay: editing ? overlay : null,
+    overlay: editing ? overlay : svg ? tileLayer : null,
     onTap,
+    onSettle: tiles.onSettle,
+    onMove: tiles.onMove,
   });
 
   useEffect(() => {
@@ -189,6 +198,7 @@ export default function Stage({ id, preloader, children }: { id: FileId; preload
       {thumbUrl && (
         <img key={thumbUrl} ref={setUnder} className="stage-img stage-underlay" src={thumbUrl} alt="" draggable={false} />
       )}
+      {svg && <div className="svg-tiles" ref={setTileLayer} />}
       {failed && entry && url && (
         <StageFailure id={id} url={url} name={entry.name} retry={() => preloader.retry(id)} />
       )}

@@ -584,3 +584,103 @@ describe("Stage 去背景吸管", () => {
     expect(pick).not.toHaveBeenCalled();
   });
 });
+
+describe("Stage SVG 锐利图块", () => {
+  const initial = useEditUi.getState();
+  const tile = (c: HTMLElement) => c.querySelector("img.svg-tile") as HTMLImageElement | null;
+  const tileReqs = (c: HTMLElement) => [...c.querySelectorAll("img")].filter((i) => (i.getAttribute("src") ?? "").includes("/svgtile/"));
+  const shown = (i: HTMLImageElement) => i.classList.contains("is-shown");
+  const advance = (ms: number) => act(() => void vi.advanceTimersByTime(ms));
+
+  beforeEach(async () => {
+    act(() => {
+      useCatalog.getState().apply({ type: "batch", generation: 1, entries: [{ id: 4, relPath: "4.svg", size: 1, mtimeMs: 1 }] });
+      useCatalog.getState().apply({ type: "dims", generation: 1, items: [{ id: 4, w: 2000, h: 1000 }] });
+    });
+    preloader.want([1, 2, 3, 4].map((id) => ({ id, url: url(id) })));
+    await new Promise((r) => setTimeout(r, 0));
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    act(() => useEditUi.setState(initial, true));
+  });
+
+  it("svg_requests_tile_after_settle：停下 150 ms 后按可见区域请求，加载后按底图像素定位", () => {
+    const { container } = render(<Stage id={4} preloader={preloader} />);
+    // 适应窗口 0.4 倍：不请求
+    advance(1000);
+    expect(tileReqs(container)).toHaveLength(0);
+    // 以中心放大到 1.6 倍：x -1200，y -500
+    act(() => api().zoomBy(4));
+    advance(149);
+    expect(tileReqs(container)).toHaveLength(0);
+    advance(1);
+    const t = tile(container)!;
+    expect(t.getAttribute("src")).toMatch(/\/svgtile\/4\/1600\/1200\/500\/800\/600$/);
+    expect(shown(t)).toBe(false);
+    fireEvent.load(t);
+    expect(shown(t)).toBe(true);
+    expect(t.style.left).toBe("750px");
+    expect(t.style.top).toBe("312.5px");
+    expect(t.style.width).toBe("500px");
+    expect(t.style.height).toBe("375px");
+    // 图块层与底图同一套 transform
+    const layer = container.querySelector(".svg-tiles") as HTMLElement;
+    expect(layer.style.transform).toBe(img(container).style.transform);
+    // 再动一下：立刻隐藏
+    act(() => api().zoomBy(1.25));
+    expect(shown(t)).toBe(false);
+  });
+
+  it("stale_tile_ignored：请求发出后又缩放，旧图块回来也不显示", () => {
+    const { container } = render(<Stage id={4} preloader={preloader} />);
+    act(() => api().zoomBy(4));
+    advance(150);
+    const old = tile(container)!;
+    act(() => api().zoomBy(1.25));
+    fireEvent.load(old);
+    expect(shown(old)).toBe(false);
+    advance(150);
+    const next = tile(container)!;
+    expect(next).not.toBe(old);
+    expect(next.getAttribute("src")).toMatch(/\/svgtile\/4\/2000\//);
+    expect(old.isConnected).toBe(false);
+    fireEvent.load(next);
+    expect(shown(next)).toBe(true);
+  });
+
+  it("换了一张图：旧图块回来也不显示", () => {
+    const { container, rerender } = render(<Stage id={4} preloader={preloader} />);
+    act(() => api().zoomBy(4));
+    advance(150);
+    const old = tile(container)!;
+    rerender(<Stage id={1} preloader={preloader} />);
+    fireEvent.load(old);
+    expect(shown(old)).toBe(false);
+  });
+
+  it("png_never_requests_tile", () => {
+    const { container } = render(<Stage id={1} preloader={preloader} />);
+    act(() => api().zoomBy(8));
+    advance(1000);
+    expect(tileReqs(container)).toHaveLength(0);
+    expect(container.querySelector(".svg-tiles")).toBeNull();
+  });
+
+  it("editing_svg_no_tile：编辑中的 SVG 不挂图块层、不请求", () => {
+    act(() =>
+      useEditUi.setState({
+        status: "ready",
+        id: 4,
+        tab: "convert",
+        opened: { session: 1, width: 2000, height: 1000, proxyW: 2000, proxyH: 1000, srcFormat: "svg", hasAlpha: true, fileSize: 1, overwriteAllowed: false },
+      }),
+    );
+    const { container } = render(<Stage id={4} preloader={preloader} />);
+    act(() => api().zoomBy(4));
+    advance(1000);
+    expect(tileReqs(container)).toHaveLength(0);
+    expect(container.querySelector(".svg-tiles")).toBeNull();
+  });
+});

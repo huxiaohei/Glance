@@ -10,10 +10,18 @@ import {
   type Size,
   type Viewport,
 } from "../../lib/viewport";
+import { TILE_SETTLE_MS } from "../../lib/svgTile";
 import { createWheelStepper } from "../../lib/wheelStep";
 import { editActive, inBatch } from "../../stores/editUi";
 import { useSettings } from "../../stores/settings";
 import { go } from "./go";
+
+/** 视口停下时的位置：scale 是图片像素到 CSS 像素的倍率，(tx, ty) 是图片左上角在容器里的 CSS 位置。 */
+export interface SettledView {
+  scale: number;
+  tx: number;
+  ty: number;
+}
 
 export interface StageApi {
   zoomBy(factor: number): void;     // 以容器中心为准
@@ -53,6 +61,13 @@ export function useStageViewport(args: {
    * 拖动平移与双击照常。
    */
   onTap?(ix: number, iy: number): void;
+  /**
+   * 视口变化（update 或 relayout）之后停下 TILE_SETTLE_MS 毫秒时回调一次；热路径上只重设一个计时器。
+   * 不传时不设计时器。
+   */
+  onSettle?(vp: SettledView): void;
+  /** 每次视口变化（update 或 relayout）时同步回调，用来立刻藏起按旧视口画的东西。 */
+  onMove?(): void;
 }): { api: StageApi; percent: number } {
   const { box, img, size, imageKey } = args;
   const overlay = args.overlay ?? null;
@@ -70,12 +85,21 @@ export function useStageViewport(args: {
     dragging: false,
     frame: null as number | null,
     onTap: undefined as ((ix: number, iy: number) => void) | undefined,
+    onSettle: undefined as ((vp: SettledView) => void) | undefined,
+    onMove: undefined as (() => void) | undefined,
+    settle: null as ReturnType<typeof setTimeout> | null,
   }).current;
   // 监听器在事件发生时读最新的回调
-  const onTap = args.onTap;
+  const { onTap, onSettle, onMove } = args;
   useLayoutEffect(() => {
     st.onTap = onTap;
-  }, [st, onTap]);
+    st.onSettle = onSettle;
+    st.onMove = onMove;
+    if (!onSettle && st.settle !== null) {
+      clearTimeout(st.settle);
+      st.settle = null;
+    }
+  }, [st, onTap, onSettle, onMove]);
 
   const ctl = useMemo(() => {
     const imgSize = (): Size | null => (validSize(st.size) ? st.size : st.natural);
@@ -140,12 +164,26 @@ export function useStageViewport(args: {
       return true;
     };
 
+    /** 视口变了：同步通知 onMove，并把 onSettle 的计时器往后推（只有一个计时器，不碰 React 状态）。 */
+    const moved = () => {
+      st.onMove?.();
+      if (st.settle !== null) clearTimeout(st.settle);
+      st.settle = null;
+      if (!st.onSettle) return;
+      st.settle = setTimeout(() => {
+        st.settle = null;
+        const v = st.vp;
+        if (v) st.onSettle?.({ scale: v.scale, tx: v.x, ty: v.y });
+      }, TILE_SETTLE_MS);
+    };
+
     const update = (op: Op) => {
       const i = imgSize();
       const b = boxSize();
       if (!ensure() || !i || !b) return;
       st.vp = op(st.vp!, i, b);
       paint();
+      moved();
     };
 
     /** 容器或图片尺寸变了：已有视口走 resizeViewport，否则尝试初次适应。 */
@@ -155,6 +193,7 @@ export function useStageViewport(args: {
       if (st.vp && i && b) st.vp = resizeViewport(st.vp, i, b);
       else ensure();
       paint();
+      moved();
     };
 
     /** 容器内坐标换成图片像素坐标；没有视口或落在图片之外时为 null。 */
@@ -342,6 +381,8 @@ export function useStageViewport(args: {
     () => () => {
       if (st.frame !== null) cancelAnimationFrame(st.frame);
       st.frame = null;
+      if (st.settle !== null) clearTimeout(st.settle);
+      st.settle = null;
     },
     [st],
   );
