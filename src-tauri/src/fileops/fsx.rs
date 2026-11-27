@@ -17,8 +17,9 @@ pub enum FsError {
     Denied,        // 其他权限问题
     RestoreDenied, // 系统拒绝从废纸篓放回，需要用户手动恢复
     NotInTrash,
-    TooLarge, // 复制图片到剪贴板时超过像素上限
-    Other,    // 其余系统错误
+    TooLarge,   // 复制图片到剪贴板时超过像素上限
+    NotAllowed, // 这张图不允许这种保存方式（SVG / PSD / 多页 TIFF 覆盖原图）
+    Other,      // 其余系统错误
 }
 
 impl From<&io::Error> for FsError {

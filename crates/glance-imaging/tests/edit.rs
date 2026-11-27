@@ -30,6 +30,7 @@ fn convert(format: OutFormat, q: u8, fill: [u8; 3]) -> EditParams {
         format,
         quality: q,
         fill,
+        svg_size: Default::default(),
     }
 }
 
@@ -194,7 +195,7 @@ fn serde_shape_is_stable() {
     let v = convert(OutFormat::Jpeg, 85, [255, 255, 255]);
     assert_eq!(
         serde_json::to_string(&v).unwrap(),
-        r#"{"op":"convert","format":"jpeg","quality":85,"fill":[255,255,255]}"#
+        r#"{"op":"convert","format":"jpeg","quality":85,"fill":[255,255,255],"svgSize":{"kind":"scale","scale":1}}"#
     );
     let back: EditParams = serde_json::from_str(
         r#"{"op":"compress","quality":50,"maxEdge":2048,"pngMode":"lossless"}"#,

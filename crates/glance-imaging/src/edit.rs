@@ -8,6 +8,7 @@ use crate::error::ImagingError;
 use crate::exifblob::normalize_exif;
 use crate::heif::{self, HeifKind};
 use crate::removebg::{RemoveBg, remove_bg};
+use crate::svg::SvgSize;
 use crate::thumb::Decoded;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -55,6 +56,9 @@ pub enum EditParams {
         format: OutFormat,
         quality: u8,
         fill: [u8; 3],
+        /// 只对 SVG 源图有效：输出尺寸（会话与批量按它栅格化）；缺省 1×。
+        #[serde(default)]
+        svg_size: SvgSize,
     },
     #[serde(rename_all = "camelCase")]
     Crop {
@@ -263,7 +267,9 @@ pub fn apply(
             format,
             quality,
             fill,
+            svg_size,
         } => {
+            svg_size.validate()?;
             check_quality(quality)?;
             let (w, h) = (src.width, src.height);
             let exif = exif_for(exif, format, w, h);
@@ -526,6 +532,68 @@ mod tests {
         }
     }
 
+    #[test]
+    fn convert_params_default_svg_size() {
+        let p: EditParams =
+            serde_json::from_str(r#"{"op":"convert","format":"png","quality":90,"fill":[1,2,3]}"#)
+                .unwrap();
+        assert_eq!(
+            p,
+            EditParams::Convert {
+                format: OutFormat::Png,
+                quality: 90,
+                fill: [1, 2, 3],
+                svg_size: SvgSize::Scale { scale: 1 },
+            }
+        );
+        let p: EditParams = serde_json::from_str(
+            r#"{"op":"convert","format":"png","quality":90,"fill":[1,2,3],"svgSize":{"kind":"longEdge","px":1200}}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            p,
+            EditParams::Convert {
+                svg_size: SvgSize::LongEdge { px: 1200 },
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn svg_size_bounds() {
+        let d = img(4, 4);
+        let conv = |svg_size| EditParams::Convert {
+            format: OutFormat::Png,
+            quality: 90,
+            fill: [255; 3],
+            svg_size,
+        };
+        for bad in [
+            SvgSize::Scale { scale: 5 },
+            SvgSize::Scale { scale: 0 },
+            SvgSize::LongEdge { px: 0 },
+            SvgSize::LongEdge { px: 16385 },
+        ] {
+            assert!(
+                matches!(
+                    apply(
+                        view(4, 4, &d),
+                        SrcFormat::Svg,
+                        false,
+                        None,
+                        None,
+                        &conv(bad)
+                    ),
+                    Err(ImagingError::InvalidParams(_))
+                ),
+                "{bad:?}"
+            );
+        }
+        for ok in [SvgSize::Scale { scale: 4 }, SvgSize::LongEdge { px: 16384 }] {
+            assert!(apply(view(4, 4, &d), SrcFormat::Svg, false, None, None, &conv(ok)).is_ok());
+        }
+    }
+
     fn view(w: u32, h: u32, d: &[u8]) -> RgbaView<'_> {
         RgbaView {
             width: w,
@@ -543,6 +611,7 @@ mod tests {
             format: OutFormat::Jpeg,
             quality: 80,
             fill: [255; 3],
+            svg_size: Default::default(),
         }
     }
 
@@ -656,6 +725,7 @@ mod tests {
             format: OutFormat::Png,
             quality: 80,
             fill: [255; 3],
+            svg_size: Default::default(),
         };
         let e = apply(
             view(16, 16, &d),
@@ -693,6 +763,7 @@ mod tests {
             format: OutFormat::Webp,
             quality: 80,
             fill: [255; 3],
+            svg_size: Default::default(),
         };
         let e = apply(
             view(48, 32, &d),
@@ -813,6 +884,7 @@ mod tests {
             format: OutFormat::Webp,
             quality: 80,
             fill: [255; 3],
+            svg_size: Default::default(),
         };
         let e = apply(view(16, 16, &d), SrcFormat::Avif, false, None, None, &p).unwrap();
         assert_eq!(e.format, OutFormat::Webp);

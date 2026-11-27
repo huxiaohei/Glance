@@ -646,6 +646,7 @@ mod tests {
             format: OutFormat::Webp,
             quality: 80,
             fill: [255; 3],
+            svg_size: Default::default(),
         };
         edit.preview(s, 1, webp, false).unwrap().unwrap();
         let resp = respond(&ctx, &format!("/edit/{s}/1"));
@@ -659,6 +660,7 @@ mod tests {
             format: OutFormat::Jpeg,
             quality: 80,
             fill: [255; 3],
+            svg_size: Default::default(),
         };
         edit.preview(s, 2, jpeg, false).unwrap().unwrap();
         assert_eq!(respond(&ctx, &format!("/edit/{s}/1")).status(), 404);

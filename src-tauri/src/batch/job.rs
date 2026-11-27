@@ -695,6 +695,7 @@ mod tests {
             format: OutFormat::Webp,
             quality: 85,
             fill: [255; 3],
+            svg_size: Default::default(),
         }
     }
 

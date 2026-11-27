@@ -69,6 +69,7 @@ fn bench_apply() {
                 format: f,
                 quality: 85,
                 fill: [255; 3],
+                svg_size: Default::default(),
             },
         ));
     }

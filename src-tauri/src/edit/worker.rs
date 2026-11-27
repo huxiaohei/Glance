@@ -145,6 +145,7 @@ mod tests {
             format: OutFormat::Jpeg,
             quality: 80,
             fill: [255; 3],
+            svg_size: Default::default(),
         }
     }
 

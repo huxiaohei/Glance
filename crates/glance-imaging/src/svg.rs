@@ -161,7 +161,7 @@ pub fn size(bytes: &[u8]) -> Result<(u32, u32), ImagingError> {
 }
 
 /// 编辑与批量输出 SVG 时的尺寸选择。
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum SvgSize {
     /// 按 100% 尺寸的整数倍（1..=4）。
@@ -186,6 +186,14 @@ impl SvgSize {
             SvgSize::LongEdge { .. } => Err(ImagingError::InvalidParams(
                 "SVG 长边必须在 1 到 16384 之间",
             )),
+        }
+    }
+
+    /// 对应的渲染方式（调用方先 `validate`）。
+    pub fn fit(self) -> Fit {
+        match self {
+            SvgSize::Scale { scale } => Fit::Scale(f32::from(scale)),
+            SvgSize::LongEdge { px } => Fit::LongEdge(px),
         }
     }
 

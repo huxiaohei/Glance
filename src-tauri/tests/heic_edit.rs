@@ -111,6 +111,7 @@ fn heic_converts_to_jpeg_with_exif() {
         format: OutFormat::Jpeg,
         quality: 90,
         fill: [255; 3],
+        svg_size: Default::default(),
     };
     let (enc, src, _) = render_path(&file, &params).expect("HEIC 应能转成 JPEG");
     assert_eq!(src, SrcFormat::Heif);

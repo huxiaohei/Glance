@@ -3,8 +3,12 @@
 
 use std::panic::AssertUnwindSafe;
 use std::path::Path;
+use std::sync::Arc;
 
-use glance_imaging::{Decoded, EditParams, Encoded, RgbaView, SrcFormat, apply, src_format_of};
+use glance_imaging::tiffhead::tiff_multi_page;
+use glance_imaging::{
+    Decoded, EditParams, Encoded, RgbaView, SrcFormat, SvgSize, apply, src_format_of,
+};
 
 use super::session::{EditError, MAX_PIXELS, out_format};
 use crate::catalog::details::{exif_blob, image_details};
@@ -21,6 +25,51 @@ pub struct Source {
     pub file_size: u64,
     /// 整张图是否有非不透明像素（HEIC / AVIF 裁剪据此选输出格式，去背景页据此提示）。
     pub has_alpha: bool,
+    /// SVG 的原始字节（编辑会话换输出尺寸时据此重新栅格化）；其他格式为 None。
+    pub svg: Option<Arc<Vec<u8>>>,
+    /// 能否覆盖原图：SVG / PSD / 多页 TIFF 不能（覆盖会丢掉矢量、图层或第 2 页以后）。
+    pub overwrite_allowed: bool,
+}
+
+/// 参数里的 SVG 输出尺寸：只有转格式带它，其余操作按 1×。
+pub(super) fn svg_size_of(p: &EditParams) -> SvgSize {
+    match *p {
+        EditParams::Convert { svg_size, .. } => svg_size,
+        EditParams::Compress { .. } | EditParams::Crop { .. } | EditParams::RemoveBg(_) => {
+            SvgSize::default()
+        }
+    }
+}
+
+/// 按 `size` 栅格化 SVG。取值越界是 `Invalid`，像素数超过 `MAX_PIXELS` 是 `TooLarge`（不分配画布）。
+pub(super) fn render_svg(bytes: &[u8], size: SvgSize) -> Result<Decoded, EditError> {
+    size.validate()?;
+    crate::decode::decode_svg(bytes, size.fit(), MAX_PIXELS).map_err(decode_error)
+}
+
+fn decode_error(e: DecodeError) -> EditError {
+    match e {
+        DecodeError::TooLarge => EditError::TooLarge,
+        DecodeError::NoCodec => EditError::NoCodec,
+        // 没有合成图的 PSD 在编辑里按读不出处理（入口已置灰）。
+        DecodeError::Decode | DecodeError::NoPreview => EditError::Decode,
+    }
+}
+
+/// 按内容判断能否覆盖原图。TIFF 读不出页数时按多页处理（宁可不给覆盖）。
+fn overwrite_allowed(src_format: SrcFormat, bytes: &[u8]) -> bool {
+    match src_format {
+        SrcFormat::Svg | SrcFormat::Psd => false,
+        SrcFormat::Tiff => tiff_multi_page(&mut std::io::Cursor::new(bytes)) == Some(false),
+        SrcFormat::Png
+        | SrcFormat::Jpeg
+        | SrcFormat::Webp
+        | SrcFormat::Gif
+        | SrcFormat::Bmp
+        | SrcFormat::Heif
+        | SrcFormat::Avif
+        | SrcFormat::Tga => true,
+    }
 }
 
 /// 整张图里有没有非不透明的像素。
@@ -29,15 +78,16 @@ pub(super) fn any_transparent(d: &Decoded) -> bool {
 }
 
 /// 读文件并解码。动图是 `Animated`，读不到是 `NotFound`，认不出格式是 `Unsupported`，
-/// 本机缺系统解码组件是 `NoCodec`。
+/// 本机缺系统解码组件是 `NoCodec`。SVG 按 `svg` 的尺寸栅格化（其他格式忽略它）。
 /// 读文件与解码在调用方线程上做，调用方不得是主线程。
-pub fn read_source(path: &Path) -> Result<Source, EditError> {
-    read_source_with(path, &Decoder::SYSTEM, &mut |_| {})
+pub fn read_source(path: &Path, svg: SvgSize) -> Result<Source, EditError> {
+    read_source_with(path, svg, &Decoder::SYSTEM, &mut |_| {})
 }
 
 /// after_read 在读完文件之后调用，测试借此在读完之后改写文件；decoder 在测试里换成替身。
 fn read_source_with(
     path: &Path,
+    svg: SvgSize,
     decoder: &Decoder,
     after_read: &mut dyn FnMut(&Path),
 ) -> Result<Source, EditError> {
@@ -51,12 +101,22 @@ fn read_source_with(
     })?;
     after_read(path);
     let src_format = src_format_of(&bytes).ok_or(EditError::Unsupported)?;
-    let d = decoder.decode(&bytes, MAX_PIXELS).map_err(|e| match e {
-        DecodeError::TooLarge => EditError::TooLarge,
-        DecodeError::NoCodec => EditError::NoCodec,
-        // 没有合成图的 PSD 在编辑里按读不出处理（任务 6 再区分）。
-        DecodeError::Decode | DecodeError::NoPreview => EditError::Decode,
-    })?;
+    let overwrite_allowed = overwrite_allowed(src_format, &bytes);
+    if src_format == SrcFormat::Svg {
+        let decoded = render_svg(&bytes, svg)?;
+        let has_alpha = any_transparent(&decoded);
+        return Ok(Source {
+            src_format,
+            icc: None,
+            exif: None,
+            decoded,
+            file_size: file_len,
+            has_alpha,
+            svg: Some(Arc::new(bytes)),
+            overwrite_allowed,
+        });
+    }
+    let d = decoder.decode(&bytes, MAX_PIXELS).map_err(decode_error)?;
     let has_alpha = any_transparent(&d.decoded);
     Ok(Source {
         src_format,
@@ -65,6 +125,8 @@ fn read_source_with(
         decoded: d.decoded,
         file_size: file_len,
         has_alpha,
+        svg: None,
+        overwrite_allowed,
     })
 }
 
@@ -75,7 +137,7 @@ pub fn render_path(
     path: &Path,
     params: &EditParams,
 ) -> Result<(Encoded, SrcFormat, u64), EditError> {
-    let src = read_source(path)?;
+    let src = read_source(path, svg_size_of(params))?;
     out_format(src.src_format, src.has_alpha, params)?;
     let view = RgbaView {
         width: src.decoded.width,
@@ -175,11 +237,13 @@ mod tests {
                 format: OutFormat::Webp,
                 quality: 85,
                 fill: [255; 3],
+                svg_size: Default::default(),
             },
             EditParams::Convert {
                 format: OutFormat::Png,
                 quality: 85,
                 fill: [255; 3],
+                svg_size: Default::default(),
             },
         ];
         for params in cases {
@@ -230,7 +294,7 @@ mod tests {
         write_jpeg_with_exif(&p, 64, 48);
         // 读完之后文件被换成另一张（尺寸、厂商都不同）：像素与 EXIF 都应来自读到的那一份。
         let other = jpeg_with_exif(32, 16, &tiff(&[(MAKE, V::Ascii("Other"))], &[]));
-        let src = read_source_with(&p, &Decoder::SYSTEM, &mut |path| {
+        let src = read_source_with(&p, SvgSize::default(), &Decoder::SYSTEM, &mut |path| {
             std::fs::write(path, &other).unwrap()
         })
         .unwrap();
@@ -259,7 +323,7 @@ mod tests {
             pixels: vec![9; 3 * 5 * 4],
         });
         std::fs::write(&p, &bytes).unwrap();
-        let src = read_source(&p).unwrap();
+        let src = read_source(&p, SvgSize::default()).unwrap();
         assert_eq!(src.file_size, bytes.len() as u64);
     }
 
@@ -274,10 +338,48 @@ mod tests {
         .unwrap();
         let dec = crate::decode::no_codec_decoder();
         assert!(matches!(
-            read_source_with(&p, &dec, &mut |_| {}),
+            read_source_with(&p, SvgSize::default(), &dec, &mut |_| {}),
             Err(EditError::NoCodec)
         ));
         assert_eq!(serde_json::to_value(EditError::NoCodec).unwrap(), "noCodec");
+    }
+
+    #[test]
+    fn render_path_uses_svg_size() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("a.svg");
+        std::fs::write(
+            &p,
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="50"><rect width="100" height="50" fill="#00f"/></svg>"##,
+        )
+        .unwrap();
+        let conv = |svg_size| EditParams::Convert {
+            format: OutFormat::Png,
+            quality: 90,
+            fill: [255; 3],
+            svg_size,
+        };
+        let p2 = conv(SvgSize::Scale { scale: 2 });
+        let (enc, fmt, _) = render_path(&p, &p2).unwrap();
+        assert_eq!(fmt, SrcFormat::Svg);
+        assert_eq!((enc.width, enc.height), (200, 100));
+        // 与会话的全尺寸保存逐字节相同。
+        let reg = Registry::default();
+        let st = EditState::default();
+        let o = st.open(&reg, reg.register(&p)).unwrap();
+        assert_eq!(st.compute_full(o.session, &p2).unwrap().bytes, enc.bytes);
+        assert!(matches!(
+            render_path(&p, &conv(SvgSize::LongEdge { px: 16384 })),
+            Err(EditError::TooLarge)
+        ));
+        assert!(matches!(
+            render_path(&p, &conv(SvgSize::Scale { scale: 0 })),
+            Err(EditError::Invalid)
+        ));
+        let src = read_source(&p, SvgSize::LongEdge { px: 30 }).unwrap();
+        assert_eq!((src.decoded.width, src.decoded.height), (30, 15));
+        assert!(src.svg.is_some());
+        assert!(!src.overwrite_allowed);
     }
 
     #[test]
@@ -298,6 +400,7 @@ mod tests {
             format: OutFormat::Png,
             quality: 90,
             fill: [255; 3],
+            svg_size: Default::default(),
         };
         assert!(render_path(&p, &to_png).is_ok());
     }
@@ -311,6 +414,7 @@ mod tests {
             format: OutFormat::Png,
             quality: 90,
             fill: [255; 3],
+            svg_size: Default::default(),
         };
         assert!(matches!(render_path(&p, &to_png), Err(EditError::Animated)));
     }

@@ -3,16 +3,16 @@
 use std::panic::AssertUnwindSafe;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::Receiver;
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 
 use glance_imaging::{
     Decoded, EditParams, Encoded, ImagingError, MAX_JPEG_EXIF, OutFormat, RemoveBg, RgbaView,
-    SrcFormat, apply, downscale, encode_jpeg, encode_png_fast, encode_png_stored, normalize_exif,
-    out_dims, pick, remove_bg,
+    SrcFormat, SvgSize, apply, downscale, encode_jpeg, encode_png_fast, encode_png_stored,
+    normalize_exif, out_dims, pick, remove_bg,
 };
 use serde::Serialize;
 
-use super::render::read_source;
+use super::render::{read_source, render_svg, svg_size_of};
 use super::worker::{Answer, Request, Worker};
 use crate::catalog::registry::{FileId, Registry};
 
@@ -35,6 +35,8 @@ pub enum EditError {
     Invalid,
     /// 本机缺少这种格式的系统解码组件（HEIC / AVIF）。
     NoCodec,
+    /// 这张图不允许这种操作（SVG / PSD / 多页 TIFF 覆盖原图）。
+    NotAllowed,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -48,6 +50,8 @@ pub struct EditOpened {
     pub src_format: SrcFormat,
     pub has_alpha: bool,
     pub file_size: u64,
+    /// 能否覆盖原图（SVG / PSD / 多页 TIFF 为假）；前端以它为准。
+    pub overwrite_allowed: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -193,6 +197,21 @@ struct Results {
     full: Option<(u32, Arc<Encoded>)>,
 }
 
+/// 当前用来计算的整图与代理图，以及它们对应的 SVG 输出尺寸（非 SVG 恒为默认值）。
+type Images = (SvgSize, Arc<Decoded>, Arc<Decoded>);
+
+/// 编码好的源图与 MIME。
+type SourceImage = (Arc<Vec<u8>>, &'static str);
+
+/// 整图长边超过 `PROXY_EDGE` 时缩出代理图，否则就用整图。
+fn proxy_of(orig: &Arc<Decoded>) -> Result<Arc<Decoded>, EditError> {
+    if orig.width.max(orig.height) <= PROXY_EDGE {
+        Ok(orig.clone())
+    } else {
+        Ok(Arc::new(downscale(view(orig), PROXY_EDGE)?))
+    }
+}
+
 /// 全尺寸结果的缓存与进行中的计算：同参数的计算只做一次，后来者等它。
 #[derive(Default)]
 struct FullCache {
@@ -210,14 +229,17 @@ pub(crate) struct Session {
     icc: Option<Vec<u8>>,
     /// 源图的原始 EXIF；全尺寸输出按输出尺寸改写后带上，代理估算只加它的长度。
     exif: Option<Vec<u8>>,
-    orig: Arc<Decoded>,
-    proxy: Arc<Decoded>,
+    /// SVG 的原始字节：转格式换输出尺寸时按它重新栅格化整图与代理图。
+    svg: Option<Arc<Vec<u8>>>,
+    /// 整图（转正后）与代理图（长边 ≤2048）。SVG 换输出尺寸时整体替换；计算时取一份快照。
+    images: Mutex<Images>,
     /// 原图是否有半透明或透明像素（“按透明度去背景”只对它有意义）。
     has_alpha: bool,
-    /// 代理图编码后的字节（给前端当画布底图），首次请求时编码。
-    source_cache: OnceLock<(Arc<Vec<u8>>, &'static str)>,
-    /// 拖动预览用的更小代理图，按长边上限各算一次。
-    drag: Mutex<Vec<(u32, Arc<Decoded>)>>,
+    overwrite_allowed: bool,
+    /// 代理图编码后的字节（给前端当画布底图），按 SVG 输出尺寸记一份，首次请求时编码。
+    source_cache: Mutex<Option<(SvgSize, SourceImage)>>,
+    /// 拖动预览用的更小代理图，按 (SVG 输出尺寸, 长边上限) 各算一次；换尺寸时清空。
+    drag: Mutex<Vec<(SvgSize, u32, Arc<Decoded>)>>,
     results: Mutex<Results>,
     full_cache: Mutex<FullCache>,
     full_done: Condvar,
@@ -240,16 +262,45 @@ impl Session {
         self.exif.as_deref()
     }
 
-    fn drag_proxy(&self, edge: u32) -> Result<Arc<Decoded>, EditError> {
-        if self.proxy.width.max(self.proxy.height) <= edge {
-            return Ok(self.proxy.clone());
+    /// 当前的整图与代理图。
+    fn current(&self) -> Images {
+        lock(&self.images).clone()
+    }
+
+    /// 按参数取整图与代理图：SVG 的转格式尺寸与当前不同时先重新栅格化（锁内做，两条通道不重复渲染），
+    /// 并清掉由旧代理图算出的拖动预览与源图缓存。超出像素上限是 `TooLarge`，当前的图不变。
+    /// 非 SVG 忽略尺寸。
+    fn images_for(&self, params: &EditParams) -> Result<Images, EditError> {
+        let mut images = lock(&self.images);
+        let Some(svg) = &self.svg else {
+            return Ok(images.clone());
+        };
+        let size = svg_size_of(params);
+        if images.0 != size {
+            let orig = Arc::new(render_svg(svg, size)?);
+            let proxy = proxy_of(&orig)?;
+            *images = (size, orig, proxy);
+            lock(&self.drag).clear();
+            *lock(&self.source_cache) = None;
+        }
+        Ok(images.clone())
+    }
+
+    fn drag_proxy(
+        &self,
+        size: SvgSize,
+        proxy: &Arc<Decoded>,
+        edge: u32,
+    ) -> Result<Arc<Decoded>, EditError> {
+        if proxy.width.max(proxy.height) <= edge {
+            return Ok(proxy.clone());
         }
         let mut drag = lock(&self.drag);
-        if let Some((_, d)) = drag.iter().find(|(e, _)| *e == edge) {
+        if let Some((_, _, d)) = drag.iter().find(|(s, e, _)| *s == size && *e == edge) {
             return Ok(d.clone());
         }
-        let d = Arc::new(downscale(view(&self.proxy), edge)?);
-        drag.push((edge, d.clone()));
+        let d = Arc::new(downscale(view(proxy), edge)?);
+        drag.push((size, edge, d.clone()));
         Ok(d)
     }
 
@@ -274,27 +325,31 @@ impl Session {
     /// 代理图（已转正、长边 ≤2048）的编码：有透明用不压缩的 PNG，否则 JPEG q90；都带上源图的 ICC，
     /// 免得广色域的图（如 Display P3 的 HEIC）在裁剪页显得发灰。
     fn source_image(&self) -> Option<(Arc<Vec<u8>>, &'static str)> {
-        if let Some(c) = self.source_cache.get() {
+        let (size, _, proxy) = self.current();
+        if let Some((s, c)) = lock(&self.source_cache).as_ref()
+            && *s == size
+        {
             return Some(c.clone());
         }
-        let v = view(&self.proxy);
+        let v = view(&proxy);
         let made = if self.has_alpha {
             encode_png_stored(v, self.icc()).map(|b| (b, "image/png"))
         } else {
             encode_jpeg(v, 90, [255; 3], self.icc(), None).map(|b| (b, "image/jpeg"))
         }
         .ok()?;
-        Some(
-            self.source_cache
-                .get_or_init(|| (Arc::new(made.0), made.1))
-                .clone(),
-        )
+        let made = (Arc::new(made.0), made.1);
+        // 按尺寸记：编码期间换了尺寸时，这份旧图对不上新尺寸，不会被取用。
+        *lock(&self.source_cache) = Some((size, made.clone()));
+        Some(made)
     }
 
     /// 全尺寸结果：参数与最近一份相同则复用；同参数正在算（全尺寸通道或另一次保存）则等它算完；
     /// 否则在调用方线程上算。
     fn full(&self, params: &EditParams) -> Result<Arc<Encoded>, EditError> {
         self.gate(params)?;
+        // 不支持的操作先挡掉，免得为它把 SVG 重新栅格化成 1×。
+        out_format(self.src_format, self.has_alpha, params)?;
         let mut cache = lock(&self.full_cache);
         loop {
             if let Some((_, e)) = cache.last.as_ref().filter(|(p, _)| p == params) {
@@ -319,14 +374,16 @@ impl Session {
             }
         }
         let out = std::panic::catch_unwind(AssertUnwindSafe(|| {
+            let (_, orig, _) = self.images_for(params)?;
             apply(
-                view(&self.orig),
+                view(&orig),
                 self.src_format,
                 self.has_alpha,
                 self.icc(),
                 self.exif(),
                 params,
             )
+            .map_err(EditError::from)
         }));
         let mut cache = lock(&self.full_cache);
         if let Some(i) = cache.inflight.iter().position(|p| p == params) {
@@ -338,7 +395,7 @@ impl Session {
                 cache.last = Some((params.clone(), enc.clone()));
                 Ok(enc)
             }
-            Ok(Err(e)) => Err(e.into()),
+            Ok(Err(e)) => Err(e),
             Err(_) => Err(EditError::Encode),
         };
         // 失败时等待方醒来后找不到结果、也不在算，会自己再算一次。
@@ -358,8 +415,9 @@ impl Session {
             EditParams::RemoveBg(_) => 1024,
             _ => drag_edge(fmt),
         };
-        let src = self.drag_proxy(edge)?;
-        let orig_long = self.orig.width.max(self.orig.height);
+        let (size, orig, proxy) = self.images_for(params)?;
+        let src = self.drag_proxy(size, &proxy, edge)?;
+        let orig_long = orig.width.max(orig.height);
         let p = scale_params(params, src.width.max(src.height), orig_long);
         let enc = match &p {
             // 去背景预览只要抠得对：不带 ICC，用快速 PNG 编码。
@@ -387,7 +445,7 @@ impl Session {
                 &p,
             )?,
         };
-        let (width, height) = out_dims(self.orig.width, self.orig.height, params);
+        let (width, height) = out_dims(orig.width, orig.height, params);
         // ICC 是固定开销，不随像素数放大；EXIF 也是固定的，但代理图没带它，缩放后另加。
         let fixed = self.icc.as_ref().map_or(0, Vec::len).min(enc.bytes.len()) as f64;
         let ratio =
@@ -502,17 +560,16 @@ struct Loaded {
     proxy: Arc<Decoded>,
     file_size: u64,
     has_alpha: bool,
+    svg: Option<Arc<Vec<u8>>>,
+    overwrite_allowed: bool,
 }
 
+/// SVG 按 1× 打开；宽高即 1× 尺寸。
 fn load(registry: &Registry, id: FileId) -> Result<Loaded, EditError> {
     let path = registry.path(id).ok_or(EditError::NotFound)?;
-    let src = read_source(&path)?;
+    let src = read_source(&path, SvgSize::default())?;
     let orig = Arc::new(src.decoded);
-    let proxy = if orig.width.max(orig.height) <= PROXY_EDGE {
-        orig.clone()
-    } else {
-        Arc::new(downscale(view(&orig), PROXY_EDGE)?)
-    };
+    let proxy = proxy_of(&orig)?;
     Ok(Loaded {
         src_format: src.src_format,
         icc: src.icc,
@@ -521,6 +578,8 @@ fn load(registry: &Registry, id: FileId) -> Result<Loaded, EditError> {
         proxy,
         file_size: src.file_size,
         has_alpha: src.has_alpha,
+        svg: src.svg,
+        overwrite_allowed: src.overwrite_allowed,
     })
 }
 
@@ -558,10 +617,11 @@ impl EditState {
             src_format: l.src_format,
             icc: l.icc,
             exif: l.exif,
-            orig: l.orig,
-            proxy: l.proxy,
+            svg: l.svg,
+            images: Mutex::new((SvgSize::default(), l.orig.clone(), l.proxy.clone())),
             has_alpha: l.has_alpha,
-            source_cache: OnceLock::new(),
+            overwrite_allowed: l.overwrite_allowed,
+            source_cache: Mutex::default(),
             drag: Mutex::default(),
             results: Mutex::default(),
             full_cache: Mutex::default(),
@@ -591,13 +651,14 @@ impl EditState {
         }
         let opened = EditOpened {
             session: sid,
-            width: session.orig.width,
-            height: session.orig.height,
-            proxy_w: session.proxy.width,
-            proxy_h: session.proxy.height,
+            width: l.orig.width,
+            height: l.orig.height,
+            proxy_w: l.proxy.width,
+            proxy_h: l.proxy.height,
             src_format: session.src_format,
             has_alpha: l.has_alpha,
             file_size: l.file_size,
+            overwrite_allowed: l.overwrite_allowed,
         };
         // 并发打开时后到的为准，被替下的会话关闭。
         if let Some(old) = lock(&self.current).replace(session) {
@@ -648,6 +709,11 @@ impl EditState {
         Ok((s.source, s.src_format))
     }
 
+    /// 会话能否覆盖原图。
+    pub fn overwrite_allowed(&self, session: u32) -> Result<bool, EditError> {
+        Ok(self.session(session)?.overwrite_allowed)
+    }
+
     /// 会话代理图的编码字节与 MIME；会话不符为 None（协议 404）。
     pub fn source_image(&self, session: u32) -> Option<(Arc<Vec<u8>>, &'static str)> {
         self.session(session).ok()?.source_image()
@@ -655,8 +721,8 @@ impl EditState {
 
     /// 在转正后的原图上取色。坐标为全尺寸像素；越界为 `Invalid`。
     pub fn pick(&self, session: u32, x: u32, y: u32) -> Result<[u8; 3], EditError> {
-        let s = self.session(session)?;
-        Ok(pick(view(&s.orig), x, y)?)
+        let (_, orig, _) = self.session(session)?.current();
+        Ok(pick(view(&orig), x, y)?)
     }
 
     /// 最近一份全尺寸结果，参数相同才返回。
@@ -703,7 +769,7 @@ impl EditState {
 mod tests {
     use super::*;
     use crate::catalog::details::testimg::gif;
-    use glance_imaging::{PngMode, decode_rgba, encode_png_lossless};
+    use glance_imaging::{PngMode, SvgSize, decode_rgba, encode_png_lossless};
     use std::path::Path;
 
     fn png(path: &Path, w: u32, h: u32) {
@@ -749,6 +815,7 @@ mod tests {
             format: OutFormat::Jpeg,
             quality: q,
             fill: [255; 3],
+            svg_size: Default::default(),
         }
     }
 
@@ -1279,7 +1346,8 @@ mod tests {
         assert_eq!((d.width, d.height), (1024, 342));
         // 对同一张 1024 代理直接调用 remove_bg 的结果。
         let sess = st.session(s).unwrap();
-        let proxy = sess.drag_proxy(1024).unwrap();
+        let (size, _, full_proxy) = sess.current();
+        let proxy = sess.drag_proxy(size, &full_proxy, 1024).unwrap();
         let want = remove_bg(
             view(&proxy),
             &match rm_color() {
@@ -1550,5 +1618,167 @@ mod tests {
             assert_eq!(d.icc.as_deref(), Some(&icc[..]), "{mime}");
             assert_eq!((d.decoded.width, d.decoded.height), (300, 100));
         }
+    }
+
+    fn open_bytes(
+        name: &str,
+        bytes: &[u8],
+    ) -> (tempfile::TempDir, Registry, EditState, EditOpened) {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join(name);
+        std::fs::write(&p, bytes).unwrap();
+        let reg = Registry::default();
+        let st = EditState::default();
+        let o = st.open(&reg, reg.register(&p)).unwrap();
+        (dir, reg, st, o)
+    }
+
+    fn svg_bytes(w: u32, h: u32) -> Vec<u8> {
+        format!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}"><rect width="{w}" height="{h}" fill="#f00"/></svg>"##
+        )
+        .into_bytes()
+    }
+
+    fn psd_bytes() -> Vec<u8> {
+        use glance_imaging::psd::PsdMode;
+        use glance_imaging::testkit::{PsdSpec, psd};
+        psd(PsdSpec {
+            w: 5,
+            h: 4,
+            mode: PsdMode::Rgb,
+            depth: 8,
+            channels: 3,
+            rle: false,
+            merged: true,
+            transparent: false,
+            icc: None,
+            layer_bytes: 0,
+            pixels: vec![9; 3 * 5 * 4],
+        })
+    }
+
+    fn svg_convert(svg_size: SvgSize) -> EditParams {
+        EditParams::Convert {
+            format: OutFormat::Png,
+            quality: 90,
+            fill: [255; 3],
+            svg_size,
+        }
+    }
+
+    #[test]
+    fn overwrite_allowed_by_content() {
+        use glance_imaging::testkit::{tga, tiff_multipage};
+        let dir = tempfile::tempdir().unwrap();
+        let png_path = dir.path().join("a.png");
+        png(&png_path, 8, 6);
+        let cases: [(&str, Vec<u8>, bool); 6] = [
+            ("a.png", std::fs::read(&png_path).unwrap(), true),
+            ("a.tga", tga(4, 4, 2, 24, 0, false, &[7; 48]), true),
+            ("one.tif", tiff_multipage(2, 2, 1), true),
+            ("two.tif", tiff_multipage(2, 2, 2), false),
+            ("a.svg", svg_bytes(10, 10), false),
+            ("a.psd", psd_bytes(), false),
+        ];
+        for (name, bytes, want) in cases {
+            let (_d, _r, _st, o) = open_bytes(name, &bytes);
+            assert_eq!(o.overwrite_allowed, want, "{name}");
+            let json = serde_json::to_value(&o).unwrap();
+            assert_eq!(json["overwriteAllowed"], want, "{name}");
+        }
+    }
+
+    #[test]
+    fn svg_size_rerenders() {
+        let (_d, _r, st, o) = open_bytes("a.svg", &svg_bytes(100, 50));
+        assert_eq!((o.width, o.height), (100, 50));
+        assert_eq!(o.src_format, SrcFormat::Svg);
+        let s = o.session;
+        // 先在 1× 上拿一次代理图与拖动预览，确保之后的缓存会失效。
+        let r = st.preview(s, 1, svg_convert(SvgSize::default()), false);
+        assert_eq!(r.unwrap().map(|r| (r.width, r.height)), Some((100, 50)));
+        let r = st
+            .preview(s, 2, svg_convert(SvgSize::Scale { scale: 2 }), true)
+            .unwrap()
+            .unwrap();
+        assert_eq!((r.width, r.height), (200, 100));
+        let enc = st
+            .compute_full(s, &svg_convert(SvgSize::Scale { scale: 2 }))
+            .unwrap();
+        assert_eq!(decode_rgba(&enc.bytes, u64::MAX).unwrap().width, 200);
+        // 代理预览、源图与取色都换成新尺寸的图。
+        let r = st
+            .preview(s, 3, svg_convert(SvgSize::Scale { scale: 2 }), false)
+            .unwrap()
+            .unwrap();
+        assert_eq!((r.width, r.height), (200, 100));
+        let (b, _) = st.source_image(s).unwrap();
+        let d = decode_rgba(&b, u64::MAX).unwrap();
+        assert_eq!((d.width, d.height), (200, 100));
+        assert!(st.pick(s, 199, 99).is_ok());
+        let r = st
+            .preview(s, 4, svg_convert(SvgSize::LongEdge { px: 30 }), true)
+            .unwrap()
+            .unwrap();
+        assert_eq!((r.width, r.height), (30, 15));
+        let r = st
+            .preview(s, 5, svg_convert(SvgSize::LongEdge { px: 30 }), false)
+            .unwrap()
+            .unwrap();
+        assert_eq!((r.width, r.height), (30, 15));
+        assert_eq!(st.pick(s, 30, 0), Err(EditError::Invalid));
+    }
+
+    #[test]
+    fn svg_size_over_limit_is_too_large() {
+        let (_d, _r, st, o) = open_bytes("a.svg", &svg_bytes(100, 100));
+        let s = o.session;
+        let big = svg_convert(SvgSize::LongEdge { px: 16384 });
+        assert_eq!(
+            st.preview(s, 1, big.clone(), true),
+            Err(EditError::TooLarge)
+        );
+        assert_eq!(
+            st.preview(s, 2, big.clone(), false),
+            Err(EditError::TooLarge)
+        );
+        assert!(matches!(st.compute_full(s, &big), Err(EditError::TooLarge)));
+        // 超限不动当前的图：1× 照常可用。
+        let r = st
+            .preview(s, 3, svg_convert(SvgSize::default()), true)
+            .unwrap()
+            .unwrap();
+        assert_eq!((r.width, r.height), (100, 100));
+        // 越界的取值是参数错误。
+        assert_eq!(
+            st.preview(s, 4, svg_convert(SvgSize::Scale { scale: 5 }), true),
+            Err(EditError::Invalid)
+        );
+    }
+
+    #[test]
+    fn crop_on_svg_unsupported() {
+        let (_d, _r, st, o) = open_bytes("a.svg", &svg_bytes(100, 50));
+        assert_eq!(
+            st.preview(o.session, 1, crop(10, 10), true),
+            Err(EditError::Unsupported)
+        );
+        assert!(matches!(
+            st.compute_full(o.session, &crop(10, 10)),
+            Err(EditError::Unsupported)
+        ));
+    }
+
+    #[test]
+    fn non_svg_ignores_svg_size() {
+        let f = fx(300, 100);
+        let st = EditState::default();
+        let s = st.open(&f.reg, f.a).unwrap().session;
+        let r = st
+            .preview(s, 1, svg_convert(SvgSize::Scale { scale: 3 }), true)
+            .unwrap()
+            .unwrap();
+        assert_eq!((r.width, r.height), (300, 100));
     }
 }

@@ -107,6 +107,7 @@ fn fs_error(e: EditError) -> FsError {
     match e {
         EditError::NoSession | EditError::NotFound => FsError::NotFound,
         EditError::TooLarge => FsError::TooLarge,
+        EditError::NotAllowed => FsError::NotAllowed,
         _ => FsError::Other,
     }
 }
@@ -180,6 +181,10 @@ pub fn run_save(
     mode: &SaveMode,
 ) -> Result<SaveReport, FsError> {
     let (id, src_format) = edit.source(session).map_err(fs_error)?;
+    // SVG / PSD / 多页 TIFF 不给覆盖（防前端漏判）：什么都不算、不写。
+    if *mode == SaveMode::Overwrite && !edit.overwrite_allowed(session).map_err(fs_error)? {
+        return Err(FsError::NotAllowed);
+    }
     let src = registry.path(id).ok_or(FsError::NotFound)?;
     let target = match mode {
         SaveMode::Copy => SaveTarget::Copy,
@@ -313,6 +318,7 @@ mod tests {
             format,
             quality: 85,
             fill: [255; 3],
+            svg_size: Default::default(),
         }
     }
 
@@ -398,6 +404,7 @@ mod tests {
             format: OutFormat::Png,
             quality: 80,
             fill: [255; 3],
+            svg_size: Default::default(),
         };
         assert_eq!(
             naming(Path::new("scan.tiff"), SrcFormat::Tiff, &p, OutFormat::Png),
@@ -640,6 +647,86 @@ mod tests {
         });
         assert_eq!(w.save(&p, SaveMode::Copy), Err(FsError::Other));
         assert_eq!(fs::read_dir(&w.root).unwrap().count(), 1);
+    }
+
+    fn names(dir: &Path) -> Vec<String> {
+        let mut v: Vec<String> = fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        v.sort();
+        v
+    }
+
+    #[test]
+    fn overwrite_refused_for_svg_psd_multipage() {
+        use glance_imaging::psd::PsdMode;
+        use glance_imaging::testkit::{PsdSpec, psd, tiff_multipage};
+        let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="10"><rect width="20" height="10" fill="#0f0"/></svg>"##;
+        let psd = psd(PsdSpec {
+            w: 5,
+            h: 4,
+            mode: PsdMode::Rgb,
+            depth: 8,
+            channels: 3,
+            rle: false,
+            merged: true,
+            transparent: false,
+            icc: None,
+            layer_bytes: 0,
+            pixels: vec![9; 3 * 5 * 4],
+        });
+        let cases: [(&str, Vec<u8>); 3] = [
+            ("logo.svg", svg.to_vec()),
+            ("art.psd", psd),
+            ("scan.tif", tiff_multipage(2, 2, 2)),
+        ];
+        for (name, bytes) in cases {
+            let w = world_with(name, &bytes);
+            for f in [OutFormat::Png, OutFormat::Jpeg] {
+                assert_eq!(
+                    w.save(&convert(f), SaveMode::Overwrite),
+                    Err(FsError::NotAllowed),
+                    "{name}"
+                );
+            }
+            assert_eq!(names(&w.root), vec![name.to_string()], "{name}");
+            assert_eq!(fs::read(w.root.join(name)).unwrap(), bytes, "{name}");
+            assert!(w.undo.take().is_none());
+            assert!(w.hints().is_empty());
+            // 另存副本照常可用。
+            assert!(w.save(&convert(OutFormat::Png), SaveMode::Copy).is_ok());
+        }
+        assert_eq!(fs_error(EditError::NotAllowed), FsError::NotAllowed);
+        assert_eq!(
+            serde_json::to_value(FsError::NotAllowed).unwrap(),
+            "notAllowed"
+        );
+        assert_eq!(
+            serde_json::to_value(EditError::NotAllowed).unwrap(),
+            "notAllowed"
+        );
+    }
+
+    #[test]
+    #[ignore = "覆盖原图会把文件移进真实废纸篓（只动本测试临时目录里的文件）"]
+    fn tga_overwrite_replaces_with_png() {
+        let tga = glance_imaging::testkit::tga(4, 4, 2, 24, 0, false, &[7; 48]);
+        let w = world_with("tex.tga", &tga);
+        let r = w
+            .save(&convert(OutFormat::Png), SaveMode::Overwrite)
+            .unwrap();
+        assert_eq!(r.name, "tex.png");
+        assert_eq!(names(&w.root), vec!["tex.png".to_string()]);
+        assert_eq!(
+            decode_size(&fs::read(w.root.join("tex.png")).unwrap()),
+            (4, 4)
+        );
+        let entry = w.undo.take().unwrap();
+        let undone = crate::fileops::ops::undo(&entry.steps);
+        assert!(undone.failed.is_empty(), "{:?}", undone.failed);
+        assert_eq!(names(&w.root), vec!["tex.tga".to_string()]);
+        assert_eq!(fs::read(w.root.join("tex.tga")).unwrap(), tga);
     }
 
     #[test]

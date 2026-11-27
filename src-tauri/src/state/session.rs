@@ -1,6 +1,6 @@
 //! 会话状态：`<配置目录>/session.json`。有最近的移动 / 复制目标与对比篮。
 //! 整个文件只由 `SessionStore` 写：各字段的持有者都经它改，免得互相覆盖。
-use glance_imaging::{OutFormat, PngMode};
+use glance_imaging::{OutFormat, PngMode, SvgSize};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -81,6 +81,8 @@ pub struct ConvertMemory {
     pub format: OutFormat,
     pub quality: u8,
     pub fill: [u8; 3],
+    /// SVG 的输出尺寸；旧文件没有时为 1×。
+    pub svg_size: SvgSize,
 }
 
 /// 编辑面板上次用的参数（压缩 / 转格式两页各记一份）。
@@ -111,6 +113,7 @@ impl Default for ConvertMemory {
             format: OutFormat::Jpeg,
             quality: 85,
             fill: [255, 255, 255],
+            svg_size: SvgSize::default(),
         }
     }
 }
@@ -223,6 +226,7 @@ impl<'de> Deserialize<'de> for ConvertMemory {
             format: field(o, "format", def.format, |_| true),
             quality: field(o, "quality", def.quality, quality_ok),
             fill: field(o, "fill", def.fill, |_| true),
+            svg_size: field(o, "svgSize", def.svg_size, |s| s.validate().is_ok()),
         })
     }
 }
@@ -368,6 +372,7 @@ mod tests {
                 format: OutFormat::Webp,
                 quality: 70,
                 fill: [1, 2, 3],
+                svg_size: SvgSize::Scale { scale: 3 },
             },
         };
         s.set_edit_params(p.clone());
@@ -434,8 +439,36 @@ mod tests {
         let v = serde_json::to_value(EditParamsMemory::default()).unwrap();
         assert_eq!(
             v,
-            serde_json::json!({"tab":"compress","compress":{"quality":80,"maxEdgeOn":false,"maxEdge":2048,"pngMode":"lossy"},"crop":{"ratio":"free","customW":3,"customH":2,"portrait":false},"removeBg":{"mode":"color","threshold":16,"below":true,"tolerance":10,"softness":10,"edgeConnected":true},"convert":{"format":"jpeg","quality":85,"fill":[255,255,255]}})
+            serde_json::json!({"tab":"compress","compress":{"quality":80,"maxEdgeOn":false,"maxEdge":2048,"pngMode":"lossy"},"crop":{"ratio":"free","customW":3,"customH":2,"portrait":false},"removeBg":{"mode":"color","threshold":16,"below":true,"tolerance":10,"softness":10,"edgeConnected":true},"convert":{"format":"jpeg","quality":85,"fill":[255,255,255],"svgSize":{"kind":"scale","scale":1}}})
         );
+    }
+
+    #[test]
+    fn edit_params_memory_keeps_svg_size() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = SessionStore::load(dir.path());
+        let mut p = EditParamsMemory::default();
+        p.convert.svg_size = SvgSize::LongEdge { px: 1200 };
+        s.set_edit_params(p.clone());
+        let back = SessionStore::load(dir.path()).edit_params();
+        assert_eq!(back.convert.svg_size, SvgSize::LongEdge { px: 1200 });
+        assert_eq!(back, p);
+        // 旧文件没有 svgSize：读回 1×。
+        std::fs::write(
+            dir.path().join("session.json"),
+            r#"{"editParams":{"convert":{"format":"webp","quality":70,"fill":[1,2,3]}}}"#,
+        )
+        .unwrap();
+        let old = SessionStore::load(dir.path()).edit_params();
+        assert_eq!(old.convert.format, OutFormat::Webp);
+        assert_eq!(old.convert.svg_size, SvgSize::Scale { scale: 1 });
+        // 越界的取值回落 1×，其他字段照常。
+        let bad: EditParamsMemory = serde_json::from_str(
+            r#"{"convert":{"format":"png","quality":70,"fill":[1,2,3],"svgSize":{"kind":"scale","scale":9}}}"#,
+        )
+        .unwrap();
+        assert_eq!(bad.convert.svg_size, SvgSize::default());
+        assert_eq!(bad.convert.format, OutFormat::Png);
     }
 
     #[test]
