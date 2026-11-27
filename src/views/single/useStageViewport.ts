@@ -89,17 +89,7 @@ export function useStageViewport(args: {
     onMove: undefined as (() => void) | undefined,
     settle: null as ReturnType<typeof setTimeout> | null,
   }).current;
-  // 监听器在事件发生时读最新的回调
   const { onTap, onSettle, onMove } = args;
-  useLayoutEffect(() => {
-    st.onTap = onTap;
-    st.onSettle = onSettle;
-    st.onMove = onMove;
-    if (!onSettle && st.settle !== null) {
-      clearTimeout(st.settle);
-      st.settle = null;
-    }
-  }, [st, onTap, onSettle, onMove]);
 
   const ctl = useMemo(() => {
     const imgSize = (): Size | null => (validSize(st.size) ? st.size : st.natural);
@@ -164,9 +154,8 @@ export function useStageViewport(args: {
       return true;
     };
 
-    /** 视口变了：同步通知 onMove，并把 onSettle 的计时器往后推（只有一个计时器，不碰 React 状态）。 */
-    const moved = () => {
-      st.onMove?.();
+    /** 重设 onSettle 的计时器（只有一个计时器，不碰 React 状态）；没有 onSettle 时只清掉。 */
+    const schedule = () => {
       if (st.settle !== null) clearTimeout(st.settle);
       st.settle = null;
       if (!st.onSettle) return;
@@ -175,6 +164,12 @@ export function useStageViewport(args: {
         const v = st.vp;
         if (v) st.onSettle?.({ scale: v.scale, tx: v.x, ty: v.y });
       }, TILE_SETTLE_MS);
+    };
+
+    /** 视口变了：同步通知 onMove，并把 onSettle 的计时器往后推。 */
+    const moved = () => {
+      st.onMove?.();
+      schedule();
     };
 
     const update = (op: Op) => {
@@ -222,8 +217,37 @@ export function useStageViewport(args: {
         update((v, i, b) => actualSize(v, cx, cy, i, b));
       },
     };
-    return { api, update, relayout, paint, canPan, toImage };
+    return { api, update, relayout, paint, canPan, toImage, schedule };
   }, [st]);
+
+  // 监听器在事件发生时读最新的回调。onSettle 从无到有（例如退出编辑后挂上图块层）且已有视口时，
+  // 不等下一次移动，按当前视口排一次；变成无时清掉计时器
+  useLayoutEffect(() => {
+    const had = st.onSettle !== undefined;
+    st.onTap = onTap;
+    st.onSettle = onSettle;
+    st.onMove = onMove;
+    if (!onSettle) ctl.schedule();
+    else if (!had && st.vp) ctl.schedule();
+  }, [st, ctl, onTap, onSettle, onMove]);
+
+  // 设备像素比变了（窗口换到另一块屏幕）：按新的比例重排，onSettle 随之重新请求
+  const settling = onSettle !== undefined;
+  useEffect(() => {
+    if (!settling || typeof window.matchMedia !== "function") return;
+    let mq: MediaQueryList | null = null;
+    const onChange = () => {
+      ctl.relayout();
+      arm();
+    };
+    const arm = () => {
+      mq?.removeEventListener("change", onChange);
+      mq = window.matchMedia(`(resolution: ${window.devicePixelRatio || 1}dppx)`);
+      mq.addEventListener("change", onChange);
+    };
+    arm();
+    return () => mq?.removeEventListener("change", onChange);
+  }, [settling, ctl]);
 
   // 换图：清掉旧视口与自然尺寸，回到适应窗口；同一张图的尺寸变化（例如尺寸后补到达）走 resizeViewport。
   // 须在下面的 img 效果之前。自然尺寸只从本次渲染的元素读：元素可能与 imageKey 在同一次提交里替换，

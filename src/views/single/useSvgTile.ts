@@ -15,8 +15,9 @@ const validSize = (s: Size | null | undefined): s is Size => !!s && s.w > 0 && s
  *   没有再动、id 没变、图块层还是同一个才显示，按底图像素定位。
  *
  * 倍率换算：后端的 zoom 相对 SVG 的 100% 尺寸（`full`，即条目的宽高）；底图（`base`）一般就是 100%，
- * 长边超过显示上限时被缩小过。k = base / full 是“每个 100% 像素合多少底图像素”，送给 tileRequest 的
- * 倍率是 scale × k、尺寸是 full；回来后按底图像素 = 输出像素 / zoom × k 定位。条目宽高未知时 k = 1。
+ * 长边超过显示上限时按长边缩小过（短边取整）。k = 底图长边 / 100% 长边，是“每个 100% 像素合多少底图像素”，
+ * 送给 tileRequest 的倍率是 scale × k、尺寸是 full；回来后按底图像素 = 输出像素 / zoom × k 定位。
+ * 条目宽高未知时不补图块。
  */
 export function useSvgTile(args: {
   id: FileId;
@@ -58,9 +59,14 @@ export function useSvgTile(args: {
       const ly = st.layer;
       const bx = st.box;
       const b = st.base;
-      if (!ly || !bx || !validSize(b)) return;
-      const f = validSize(st.full) ? st.full : b;
-      const k = b.w / f.w;
+      const f = st.full;
+      // 100% 尺寸未知时不补图块（倍率无从换算）
+      if (!ly || !bx || !validSize(b) || !validSize(f)) {
+        ly?.replaceChildren();
+        return;
+      }
+      // 后端按长边缩到显示上限、只对短边取整：倍率按长边算
+      const k = Math.max(b.w, b.h) / Math.max(f.w, f.h);
       const r = tileRequest({
         scale: vp.scale * k,
         tx: vp.tx,

@@ -684,3 +684,133 @@ describe("Stage SVG 锐利图块", () => {
     expect(container.querySelector(".svg-tiles")).toBeNull();
   });
 });
+
+describe("Stage SVG 锐利图块（修复轮 1）", () => {
+  const initial = useEditUi.getState();
+  const tile = (c: HTMLElement) => c.querySelector("img.svg-tile") as HTMLImageElement | null;
+  const tileReqs = (c: HTMLElement) => [...c.querySelectorAll("img")].filter((i) => (i.getAttribute("src") ?? "").includes("/svgtile/"));
+  const shown = (i: HTMLImageElement) => i.classList.contains("is-shown");
+  const advance = (ms: number) => act(() => void vi.advanceTimersByTime(ms));
+  const px = (v: string) => Number.parseFloat(v);
+  // 解码后底图的自然尺寸：按地址里的 id 打桩
+  const naturals = new Map<number, { w: number; h: number }>();
+  const natOf = (el: HTMLImageElement) => {
+    const m = /\/image\/(\d+)\?/.exec(el.getAttribute("src") ?? "");
+    return m ? naturals.get(Number(m[1])) : undefined;
+  };
+
+  beforeEach(async () => {
+    naturals.clear();
+    stubProp(HTMLImageElement.prototype, "naturalWidth", { get(this: HTMLImageElement) { return natOf(this)?.w ?? 0; } });
+    stubProp(HTMLImageElement.prototype, "naturalHeight", { get(this: HTMLImageElement) { return natOf(this)?.h ?? 0; } });
+    act(() => {
+      useCatalog.getState().apply({
+        type: "batch",
+        generation: 1,
+        entries: [4, 5, 6, 7].map((id) => ({ id, relPath: `${id}.svg`, size: 1, mtimeMs: 1 })),
+      });
+      useCatalog.getState().apply({
+        type: "dims",
+        generation: 1,
+        items: [
+          { id: 4, w: 2000, h: 1000 },
+          { id: 5, w: 3001, h: 12000 },
+          { id: 7, w: 2000, h: 1000 },
+        ],
+      });
+    });
+    preloader.want([1, 2, 3, 4, 5, 6, 7].map((id) => ({ id, url: url(id) })));
+    await new Promise((r) => setTimeout(r, 0));
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    act(() => useEditUi.setState(initial, true));
+  });
+
+  it("竖长 SVG 超过显示上限：按长边换算倍率与位置", () => {
+    // 100% 尺寸 3001×12000，底图按长边缩到 8000：2001×8000，k = 8000 / 12000
+    naturals.set(5, { w: 2001, h: 8000 });
+    const { container } = render(<Stage id={5} preloader={preloader} />);
+    // 适应窗口 0.075，以中心放大 40 倍 → 3：x -2601.5，y -11700
+    act(() => api().zoomBy(40));
+    advance(150);
+    const t = tile(container)!;
+    // 相对 100% 的倍率 3 × 2/3 = 2
+    expect(t.getAttribute("src")).toMatch(/\/svgtile\/5\/2000\/2601\/11700\/801\/600$/);
+    expect(px(t.style.left)).toBeCloseTo(867, 6);
+    expect(px(t.style.top)).toBeCloseTo(3900, 6);
+    expect(px(t.style.width)).toBeCloseTo(267, 6);
+    expect(px(t.style.height)).toBeCloseTo(200, 6);
+  });
+
+  it("同一张图改写、新版本还没解码好（沿用旧图）：图块藏起，也不再请求", () => {
+    const { container } = render(<Stage id={4} preloader={preloader} />);
+    act(() => api().zoomBy(4));
+    advance(150);
+    const t = tile(container)!;
+    fireEvent.load(t);
+    expect(shown(t)).toBe(true);
+    act(() => useCatalog.getState().apply({ type: "batch", generation: 1, entries: [{ id: 4, relPath: "4.svg", size: 2, mtimeMs: 2 }] }));
+    expect(tile(container)).toBeNull();
+    act(() => api().zoomBy(1.25));
+    advance(1000);
+    expect(tileReqs(container)).toHaveLength(0);
+  });
+
+  it("放大状态下退出编辑：图块层挂上后不用再动也会请求", () => {
+    act(() =>
+      useEditUi.setState({
+        status: "ready",
+        id: 4,
+        tab: "convert",
+        opened: { session: 1, width: 2000, height: 1000, proxyW: 2000, proxyH: 1000, srcFormat: "svg", hasAlpha: true, fileSize: 1, overwriteAllowed: false },
+      }),
+    );
+    const { container } = render(<Stage id={4} preloader={preloader} />);
+    act(() => api().zoomBy(4));
+    advance(1000);
+    expect(tileReqs(container)).toHaveLength(0);
+    act(() => useEditUi.setState(initial, true));
+    advance(149);
+    expect(tileReqs(container)).toHaveLength(0);
+    advance(1);
+    expect(tile(container)?.getAttribute("src")).toMatch(/\/svgtile\/4\/1600\/1200\/500\/800\/600$/);
+  });
+
+  it("条目宽高未知：不请求图块", () => {
+    naturals.set(6, { w: 2000, h: 1000 });
+    const { container } = render(<Stage id={6} preloader={preloader} />);
+    act(() => api().zoomBy(4));
+    advance(1000);
+    expect(tileReqs(container)).toHaveLength(0);
+  });
+
+  it("设备像素比变了：按新比例重新请求", () => {
+    const listeners: (() => void)[] = [];
+    vi.stubGlobal("matchMedia", () => ({
+      addEventListener: (_: string, cb: () => void) => listeners.push(cb),
+      removeEventListener: (_: string, cb: () => void) => listeners.splice(listeners.indexOf(cb) >>> 0, 1),
+    }));
+    stubProp(window, "devicePixelRatio", { get: () => 1 });
+    const { container } = render(<Stage id={4} preloader={preloader} />);
+    act(() => api().zoomBy(4));
+    advance(150);
+    expect(tile(container)!.getAttribute("src")).toMatch(/\/svgtile\/4\/1600\//);
+    stubProp(window, "devicePixelRatio", { get: () => 2 });
+    act(() => listeners.slice().forEach((cb) => cb()));
+    advance(150);
+    expect(tile(container)!.getAttribute("src")).toMatch(/\/svgtile\/4\/3200\//);
+  });
+
+  it("SVG 换到另一张 SVG：已显示的图块同步藏起", () => {
+    const { container, rerender } = render(<Stage id={4} preloader={preloader} />);
+    act(() => api().zoomBy(4));
+    advance(150);
+    const t = tile(container)!;
+    fireEvent.load(t);
+    expect(shown(t)).toBe(true);
+    rerender(<Stage id={7} preloader={preloader} />);
+    expect(shown(t)).toBe(false);
+  });
+});

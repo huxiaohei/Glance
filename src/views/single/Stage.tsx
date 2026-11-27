@@ -143,13 +143,15 @@ export default function Stage({ id, preloader, children }: { id: FileId; preload
     },
     [id, vpSize, shown],
   );
-  const tiles = useSvgTile({ id, layer: svg ? tileLayer : null, box, base: vpSize, full: size });
+  // 同一张图改写后还在沿用旧图时不补图块：图块会按新内容渲染，与画面上的旧图对不上
+  const tilesOn = svg && !hold;
+  const tiles = useSvgTile({ id, layer: tilesOn ? tileLayer : null, box, base: vpSize, full: size });
   const { api, percent } = useStageViewport({
     box,
     img: shown,
     size: vpSize,
     imageKey: hold ? hold.url : (url ?? ""),
-    overlay: editing ? overlay : svg ? tileLayer : null,
+    overlay: editing ? overlay : tilesOn ? tileLayer : null,
     onTap,
     onSettle: tiles.onSettle,
     onMove: tiles.onMove,
@@ -198,7 +200,7 @@ export default function Stage({ id, preloader, children }: { id: FileId; preload
       {thumbUrl && (
         <img key={thumbUrl} ref={setUnder} className="stage-img stage-underlay" src={thumbUrl} alt="" draggable={false} />
       )}
-      {svg && <div className="svg-tiles" ref={setTileLayer} />}
+      {tilesOn && <div className="svg-tiles" ref={setTileLayer} />}
       {failed && entry && url && (
         <StageFailure id={id} url={url} name={entry.name} retry={() => preloader.retry(id)} />
       )}
