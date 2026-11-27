@@ -6,6 +6,7 @@ mod encode;
 mod error;
 mod exifblob;
 pub mod heif;
+pub mod psd;
 mod quantize;
 mod removebg;
 pub mod svg;
