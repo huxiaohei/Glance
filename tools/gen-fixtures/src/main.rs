@@ -25,6 +25,8 @@ pub enum Preset {
     Many,
     /// 同一张横图分别带 EXIF 方向 1、3、6、8 的四个 JPEG。
     Oriented,
+    /// V1.1-B 的新格式样张：svg/、tga/、tiff/、psd/、broken/（截断版本）与 mixed/（混合目录，16 张）。
+    Formats,
 }
 
 #[derive(Parser)]
@@ -44,6 +46,7 @@ pub fn generate(preset: Preset, out: &Path, count: usize) -> Result<Vec<PathBuf>
         Preset::Huge => huge(out),
         Preset::Many => many(out, count),
         Preset::Oriented => oriented(out),
+        Preset::Formats => formats(out),
     }
 }
 
@@ -101,7 +104,9 @@ fn many(out: &Path, count: usize) -> Result<Vec<PathBuf>> {
             (n * 53 % 256) as u8,
         ];
         let rgb = color.repeat((MANY_SIDE * MANY_SIDE) as usize);
-        let path = out.join(MANY_DIRS[n % MANY_DIRS.len()]).join(format!("图 {n}.png"));
+        let path = out
+            .join(MANY_DIRS[n % MANY_DIRS.len()])
+            .join(format!("图 {n}.png"));
         write_png(&path, &rgb, MANY_SIDE, CompressionType::Default)?;
         files.push(path);
     }
@@ -144,6 +149,351 @@ fn oriented(out: &Path) -> Result<Vec<PathBuf>> {
         encoder.set_exif_metadata(orientation_exif(o))?;
         encoder.write_image(&rgb, w, h, ExtendedColorType::Rgb8)?;
         files.push(path);
+    }
+    Ok(files)
+}
+
+const FMT_W: u32 = 64;
+const FMT_H: u32 = 48;
+
+/// 渐变底加左上角深色方块，w×h 的 RGBA（带半透明右下角，供带透明的样张用）。
+fn gradient_rgba(w: u32, h: u32) -> Vec<u8> {
+    let mut v = Vec::with_capacity((w * h * 4) as usize);
+    for y in 0..h {
+        for x in 0..w {
+            let (r, g, b) = ((x * 255 / w) as u8, (y * 255 / h) as u8, 128u8);
+            let a = if x > w * 3 / 4 && y > h * 3 / 4 {
+                128
+            } else {
+                255
+            };
+            if x < w / 4 && y < h / 4 {
+                v.extend([30, 30, 30, 255]);
+            } else {
+                v.extend([r, g, b, a]);
+            }
+        }
+    }
+    v
+}
+
+fn rgb_of(rgba: &[u8]) -> Vec<u8> {
+    rgba.chunks_exact(4)
+        .flat_map(|p| [p[0], p[1], p[2]])
+        .collect()
+}
+
+fn gray_of(rgba: &[u8]) -> Vec<u8> {
+    rgba.chunks_exact(4).map(|p| p[1]).collect()
+}
+
+/// 把一行行像素上下翻转（TGA 的“自下而上”存储）。
+fn flip_rows(px: &[u8], row_bytes: usize) -> Vec<u8> {
+    px.chunks(row_bytes).rev().flatten().copied().collect()
+}
+
+fn write_file(dir: &Path, name: &str, bytes: &[u8], files: &mut Vec<PathBuf>) -> Result<()> {
+    fs::create_dir_all(dir)?;
+    let path = dir.join(name);
+    fs::write(&path, bytes)?;
+    files.push(path);
+    Ok(())
+}
+
+fn tga_samples() -> Vec<(String, Vec<u8>)> {
+    use glance_imaging::testkit::tga;
+    let (w, h) = (FMT_W as u16, FMT_H as u16);
+    let rgba = gradient_rgba(FMT_W, FMT_H);
+    let mut out = Vec::new();
+    // (名字, 类型, 位深, 每像素字节, alpha 位, 像素)
+    let bgr: Vec<u8> = rgba
+        .chunks_exact(4)
+        .flat_map(|p| [p[2], p[1], p[0]])
+        .collect();
+    let bgra: Vec<u8> = rgba
+        .chunks_exact(4)
+        .flat_map(|p| [p[2], p[1], p[0], p[3]])
+        .collect();
+    let px16 = |alpha: bool| -> Vec<u8> {
+        rgba.chunks_exact(4)
+            .flat_map(|p| {
+                let v: u16 = (u16::from(p[0] >> 3) << 10)
+                    | (u16::from(p[1] >> 3) << 5)
+                    | u16::from(p[2] >> 3)
+                    | if alpha && p[3] >= 128 { 0x8000 } else { 0 };
+                v.to_le_bytes()
+            })
+            .collect()
+    };
+    let idx: Vec<u8> = (0..FMT_W * FMT_H).map(|i| (i % 256) as u8).collect();
+    let cases: Vec<(&str, u8, u8, u8, Vec<u8>)> = vec![
+        ("gray8", 3, 8, 0, gray_of(&rgba)),
+        ("palette8", 1, 8, 0, idx),
+        ("rgb16", 2, 16, 0, px16(false)),
+        ("rgba16", 2, 16, 1, px16(true)),
+        ("rgb24", 2, 24, 0, bgr),
+        ("rgba32", 2, 32, 8, bgra),
+    ];
+    for (name, ty, depth, alpha, pixels) in cases {
+        let bpp = usize::from(depth).div_ceil(8);
+        for (rle, rle_name) in [(false, "raw"), (true, "rle")] {
+            let t = match (ty, rle) {
+                (1, true) => 9,
+                (2, true) => 10,
+                (3, true) => 11,
+                (t, false) => t,
+                (t, true) => t,
+            };
+            for top_down in [false, true] {
+                // 像素按“文件存储顺序”给：自下而上存储要翻转行序
+                let stored = if top_down {
+                    pixels.clone()
+                } else {
+                    flip_rows(&pixels, usize::from(w) * bpp)
+                };
+                let dir = if top_down { "topdown" } else { "bottomup" };
+                out.push((
+                    format!("{name}-{rle_name}-{dir}.tga"),
+                    tga(w, h, t, depth, alpha, top_down, &stored),
+                ));
+            }
+        }
+    }
+    out
+}
+
+fn tiff_with(compression: tiff::encoder::Compression, kind: &str, rgba: &[u8]) -> Vec<u8> {
+    use std::io::Cursor;
+    use tiff::encoder::{colortype, TiffEncoder};
+    let mut out = Cursor::new(Vec::new());
+    let mut enc = TiffEncoder::new(&mut out)
+        .unwrap()
+        .with_compression(compression);
+    match kind {
+        "rgb8" => enc
+            .write_image::<colortype::RGB8>(FMT_W, FMT_H, &rgb_of(rgba))
+            .unwrap(),
+        "rgba8" => enc
+            .write_image::<colortype::RGBA8>(FMT_W, FMT_H, rgba)
+            .unwrap(),
+        _ => enc
+            .write_image::<colortype::Gray8>(FMT_W, FMT_H, &gray_of(rgba))
+            .unwrap(),
+    }
+    out.into_inner()
+}
+
+fn tiff_samples() -> Vec<(String, Vec<u8>)> {
+    use glance_imaging::testkit;
+    use tiff::encoder::{Compression, DeflateLevel};
+    let rgba = gradient_rgba(FMT_W, FMT_H);
+    let mut out = Vec::new();
+    let comps: [(&str, Compression); 3] = [
+        ("none", Compression::Uncompressed),
+        ("lzw", Compression::Lzw),
+        ("deflate", Compression::Deflate(DeflateLevel::Balanced)),
+    ];
+    for kind in ["rgb8", "rgba8", "gray8"] {
+        for (cname, c) in comps {
+            out.push((format!("{kind}-{cname}.tif"), tiff_with(c, kind, &rgba)));
+        }
+    }
+    out.push(("rgb16.tif".into(), testkit::tiff_rgb16(FMT_W, FMT_H, None)));
+    for o in [3u16, 6, 8] {
+        out.push((
+            format!("rgb16-方向{o}.tif"),
+            testkit::tiff_rgb16(FMT_W, FMT_H, Some(o)),
+        ));
+    }
+    out.push(("cmyk8.tif".into(), testkit::tiff_cmyk8(FMT_W, FMT_H)));
+    out.push(("多页.tiff".into(), testkit::tiff_multipage(FMT_W, FMT_H, 3)));
+    out
+}
+
+fn svg_samples() -> Vec<(String, Vec<u8>)> {
+    let svg = |s: &str| s.as_bytes().to_vec();
+    vec![
+        (
+            "基础.svg".into(),
+            svg(
+                r##"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="120" viewBox="0 0 200 120"><rect width="200" height="120" fill="#fdf6e3"/><circle cx="60" cy="60" r="40" fill="#d33"/><path d="M110 20 L180 100 L110 100 Z" fill="#268bd2"/></svg>"##,
+            ),
+        ),
+        (
+            "无声明尺寸.svg".into(),
+            svg(
+                r##"<svg xmlns="http://www.w3.org/2000/svg"><rect x="0" y="0" width="300" height="150" fill="#859900"/><circle cx="150" cy="75" r="50" fill="#fff"/></svg>"##,
+            ),
+        ),
+        (
+            "带脚本.svg".into(),
+            svg(
+                r##"<svg xmlns="http://www.w3.org/2000/svg" width="120" height="80"><script>alert(1)</script><rect width="120" height="80" fill="#6c71c4" onload="alert(2)"/></svg>"##,
+            ),
+        ),
+        (
+            "带外链图片.svg".into(),
+            svg(
+                r##"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="160" height="100"><rect width="160" height="100" fill="#eee8d5"/><image href="http://127.0.0.1:9/never.png" width="80" height="100"/><image xlink:href="https://example.invalid/a.png" x="80" width="80" height="100"/></svg>"##,
+            ),
+        ),
+        (
+            "带本机文件引用.svg".into(),
+            svg(
+                r##"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="160" height="100"><rect width="160" height="100" fill="#eee8d5"/><image xlink:href="file:///etc/hosts" width="80" height="100"/><image href="../secret.png" x="80" width="80" height="100"/></svg>"##,
+            ),
+        ),
+        (
+            "带动画.svg".into(),
+            svg(
+                r##"<svg xmlns="http://www.w3.org/2000/svg" width="120" height="120"><circle cx="20" cy="60" r="15" fill="#cb4b16"><animate attributeName="cx" from="20" to="100" dur="2s" repeatCount="indefinite"/></circle></svg>"##,
+            ),
+        ),
+        (
+            "带文字.svg".into(),
+            svg(
+                r##"<svg xmlns="http://www.w3.org/2000/svg" width="240" height="80"><rect width="240" height="80" fill="#fff"/><text x="12" y="52" font-size="36" font-family="sans-serif" fill="#073642">Glance 看图</text></svg>"##,
+            ),
+        ),
+    ]
+}
+
+fn psd_samples() -> Vec<(String, Vec<u8>)> {
+    use glance_imaging::psd::PsdMode;
+    use glance_imaging::testkit::{psd, PsdSpec};
+    let (w, h) = (FMT_W, FMT_H);
+    let n = (w * h) as usize;
+    let rgba = gradient_rgba(w, h);
+    // 平面排布：每个通道连续 n 个样本
+    let plane = |c: usize| -> Vec<u8> { rgba.chunks_exact(4).map(|p| p[c]).collect() };
+    let be16 = |p: Vec<u8>| -> Vec<u8> { p.iter().flat_map(|&v| [v, v]).collect() };
+    let rgb8: Vec<u8> = (0..3).flat_map(plane).collect();
+    let rgba8: Vec<u8> = (0..4).flat_map(plane).collect();
+    let rgb16: Vec<u8> = (0..3).flat_map(|c| be16(plane(c))).collect();
+    let gray8 = plane(1);
+    let cmyk8: Vec<u8> = (0..4)
+        .flat_map(|c| vec![if c == 3 { 0 } else { 40 * c as u8 }; n])
+        .collect();
+    let spec = |mode, depth, channels, rle, merged, transparent, pixels: Vec<u8>| PsdSpec {
+        w,
+        h,
+        mode,
+        depth,
+        channels,
+        rle,
+        merged,
+        transparent,
+        icc: None,
+        layer_bytes: 0,
+        pixels,
+    };
+    vec![
+        (
+            "rgb8-raw.psd".into(),
+            psd(spec(PsdMode::Rgb, 8, 3, false, true, false, rgb8.clone())),
+        ),
+        (
+            "rgb8-rle.psd".into(),
+            psd(spec(PsdMode::Rgb, 8, 3, true, true, false, rgb8.clone())),
+        ),
+        (
+            "rgba8-带透明.psd".into(),
+            psd(spec(PsdMode::Rgb, 8, 4, true, true, true, rgba8)),
+        ),
+        (
+            "rgb16-raw.psd".into(),
+            psd(spec(PsdMode::Rgb, 16, 3, false, true, false, rgb16)),
+        ),
+        (
+            "gray8-raw.psd".into(),
+            psd(spec(PsdMode::Gray, 8, 1, false, true, false, gray8)),
+        ),
+        (
+            "cmyk8-raw.psd".into(),
+            psd(spec(PsdMode::Cmyk, 8, 4, false, true, false, cmyk8)),
+        ),
+        // 没有合成图：版本信息资源声明 hasRealMergedData = 0
+        (
+            "无合成图.psd".into(),
+            psd(spec(PsdMode::Rgb, 8, 3, false, false, false, rgb8)),
+        ),
+    ]
+}
+
+/// 每种格式一份“好”样张的字节，供截断与混合目录取用。
+fn png_bytes() -> Result<Vec<u8>> {
+    let rgb = rgb_of(&gradient_rgba(FMT_W, FMT_H));
+    let mut buf = Vec::new();
+    PngEncoder::new(&mut buf).write_image(&rgb, FMT_W, FMT_H, ExtendedColorType::Rgb8)?;
+    Ok(buf)
+}
+
+fn jpg_bytes() -> Result<Vec<u8>> {
+    let rgb = rgb_of(&gradient_rgba(FMT_W, FMT_H));
+    let mut buf = Vec::new();
+    JpegEncoder::new_with_quality(&mut buf, 90).write_image(
+        &rgb,
+        FMT_W,
+        FMT_H,
+        ExtendedColorType::Rgb8,
+    )?;
+    Ok(buf)
+}
+
+fn formats(out: &Path) -> Result<Vec<PathBuf>> {
+    let mut files = Vec::new();
+    let groups = [
+        ("svg", svg_samples()),
+        ("tga", tga_samples()),
+        ("tiff", tiff_samples()),
+        ("psd", psd_samples()),
+    ];
+    for (dir, samples) in &groups {
+        for (name, bytes) in samples {
+            write_file(&out.join(dir), name, bytes, &mut files)?;
+        }
+    }
+    // 截断版本：每种格式各取一份常规样张，砍掉后半段。
+    let pick = |dir: &str, name: &str| -> Vec<u8> {
+        let (_, samples) = groups.iter().find(|(d, _)| *d == dir).unwrap();
+        samples.iter().find(|(n, _)| n == name).unwrap().1.clone()
+    };
+    let broken = [
+        ("基础-截断.svg", pick("svg", "基础.svg")),
+        ("rgb24-截断.tga", pick("tga", "rgb24-raw-topdown.tga")),
+        ("rgb8-截断.tif", pick("tiff", "rgb8-none.tif")),
+        ("rgb8-截断.psd", pick("psd", "rgb8-raw.psd")),
+    ];
+    for (name, bytes) in broken {
+        write_file(
+            &out.join("broken"),
+            name,
+            &bytes[..bytes.len() / 2],
+            &mut files,
+        )?;
+    }
+    // 混合目录：8 种扩展名各两张，共 16 张，用来数张数、看排序与分组。
+    let png = png_bytes()?;
+    let jpg = jpg_bytes()?;
+    let mixed = [
+        ("svg", pick("svg", "基础.svg")),
+        ("tga", pick("tga", "rgb24-raw-topdown.tga")),
+        ("tif", pick("tiff", "rgb8-none.tif")),
+        ("tiff", pick("tiff", "rgb8-lzw.tif")),
+        ("psd", pick("psd", "rgb8-raw.psd")),
+        ("png", png),
+        ("jpg", jpg.clone()),
+        ("jpeg", jpg),
+    ];
+    for (ext, bytes) in mixed {
+        for n in 1..=2 {
+            write_file(
+                &out.join("mixed"),
+                &format!("样张 {ext} {n}.{ext}"),
+                &bytes,
+                &mut files,
+            )?;
+        }
     }
     Ok(files)
 }
@@ -202,5 +552,44 @@ mod tests {
         for sub in ["蜀国", "魏国", "吴国 备选"] {
             assert_eq!(std::fs::read_dir(dir.path().join(sub)).unwrap().count(), 3);
         }
+    }
+
+    #[test]
+    fn formats_preset_writes_all() {
+        use glance_imaging::{decode_rgba, src_format_of, SrcFormat};
+        let dir = tempfile::tempdir().unwrap();
+        generate(Preset::Formats, dir.path(), 0).unwrap();
+        let list = |sub: &str| -> Vec<PathBuf> {
+            let mut v: Vec<_> = std::fs::read_dir(dir.path().join(sub))
+                .unwrap()
+                .map(|e| e.unwrap().path())
+                .collect();
+            v.sort();
+            v
+        };
+        for (sub, expect) in [
+            ("svg", SrcFormat::Svg),
+            ("tga", SrcFormat::Tga),
+            ("tiff", SrcFormat::Tiff),
+            ("psd", SrcFormat::Psd),
+        ] {
+            let files = list(sub);
+            assert!(!files.is_empty(), "{sub} 为空");
+            for f in files {
+                let bytes = std::fs::read(&f).unwrap();
+                assert_eq!(src_format_of(&bytes), Some(expect), "{}", f.display());
+            }
+        }
+        let broken = list("broken");
+        assert_eq!(broken.len(), 4);
+        for f in broken {
+            let bytes = std::fs::read(&f).unwrap();
+            assert!(
+                decode_rgba(&bytes, 100_000_000).is_err(),
+                "{} 竟能解码",
+                f.display()
+            );
+        }
+        assert_eq!(list("mixed").len(), 16);
     }
 }
