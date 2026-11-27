@@ -11,6 +11,7 @@ use tauri::State;
 use crate::catalog::details;
 use crate::catalog::registry::{FileId, Registry};
 use crate::catalog::session::Sessions;
+use crate::catalog::source::read_image;
 use crate::decode::Decoder;
 use crate::state::settings::{SettingsState, batch_dir_name};
 
@@ -30,6 +31,8 @@ pub enum SkipReason {
     NotFound,
     /// 本机缺少这种格式的系统解码组件。
     NoCodec,
+    /// PSD 里没有可用的合成图（保存时未勾选“最大化兼容”）。
+    NoPreview,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -47,8 +50,8 @@ pub struct BatchPlan {
     pub skipped: Vec<SkipItem>,
 }
 
-/// 读文件头的字节数：`ftyp` 的兼容品牌可能较长。
-const HEAD_LEN: usize = 512;
+/// 读文件头的字节数：`ftyp` 的兼容品牌可能较长；SVG 的 `<svg` 可能在较长的注释之后。
+const HEAD_LEN: usize = 1024;
 
 /// 读文件头；读不了为 None。
 fn read_head(path: &Path) -> Option<Vec<u8>> {
@@ -74,6 +77,17 @@ fn system_kind(f: SrcFormat) -> Option<Kind> {
         | SrcFormat::Tiff
         | SrcFormat::Psd => None,
     }
+}
+
+/// PSD 是否带可用的合成图；只读文件头与资源段，读不出时按有（交给处理时报错）。
+fn psd_has_merged(path: &Path) -> bool {
+    let Ok(mut f) = std::fs::File::open(path) else {
+        return true;
+    };
+    let Ok(len) = f.metadata().map(|m| m.len()) else {
+        return true;
+    };
+    glance_imaging::psd::probe(&mut f, len).is_none_or(|i| i.has_merged)
 }
 
 /// 该文件为何不处理；None 表示要处理。`rel` 是相对会话根的路径。
@@ -113,6 +127,7 @@ pub fn skip_reason(
             | SrcFormat::Tiff
             | SrcFormat::Psd,
         ) if op == BatchOp::Compress => Some(SkipReason::Unsupported),
+        Some(SrcFormat::Psd) if !psd_has_merged(path) => Some(SkipReason::NoPreview),
         Some(f) if system_kind(f).is_some_and(|k| codec_missing(k) == Some(true)) => {
             Some(SkipReason::NoCodec)
         }
@@ -140,9 +155,9 @@ fn probe_codecs(paths: &[PathBuf], decoder: &Decoder) {
             continue;
         }
         tried.push(kind);
-        if let Ok(bytes) = std::fs::read(path) {
+        if let Ok(img) = read_image(path) {
             // 结果只用来记下组件状态；解不出来也说明组件在。
-            let _ = decoder.thumbnail(&bytes, 64);
+            let _ = decoder.thumbnail(&img.bytes, 64);
         }
     }
 }
@@ -472,5 +487,92 @@ mod tests {
         assert!(r.process.is_empty());
         assert_eq!(r.skipped[0].reason, SkipReason::NotFound);
         assert_eq!(r.skipped[0].name, "a.png");
+    }
+
+    fn svg_bytes() -> Vec<u8> {
+        br#"<svg xmlns="http://www.w3.org/2000/svg" width="30" height="20"><rect width="30" height="20"/></svg>"#.to_vec()
+    }
+
+    fn tga_bytes() -> Vec<u8> {
+        glance_imaging::testkit::tga(4, 3, 2, 24, 0, false, &[7; 4 * 3 * 3])
+    }
+
+    fn psd_bytes(merged: bool) -> Vec<u8> {
+        use glance_imaging::psd::PsdMode;
+        use glance_imaging::testkit::{PsdSpec, psd};
+        psd(PsdSpec {
+            w: 5,
+            h: 4,
+            mode: PsdMode::Rgb,
+            depth: 8,
+            channels: 3,
+            rle: false,
+            merged,
+            transparent: false,
+            icc: None,
+            layer_bytes: 16,
+            pixels: vec![9; 3 * 5 * 4],
+        })
+    }
+
+    #[test]
+    fn compress_skips_new_formats() {
+        let t = tempfile::tempdir().unwrap();
+        let files = [
+            ("a.svg", svg_bytes()),
+            ("b.tga", tga_bytes()),
+            ("c.tif", glance_imaging::testkit::tiff_multipage(4, 3, 1)),
+            ("d.psd", psd_bytes(true)),
+        ];
+        for (name, data) in files {
+            let p = put(t.path(), name, &data);
+            assert_eq!(
+                skip_reason(&p, Path::new(name), BatchOp::Compress, "_o", &|_| None),
+                Some(SkipReason::Unsupported),
+                "{name}"
+            );
+            assert_eq!(
+                skip_reason(&p, Path::new(name), BatchOp::Convert, "_o", &|_| None),
+                None,
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn convert_skips_psd_without_merged() {
+        let t = tempfile::tempdir().unwrap();
+        let no = put(t.path(), "no.psd", &psd_bytes(false));
+        let yes = put(t.path(), "yes.psd", &psd_bytes(true));
+        assert_eq!(
+            skip_reason(&no, Path::new("no.psd"), BatchOp::Convert, "_o", &|_| None),
+            Some(SkipReason::NoPreview)
+        );
+        assert_eq!(
+            skip_reason(&yes, Path::new("yes.psd"), BatchOp::Convert, "_o", &|_| {
+                None
+            }),
+            None
+        );
+        assert_eq!(
+            serde_json::to_value(SkipReason::NoPreview).unwrap(),
+            "noPreview"
+        );
+    }
+
+    #[test]
+    fn svg_with_long_comment_is_recognised() {
+        let t = tempfile::tempdir().unwrap();
+        let mut v = b"<!--".to_vec();
+        v.extend(std::iter::repeat_n(b'x', 880));
+        v.extend_from_slice(b"-->");
+        v.extend_from_slice(&svg_bytes());
+        let off = v.windows(4).position(|w| w == b"<svg").unwrap();
+        assert!(off > 800 && off < 1000, "{off}");
+        let p = put(t.path(), "long.svg", &v);
+        assert_eq!(
+            skip_reason(&p, Path::new("long.svg"), BatchOp::Convert, "_o", &|_| None),
+            None
+        );
     }
 }

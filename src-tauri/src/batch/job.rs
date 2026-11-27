@@ -118,7 +118,11 @@ impl From<EditError> for FailReason {
             EditError::TooLarge => FailReason::TooLarge,
             EditError::Encode => FailReason::Encode,
             EditError::NoCodec => FailReason::NoCodec,
-            _ => FailReason::Other,
+            EditError::Animated
+            | EditError::Unsupported
+            | EditError::NoSession
+            | EditError::Invalid
+            | EditError::NotAllowed => FailReason::Other,
         }
     }
 }
@@ -697,6 +701,107 @@ mod tests {
             fill: [255; 3],
             svg_size: Default::default(),
         }
+    }
+
+    fn svg_file(w: u32, h: u32) -> Vec<u8> {
+        format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}"><rect width="{w}" height="{h}" fill="red"/></svg>"#
+        )
+        .into_bytes()
+    }
+
+    fn to_png_svg(svg_size: glance_imaging::SvgSize) -> EditParams {
+        EditParams::Convert {
+            format: OutFormat::Png,
+            quality: 85,
+            fill: [255; 3],
+            svg_size,
+        }
+    }
+
+    fn png_dims(p: PathBuf) -> (u32, u32) {
+        let z = imagesize::size(p).unwrap();
+        (z.width as u32, z.height as u32)
+    }
+
+    #[test]
+    fn batch_svg_scale_2x() {
+        let t = tempfile::tempdir().unwrap();
+        let h = Harness::new(t.path(), None);
+        let a = h.put("a.svg", &svg_file(30, 20));
+        let b = h.put("b.svg", &svg_file(50, 10));
+        let st = BatchState::default();
+        let (r, rx) = h.start(
+            &st,
+            vec![a, b],
+            to_png_svg(glance_imaging::SvgSize::Scale { scale: 2 }),
+        );
+        r.unwrap();
+        let (_, s) = finish(&rx);
+        assert_eq!(s.processed, 2);
+        assert!(s.failed.is_empty());
+        assert_eq!(png_dims(h.out("a.png")), (60, 40));
+        assert_eq!(png_dims(h.out("b.png")), (100, 20));
+    }
+
+    #[test]
+    fn batch_svg_too_large_fails_only_that_one() {
+        let t = tempfile::tempdir().unwrap();
+        let h = Harness::new(t.path(), None);
+        let big = h.put("big.svg", &svg_file(20000, 20000));
+        let ok = h.put("ok.svg", &svg_file(30, 20));
+        let st = BatchState::default();
+        let (r, rx) = h.start(
+            &st,
+            vec![big, ok],
+            to_png_svg(glance_imaging::SvgSize::Scale { scale: 1 }),
+        );
+        r.unwrap();
+        let (_, s) = finish(&rx);
+        assert_eq!(s.processed, 1);
+        assert_eq!(s.failed.len(), 1);
+        assert_eq!(s.failed[0].id, big.0);
+        assert_eq!(s.failed[0].reason, FailReason::TooLarge);
+        assert!(h.out("ok.png").is_file());
+    }
+
+    #[test]
+    fn batch_psd_to_png() {
+        use glance_imaging::psd::PsdMode;
+        use glance_imaging::testkit::{PsdSpec, psd};
+        let t = tempfile::tempdir().unwrap();
+        let h = Harness::new(t.path(), None);
+        let bytes = psd(PsdSpec {
+            w: 5,
+            h: 4,
+            mode: PsdMode::Rgb,
+            depth: 8,
+            channels: 3,
+            rle: false,
+            merged: true,
+            transparent: false,
+            icc: None,
+            layer_bytes: 16,
+            pixels: vec![9; 3 * 5 * 4],
+        });
+        let ids: Vec<_> = (0..3)
+            .map(|i| h.put(&format!("p{i}.psd"), &bytes))
+            .collect();
+        let st = BatchState::default();
+        let (r, rx) = h.start(&st, ids, to_png_svg(Default::default()));
+        r.unwrap();
+        let (_, s) = finish(&rx);
+        assert_eq!(s.processed, 3);
+        assert!(s.failed.is_empty() && s.skipped.is_empty());
+        for i in 0..3 {
+            assert_eq!(png_dims(h.out(&format!("p{i}.png"))), (5, 4));
+        }
+    }
+
+    #[test]
+    fn edit_error_mapping_is_explicit() {
+        assert_eq!(FailReason::from(EditError::TooLarge), FailReason::TooLarge);
+        assert_eq!(FailReason::from(EditError::NotAllowed), FailReason::Other);
     }
 
     #[test]
