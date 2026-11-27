@@ -8,6 +8,8 @@ mod exifblob;
 pub mod heif;
 mod quantize;
 mod removebg;
+pub mod svg;
+mod tga;
 mod thumb;
 
 pub use encode::{

@@ -20,6 +20,10 @@ pub enum SrcFormat {
     Bmp,
     Heif,
     Avif,
+    Svg,
+    Tga,
+    Tiff,
+    Psd,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -70,7 +74,7 @@ pub struct Encoded {
     pub height: u32,
 }
 
-/// 按文件头判断格式；不认识返回 None。
+/// 按文件头判断格式；不认识返回 None。顺序见设计 §4.1：TGA 没有签名，排在最后。
 pub fn src_format_of(bytes: &[u8]) -> Option<SrcFormat> {
     if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
         Some(SrcFormat::Png)
@@ -82,10 +86,18 @@ pub fn src_format_of(bytes: &[u8]) -> Option<SrcFormat> {
         Some(SrcFormat::Gif)
     } else if bytes.starts_with(b"BM") {
         Some(SrcFormat::Bmp)
+    } else if bytes.starts_with(b"II*\0") || bytes.starts_with(b"MM\0*") {
+        Some(SrcFormat::Tiff)
+    } else if bytes.starts_with(b"8BPS") {
+        // 版本号 1 是 PSD；2 是 PSB，按读不出处理
+        (bytes.get(4..6) == Some(&[0, 1])).then_some(SrcFormat::Psd)
+    } else if crate::svg::is_svg_text(bytes) {
+        Some(SrcFormat::Svg)
     } else {
-        match heif::sniff(bytes)? {
-            HeifKind::Heic => Some(SrcFormat::Heif),
-            HeifKind::Avif => Some(SrcFormat::Avif),
+        match heif::sniff(bytes) {
+            Some(HeifKind::Heic) => Some(SrcFormat::Heif),
+            Some(HeifKind::Avif) => Some(SrcFormat::Avif),
+            None => crate::tga::looks_like_tga(bytes).then_some(SrcFormat::Tga),
         }
     }
 }
@@ -194,7 +206,14 @@ pub fn apply(
                 SrcFormat::Png => OutFormat::Png,
                 SrcFormat::Jpeg => OutFormat::Jpeg,
                 SrcFormat::Webp => OutFormat::Webp,
-                SrcFormat::Gif | SrcFormat::Bmp | SrcFormat::Heif | SrcFormat::Avif => {
+                SrcFormat::Gif
+                | SrcFormat::Bmp
+                | SrcFormat::Heif
+                | SrcFormat::Avif
+                | SrcFormat::Svg
+                | SrcFormat::Tga
+                | SrcFormat::Tiff
+                | SrcFormat::Psd => {
                     return Err(ImagingError::Unsupported);
                 }
             };
@@ -277,6 +296,9 @@ pub fn apply(
                 height: cropped.height,
                 data: &cropped.rgba,
             };
+            if matches!(src_format, SrcFormat::Svg | SrcFormat::Psd) {
+                return Err(ImagingError::Unsupported);
+            }
             let (format, bytes) = match src_format {
                 SrcFormat::Jpeg => {
                     let exif = exif_for(exif, OutFormat::Jpeg, view.width, view.height);
@@ -298,7 +320,11 @@ pub fn apply(
                 | SrcFormat::Gif
                 | SrcFormat::Bmp
                 | SrcFormat::Heif
-                | SrcFormat::Avif => (OutFormat::Png, encode_png_lossless(view, icc)?),
+                | SrcFormat::Avif
+                | SrcFormat::Tga
+                | SrcFormat::Tiff
+                | SrcFormat::Svg
+                | SrcFormat::Psd => (OutFormat::Png, encode_png_lossless(view, icc)?),
             };
             Ok(Encoded {
                 bytes,
@@ -308,6 +334,9 @@ pub fn apply(
             })
         }
         EditParams::RemoveBg(ref p) => {
+            if matches!(src_format, SrcFormat::Svg | SrcFormat::Psd) {
+                return Err(ImagingError::Unsupported);
+            }
             let out = remove_bg(
                 RgbaView {
                     width: src.width,
@@ -343,6 +372,158 @@ mod tests {
         (0..w * h)
             .flat_map(|i| [(i % w) as u8, (i / w) as u8, 128, 255])
             .collect()
+    }
+
+    fn tga_head(
+        map_type: u8,
+        img_type: u8,
+        depth: u8,
+        desc: u8,
+        w: u16,
+        h: u16,
+        map_depth: u8,
+    ) -> Vec<u8> {
+        let mut v = vec![0, map_type, img_type];
+        // 调色板起点、长度、项位深
+        v.extend_from_slice(&[0, 0]);
+        v.extend_from_slice(&(if map_type == 1 { 2u16 } else { 0 }).to_le_bytes());
+        v.push(map_depth);
+        v.extend_from_slice(&[0, 0, 0, 0]);
+        v.extend_from_slice(&w.to_le_bytes());
+        v.extend_from_slice(&h.to_le_bytes());
+        v.push(depth);
+        v.push(desc);
+        v.extend_from_slice(&[0u8; 32]);
+        v
+    }
+
+    #[test]
+    fn sniff_new_formats() {
+        assert_eq!(src_format_of(b"II*\0\x08\0\0\0"), Some(SrcFormat::Tiff));
+        assert_eq!(src_format_of(b"MM\0*\0\0\0\x08"), Some(SrcFormat::Tiff));
+        assert_eq!(
+            src_format_of(b"8BPS\0\x01\0\0\0\0\0\0"),
+            Some(SrcFormat::Psd)
+        );
+        assert_eq!(src_format_of(b"8BPS\0\x02\0\0\0\0\0\0"), None);
+        assert_eq!(src_format_of(b"II+\0\x08\0\x08\0"), None);
+        assert_eq!(src_format_of(b"MM\0+\0\x08\0\0"), None);
+        let svg = "\u{FEFF}  <?xml version=\"1.0\"?>\n<!-- c -->\n<svg xmlns=\"http://www.w3.org/2000/svg\"/>";
+        assert_eq!(src_format_of(svg.as_bytes()), Some(SrcFormat::Svg));
+        let mut tga = tga_head(0, 2, 24, 0, 4, 2, 0);
+        tga.extend_from_slice(&[7u8; 24]);
+        assert_eq!(src_format_of(&tga), Some(SrcFormat::Tga));
+    }
+
+    #[test]
+    fn sniff_order_and_lookalikes() {
+        let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+        png.extend_from_slice(&tga_head(0, 2, 24, 0, 4, 2, 0)[8..]);
+        assert_eq!(src_format_of(&png), Some(SrcFormat::Png));
+        assert_eq!(src_format_of(b"<!DOCTYPE html><html>"), None);
+        assert_eq!(src_format_of(b"<svgfoo>"), None);
+        assert_eq!(src_format_of(b"<svg>"), Some(SrcFormat::Svg));
+        let utf16: Vec<u8> = "<svg xmlns=\"x\"/>"
+            .encode_utf16()
+            .flat_map(|c| c.to_le_bytes())
+            .collect();
+        assert_eq!(src_format_of(&utf16), None);
+        // 只在前 1024 字节里找 <svg，与输入长度无关
+        let mut late = b"<?xml?><!--".to_vec();
+        late.extend(std::iter::repeat_n(b'x', 1100));
+        late.extend_from_slice(b"--><svg>");
+        assert!(!crate::svg::is_svg_text(&late));
+    }
+
+    #[test]
+    fn tga_header_validation() {
+        use crate::tga::looks_like_tga;
+        assert!(looks_like_tga(&tga_head(0, 2, 24, 0, 4, 2, 0)));
+        assert!(looks_like_tga(&tga_head(1, 1, 8, 0, 4, 2, 24)));
+        assert!(looks_like_tga(&tga_head(0, 3, 8, 0, 4, 2, 0)));
+        assert!(looks_like_tga(&tga_head(0, 10, 32, 8, 4, 2, 0)));
+        let bad = [
+            tga_head(2, 2, 24, 0, 4, 2, 0),    // 调色板类型 2
+            tga_head(0, 4, 24, 0, 4, 2, 0),    // 图像类型 4
+            tga_head(0, 1, 8, 0, 4, 2, 0),     // 类型 1 无调色板
+            tga_head(1, 2, 24, 0, 4, 2, 24),   // 类型 2 有调色板
+            tga_head(0, 2, 12, 0, 4, 2, 0),    // 位深 12
+            tga_head(0, 3, 24, 0, 4, 2, 0),    // 灰度 24 位
+            tga_head(0, 2, 24, 0, 0, 2, 0),    // 宽 0
+            tga_head(0, 2, 24, 0, 4, 0, 0),    // 高 0
+            tga_head(0, 2, 8, 9, 4, 2, 0),     // 透明位数 9 > 位深 8
+            tga_head(0, 2, 24, 0x40, 4, 2, 0), // 保留位非 0
+            tga_head(0, 2, 24, 0x80, 4, 2, 0),
+            tga_head(1, 1, 8, 0, 4, 2, 8), // 调色板项位深 8
+        ];
+        for (i, h) in bad.iter().enumerate() {
+            assert!(!looks_like_tga(h), "case {i}");
+        }
+        assert!(!looks_like_tga(&tga_head(0, 2, 24, 0, 4, 2, 0)[..17]));
+    }
+
+    #[test]
+    fn apply_rejects_new_formats_where_unavailable() {
+        let d = img(4, 4);
+        let v = || RgbaView {
+            width: 4,
+            height: 4,
+            data: &d,
+        };
+        let compress = EditParams::Compress {
+            quality: 80,
+            max_edge: None,
+            png_mode: PngMode::Lossless,
+        };
+        let crop = EditParams::Crop {
+            rect: CropRect {
+                x: 0,
+                y: 0,
+                w: 2,
+                h: 2,
+            },
+            quarter_turns: 0,
+            flip_h: false,
+            flip_v: false,
+        };
+        let rm = EditParams::RemoveBg(RemoveBg::Alpha {
+            threshold: 128,
+            below: true,
+        });
+        for f in [
+            SrcFormat::Svg,
+            SrcFormat::Tga,
+            SrcFormat::Tiff,
+            SrcFormat::Psd,
+        ] {
+            assert!(
+                matches!(
+                    apply(v(), f, false, None, None, &compress),
+                    Err(ImagingError::Unsupported)
+                ),
+                "{f:?}"
+            );
+        }
+        for f in [SrcFormat::Svg, SrcFormat::Psd] {
+            assert!(
+                matches!(
+                    apply(v(), f, false, None, None, &crop),
+                    Err(ImagingError::Unsupported)
+                ),
+                "{f:?}"
+            );
+            assert!(
+                matches!(
+                    apply(v(), f, false, None, None, &rm),
+                    Err(ImagingError::Unsupported)
+                ),
+                "{f:?}"
+            );
+        }
+        for f in [SrcFormat::Tga, SrcFormat::Tiff] {
+            let e = apply(v(), f, false, None, None, &crop).unwrap();
+            assert_eq!(e.format, OutFormat::Png);
+        }
     }
 
     fn view(w: u32, h: u32, d: &[u8]) -> RgbaView<'_> {

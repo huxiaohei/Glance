@@ -64,7 +64,15 @@ fn system_kind(f: SrcFormat) -> Option<Kind> {
     match f {
         SrcFormat::Heif => Some(Kind::Heif),
         SrcFormat::Avif => Some(Kind::Avif),
-        _ => None,
+        SrcFormat::Png
+        | SrcFormat::Jpeg
+        | SrcFormat::Webp
+        | SrcFormat::Gif
+        | SrcFormat::Bmp
+        | SrcFormat::Svg
+        | SrcFormat::Tga
+        | SrcFormat::Tiff
+        | SrcFormat::Psd => None,
     }
 }
 
@@ -95,11 +103,16 @@ pub fn skip_reason(
     }
     match src_format_of(&head) {
         None => Some(SkipReason::Unsupported),
-        Some(SrcFormat::Gif | SrcFormat::Bmp | SrcFormat::Heif | SrcFormat::Avif)
-            if op == BatchOp::Compress =>
-        {
-            Some(SkipReason::Unsupported)
-        }
+        Some(
+            SrcFormat::Gif
+            | SrcFormat::Bmp
+            | SrcFormat::Heif
+            | SrcFormat::Avif
+            | SrcFormat::Svg
+            | SrcFormat::Tga
+            | SrcFormat::Tiff
+            | SrcFormat::Psd,
+        ) if op == BatchOp::Compress => Some(SkipReason::Unsupported),
         Some(f) if system_kind(f).is_some_and(|k| codec_missing(k) == Some(true)) => {
             Some(SkipReason::NoCodec)
         }

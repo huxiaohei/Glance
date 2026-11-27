@@ -106,12 +106,29 @@ pub(super) fn out_format(
             SrcFormat::Png => Ok(OutFormat::Png),
             SrcFormat::Jpeg => Ok(OutFormat::Jpeg),
             SrcFormat::Webp => Ok(OutFormat::Webp),
-            SrcFormat::Gif | SrcFormat::Bmp | SrcFormat::Heif | SrcFormat::Avif => {
-                Err(EditError::Unsupported)
-            }
+            SrcFormat::Gif
+            | SrcFormat::Bmp
+            | SrcFormat::Heif
+            | SrcFormat::Avif
+            | SrcFormat::Svg
+            | SrcFormat::Tga
+            | SrcFormat::Tiff
+            | SrcFormat::Psd => Err(EditError::Unsupported),
         },
-        EditParams::RemoveBg(_) => Ok(OutFormat::Png),
+        EditParams::RemoveBg(_) => match src {
+            SrcFormat::Svg | SrcFormat::Psd => Err(EditError::Unsupported),
+            SrcFormat::Png
+            | SrcFormat::Jpeg
+            | SrcFormat::Webp
+            | SrcFormat::Gif
+            | SrcFormat::Bmp
+            | SrcFormat::Heif
+            | SrcFormat::Avif
+            | SrcFormat::Tga
+            | SrcFormat::Tiff => Ok(OutFormat::Png),
+        },
         EditParams::Crop { .. } => match src {
+            SrcFormat::Svg | SrcFormat::Psd => Err(EditError::Unsupported),
             SrcFormat::Jpeg => Ok(OutFormat::Jpeg),
             SrcFormat::Webp => Ok(OutFormat::Webp),
             SrcFormat::Heif | SrcFormat::Avif if !has_alpha => Ok(OutFormat::Jpeg),
@@ -119,7 +136,9 @@ pub(super) fn out_format(
             | SrcFormat::Gif
             | SrcFormat::Bmp
             | SrcFormat::Heif
-            | SrcFormat::Avif => Ok(OutFormat::Png),
+            | SrcFormat::Avif
+            | SrcFormat::Tga
+            | SrcFormat::Tiff => Ok(OutFormat::Png),
         },
     }
 }
@@ -1171,6 +1190,38 @@ mod tests {
             quality: 80,
             max_edge: None,
             png_mode: glance_imaging::PngMode::Lossless,
+        }
+    }
+
+    #[test]
+    fn out_format_new_formats() {
+        let new = [
+            SrcFormat::Svg,
+            SrcFormat::Tga,
+            SrcFormat::Tiff,
+            SrcFormat::Psd,
+        ];
+        for f in new {
+            assert_eq!(
+                out_format(f, false, &compress_params()),
+                Err(EditError::Unsupported)
+            );
+        }
+        for f in [SrcFormat::Tga, SrcFormat::Tiff] {
+            assert_eq!(out_format(f, false, &crop(1, 1)), Ok(OutFormat::Png));
+        }
+        for f in [SrcFormat::Svg, SrcFormat::Psd] {
+            assert_eq!(
+                out_format(f, false, &crop(1, 1)),
+                Err(EditError::Unsupported)
+            );
+            assert_eq!(
+                out_format(f, false, &rm_color()),
+                Err(EditError::Unsupported)
+            );
+        }
+        for f in [SrcFormat::Tga, SrcFormat::Tiff] {
+            assert_eq!(out_format(f, false, &rm_color()), Ok(OutFormat::Png));
         }
     }
 

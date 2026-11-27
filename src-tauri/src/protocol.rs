@@ -90,15 +90,17 @@ fn is_heif_ext(path: &std::path::Path) -> bool {
         .is_some_and(|e| ["heic", "heif", "avif"].contains(&e.to_ascii_lowercase().as_str()))
 }
 
-fn mime_of(f: SrcFormat) -> &'static str {
+/// 浏览器能直接显示的格式才有 MIME；SVG / TGA / TIFF / PSD 总走后端解码，没有。
+fn mime_of(f: SrcFormat) -> Option<&'static str> {
     match f {
-        SrcFormat::Png => "image/png",
-        SrcFormat::Jpeg => "image/jpeg",
-        SrcFormat::Webp => "image/webp",
-        SrcFormat::Gif => "image/gif",
-        SrcFormat::Bmp => "image/bmp",
-        SrcFormat::Heif => "image/heif",
-        SrcFormat::Avif => "image/avif",
+        SrcFormat::Png => Some("image/png"),
+        SrcFormat::Jpeg => Some("image/jpeg"),
+        SrcFormat::Webp => Some("image/webp"),
+        SrcFormat::Gif => Some("image/gif"),
+        SrcFormat::Bmp => Some("image/bmp"),
+        SrcFormat::Heif => Some("image/heif"),
+        SrcFormat::Avif => Some("image/avif"),
+        SrcFormat::Svg | SrcFormat::Tga | SrcFormat::Tiff | SrcFormat::Psd => None,
     }
 }
 
@@ -171,7 +173,7 @@ fn serve_image(ctx: &Ctx, id: FileId) -> Option<http::Response<Vec<u8>>> {
     }
     let mime = match by_ext {
         Some(m) => m,
-        None => mime_of(src_format_of(&bytes)?),
+        None => mime_of(src_format_of(&bytes)?)?,
     };
     Some(ok(mime, bytes))
 }

@@ -393,6 +393,19 @@ mod tests {
     }
 
     #[test]
+    fn naming_tiff_to_png_has_no_suffix() {
+        let p = EditParams::Convert {
+            format: OutFormat::Png,
+            quality: 80,
+            fill: [255; 3],
+        };
+        assert_eq!(
+            naming(Path::new("scan.tiff"), SrcFormat::Tiff, &p, OutFormat::Png),
+            ("png".to_string(), "")
+        );
+    }
+
+    #[test]
     fn naming_keeps_jpeg_family_extension() {
         let q = |src: &str, f: SrcFormat, p: EditParams, out: OutFormat| {
             naming(Path::new(src), f, &p, out)
