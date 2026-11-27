@@ -35,6 +35,15 @@ describe("ThumbCell", () => {
     expect(container.querySelector("img")).toBeNull();
   });
 
+  it("no_preview_mark：没有预览图的 PSD 显示占位，提示是 psd.noPreview，不是损坏样式", () => {
+    useThumbs.getState().apply({ type: "unavailable", id: 1, reason: "noPreview" });
+    const { container } = render(<ThumbCell entry={{ ...entry, name: "a.psd" }} cell={160} selected={false} focused={false} />);
+    const mark = container.querySelector(".thumb-nocodec");
+    expect(mark?.getAttribute("title")).toBe(t("psd.noPreview"));
+    expect(container.querySelector(".thumb-broken")).toBeNull();
+    expect(container.querySelector("img")).toBeNull();
+  });
+
   it("缩略图加载失败后改显占位", () => {
     useThumbs.setState({ ready: new Map([[1, { tier: 320, v: "5-10" }]]) });
     const { container } = render(<ThumbCell entry={entry} cell={160} selected={false} focused={false} />);

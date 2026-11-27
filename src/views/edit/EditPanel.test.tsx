@@ -15,7 +15,7 @@ vi.mock("../../ipc/api");
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn(), save: vi.fn() }));
 
 const opened = (o: Partial<EditOpened> = {}): EditOpened => ({
-  session: 1, width: 100, height: 50, proxyW: 100, proxyH: 50, srcFormat: "jpeg", hasAlpha: false, fileSize: 1000, ...o,
+  session: 1, width: 100, height: 50, proxyW: 100, proxyH: 50, srcFormat: "jpeg", hasAlpha: false, fileSize: 1000, overwriteAllowed: true, ...o,
 });
 const result = (o: Partial<PreviewResult> = {}): PreviewResult => ({
   rev: 1, bytes: 500, approx: false, format: "jpeg", width: 100, height: 50, ...o,

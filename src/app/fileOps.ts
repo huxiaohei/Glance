@@ -61,7 +61,7 @@ export function captureNames(ids: readonly FileId[]): Map<FileId, string> {
 }
 
 export function errorText(code: FsErrorCode): string {
-  return t(`fs.err.${code}`);
+  return code === "notAllowed" ? t("edit.err.notAllowed") : t(`fs.err.${code}`);
 }
 
 type NameOf = (id: FileId) => string;

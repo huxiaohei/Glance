@@ -35,12 +35,14 @@ export interface RootInfo { generation: number; path: string; name: string; recu
 
 export type OpenErrorCode = "notFound" | "notAnImage" | "unreadable";
 
-// noCodec：本机系统没有这种格式（HEIC / AVIF）的解码器。
 export type ThumbEvent =
   | { type: "ready"; id: FileId; tier: Tier; v: string }
   | { type: "broken"; id: FileId }
-  /** 不能显示：本机缺系统解码组件，或文件本身没有预览图（没有合成图的 PSD）。 */
-  | { type: "unavailable"; id: FileId; reason: "noCodec" | "noPreview" };
+  /** 不能显示，带原因。 */
+  | { type: "unavailable"; id: FileId; reason: Unavailable };
+
+/** 不能显示的原因：noCodec 本机缺系统解码组件；noPreview 文件本身没有预览图（没有合成图的 PSD）。 */
+export type Unavailable = "noCodec" | "noPreview";
 
 /** 原图加载失败后问到的原因：ok 说明其实能读（之前的失败是一时的）。 */
 export type ImageStatus = "ok" | "noCodec" | "noPreview" | "broken";
@@ -54,16 +56,20 @@ export interface ExifItem {
 export interface ImageDetails {
   path: string;
   mtimeMs: number;
-  color: "RGB" | "RGBA" | "Gray" | "GrayA" | "Indexed" | null;
+  color: "RGB" | "RGBA" | "Gray" | "GrayA" | "Indexed" | "CMYK" | "Duotone" | "Bitmap" | "Lab" | "Multichannel" | null;
   bitDepth: number | null;
   hasAlpha: boolean | null;
   dpi: [number, number] | null;
   animated: boolean;
+  /** SVG：没有像素意义上的位深与 DPI。 */
+  vector: boolean;
+  /** TIFF 第一页之后还有页（只显示第一页）。 */
+  multiPage: boolean;
   exif: ExifItem[];
 }
 
 export type FsErrorCode = "notFound" | "exists" | "invalidName" | "readOnly" | "diskFull" | "denied"
-  | "restoreDenied" | "notInTrash" | "tooLarge" | "other";
+  | "restoreDenied" | "notInTrash" | "tooLarge" | "notAllowed" | "other";
 export type OpKind = "trash" | "rename" | "move" | "copy" | "edit" | "batch";
 /** 文件操作的结果。dest 是移动 / 复制的目标目录，只用于显示。 */
 export interface OpReport { kind: OpKind; done: FileId[]; failed: { id: FileId; code: FsErrorCode }[]; token: number | null; dest: string | null }
@@ -118,14 +124,16 @@ export interface RecentEntry {
 export type DragEnd = "dropped" | "cancelled";
 
 // ---- 编辑（压缩与转格式）----
-export type SrcFormat = "png" | "jpeg" | "webp" | "gif" | "bmp" | "heif" | "avif";
+export type SrcFormat = "png" | "jpeg" | "webp" | "gif" | "bmp" | "heif" | "avif" | "svg" | "tga" | "tiff" | "psd";
 export type OutFormat = "png" | "jpeg" | "webp";
 export type PngMode = "lossy" | "lossless";
 export type EditTab = "compress" | "crop" | "removeBg" | "convert";
-export type EditError = "notFound" | "animated" | "tooLarge" | "decode" | "unsupported" | "noSession" | "encode" | "invalid" | "noCodec";
+export type EditError = "notFound" | "animated" | "tooLarge" | "decode" | "unsupported" | "noSession" | "encode" | "invalid" | "noCodec" | "notAllowed";
+/** SVG 输出尺寸：按 100% 的整数倍，或长边等于给定像素（1..=16384）。 */
+export type SvgSize = { kind: "scale"; scale: 1 | 2 | 3 | 4 } | { kind: "longEdge"; px: number };
 export type EditParams =
   | { op: "compress"; quality: number; maxEdge: number | null; pngMode: PngMode }
-  | { op: "convert"; format: OutFormat; quality: number; fill: [number, number, number] }
+  | { op: "convert"; format: OutFormat; quality: number; fill: [number, number, number]; svgSize: SvgSize }
   | { op: "crop"; rect: CropRect; quarterTurns: 0 | 1 | 2 | 3; flipH: boolean; flipV: boolean }
   | { op: "removeBg"; mode: "alpha"; threshold: number; below: boolean }
   | { op: "removeBg"; mode: "color"; color: [number, number, number]; tolerance: number; softness: number; edgeConnected: boolean };
@@ -134,12 +142,14 @@ export interface CropState { rect: CropRect; quarterTurns: 0 | 1 | 2 | 3; flipH:
 export interface EditOpened {
   session: number; width: number; height: number; proxyW: number; proxyH: number;
   srcFormat: SrcFormat; hasAlpha: boolean; fileSize: number;
+  /** 能否覆盖原图（SVG / PSD / 多页 TIFF 为假）。 */
+  overwriteAllowed: boolean;
 }
 export interface PreviewResult { rev: number; bytes: number; approx: boolean; format: OutFormat; width: number; height: number }
 export type SaveMode = { kind: "copy" } | { kind: "overwrite" } | { kind: "saveAs"; path: string };
 export interface SaveReport { id: FileId; name: string; bytes: number; token: number | null; outside: boolean }
 export interface CompressMemory { quality: number; maxEdgeOn: boolean; maxEdge: number; pngMode: PngMode }
-export interface ConvertMemory { format: OutFormat; quality: number; fill: [number, number, number] }
+export interface ConvertMemory { format: OutFormat; quality: number; fill: [number, number, number]; svgSize: SvgSize }
 export type CropRatio = "free" | "1:1" | "4:3" | "16:9" | "custom";
 export interface CropMemory { ratio: CropRatio; customW: number; customH: number; portrait: boolean }
 export interface RemoveBgMemory {
@@ -150,7 +160,7 @@ export interface EditParamsMemory {
 }
 
 export type BatchOp = "compress" | "convert";
-export type SkipReason = "unsupported" | "animated" | "inOutput" | "notFound" | "noCodec";
+export type SkipReason = "unsupported" | "animated" | "inOutput" | "notFound" | "noCodec" | "noPreview";
 
 export interface SkipItem {
   id: FileId;

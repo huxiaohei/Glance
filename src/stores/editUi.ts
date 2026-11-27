@@ -65,7 +65,7 @@ const DEFAULT_REMOVE_BG: RemoveBgMemory = {
 };
 const WHITE: [number, number, number] = [255, 255, 255];
 const DEFAULT_COMPRESS: CompressMemory = { quality: 80, maxEdgeOn: false, maxEdge: 2048, pngMode: "lossy" };
-const DEFAULT_CONVERT: ConvertMemory = { format: "jpeg", quality: 85, fill: [255, 255, 255] };
+const DEFAULT_CONVERT: ConvertMemory = { format: "jpeg", quality: 85, fill: [255, 255, 255], svgSize: { kind: "scale", scale: 1 } };
 
 /** 是否处在编辑模式（含正在打开、正在保存）：命令表据此把单张视图当作 "edit"。 */
 export function editActive(): boolean {
@@ -112,7 +112,7 @@ export function currentParams(
     return { op: "compress", quality: clampQuality(c.quality), maxEdge: c.maxEdgeOn ? c.maxEdge : null, pngMode: c.pngMode };
   }
   const v = s.convert;
-  return { op: "convert", format: v.format, quality: clampQuality(v.quality), fill: v.fill };
+  return { op: "convert", format: v.format, quality: clampQuality(v.quality), fill: v.fill, svgSize: v.svgSize };
 }
 
 /** 裁剪状态是否等于“没改”：整图、不旋转、不翻转。 */
@@ -198,7 +198,7 @@ export const useEditUi = create<EditUiState>()((set, get) => ({
     }
     // 页签由调用方定（批量模式）：参数立刻换成记忆，打不开这张图时也能照常调参数
     if (fixedTab !== undefined && memory) {
-      set({ compress: memory.compress, crop: memory.crop, removeBg: memory.removeBg, convert: memory.convert });
+      set({ compress: memory.compress, crop: memory.crop, removeBg: memory.removeBg, convert: { ...DEFAULT_CONVERT, ...memory.convert } });
     }
     let opened: EditOpened;
     try {
@@ -248,7 +248,7 @@ export const useEditUi = create<EditUiState>()((set, get) => ({
         compress: memory?.compress ?? DEFAULT_COMPRESS,
         crop: memory?.crop ?? DEFAULT_CROP,
         removeBg: forceColor ? { ...removeBg, mode: "color" } : removeBg,
-        convert: memory?.convert ?? DEFAULT_CONVERT,
+        convert: { ...DEFAULT_CONVERT, ...memory?.convert },
         cropState,
         bgColor,
       });

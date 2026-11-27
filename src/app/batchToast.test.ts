@@ -67,6 +67,13 @@ describe("summaryDetails 缺系统解码组件", () => {
   });
 });
 
+describe("summaryDetails 没有预览图", () => {
+  it("跳过原因 noPreview 有专门的文字", () => {
+    const s: BatchSummary = { ...base, skipped: [{ id: 3, name: "c.psd", reason: "noPreview" }] };
+    expect(summaryDetails(s)).toEqual([t("batch.detailLine", { name: "c.psd", reason: t("batch.skip.noPreview") })]);
+  });
+});
+
 describe("startBatchToast", () => {
   const finished = { kind: "finished" as const, ...base };
 

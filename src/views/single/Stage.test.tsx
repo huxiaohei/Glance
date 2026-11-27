@@ -523,7 +523,7 @@ describe("Stage 去背景吸管", () => {
         status: "ready",
         id: 1,
         tab: o.tab ?? "removeBg",
-        opened: { session: 1, width: 4000, height: 2000, proxyW: 2000, proxyH: 1000, srcFormat: "png", hasAlpha: true, fileSize: 1 },
+        opened: { session: 1, width: 4000, height: 2000, proxyW: 2000, proxyH: 1000, srcFormat: "png", hasAlpha: true, fileSize: 1, overwriteAllowed: true },
         removeBg: { ...initial.removeBg, mode: o.mode ?? "color" },
         pick,
       }),

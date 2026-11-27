@@ -173,7 +173,7 @@ describe("StatusBar", () => {
     });
 
     it("选中的全在缺组件集合里：压缩、转格式都禁用并提示；E 不进入批量；有一张不在就可用", () => {
-      useThumbs.setState({ noCodec: new Set([1, 2]) });
+      useThumbs.setState({ unavailable: new Map([[1, "noCodec" as const], [2, "noCodec" as const]]) });
       useSelection.getState().set({ ...selectOnly(1), ids: new Set([1, 2]), focus: 1 });
       const { rerender } = render(<StatusBar total={3} />);
       const convert = screen.getByRole("button", { name: t("status.convert") }) as HTMLButtonElement;

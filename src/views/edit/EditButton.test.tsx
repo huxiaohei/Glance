@@ -39,7 +39,7 @@ describe("enterEdit", () => {
     vi.mocked(editOpen).mockRejectedValue("noCodec");
     await act(() => enterEdit(1));
     expect(useToast.getState().current?.text).toBe(t("codec.editTip"));
-    expect(useThumbs.getState().noCodec.has(1)).toBe(true);
+    expect(useThumbs.getState().unavailable.get(1)).toBe("noCodec");
     expect(useEditUi.getState().status).toBe("idle");
   });
 });

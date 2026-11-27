@@ -6,7 +6,7 @@ import { useEditUi } from "../../stores/editUi";
 import SizeFooter from "./SizeFooter";
 
 const opened = (srcFormat: SrcFormat): EditOpened => ({
-  session: 1, width: 100, height: 50, proxyW: 100, proxyH: 50, srcFormat, hasAlpha: false, fileSize: 1000,
+  session: 1, width: 100, height: 50, proxyW: 100, proxyH: 50, srcFormat, hasAlpha: false, fileSize: 1000, overwriteAllowed: true,
 });
 
 afterEach(() => act(() => useEditUi.setState({ opened: null, result: null, batch: null })));

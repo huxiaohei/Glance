@@ -56,7 +56,7 @@ describe("ComparePanel", () => {
 
   it("缺系统解码组件的格显示专门的占位", () => {
     openRoot(["a.heic", "b.png"]);
-    useThumbs.setState({ noCodec: new Set([1]) });
+    useThumbs.setState({ unavailable: new Map([[1, "noCodec" as const]]) });
     const { container } = render(<ComparePanel />);
     expect(itemOf(container, 1).querySelector(".compare-panel-nocodec")?.getAttribute("title")).toBe("需要系统解码组件");
     expect(itemOf(container, 2).querySelector(".compare-panel-nocodec")).toBeNull();

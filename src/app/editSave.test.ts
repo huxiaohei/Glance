@@ -14,7 +14,7 @@ vi.mock("../ipc/api");
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn(), save: vi.fn() }));
 
 const opened = (o: Partial<EditOpened> = {}): EditOpened => ({
-  session: 1, width: 100, height: 50, proxyW: 100, proxyH: 50, srcFormat: "jpeg", hasAlpha: false, fileSize: 1000, ...o,
+  session: 1, width: 100, height: 50, proxyW: 100, proxyH: 50, srcFormat: "jpeg", hasAlpha: false, fileSize: 1000, overwriteAllowed: true, ...o,
 });
 const report = (o: Partial<SaveReport> = {}): SaveReport => ({
   id: 10, name: "2_compressed.jpg", bytes: 500, token: 7, outside: false, ...o,
@@ -240,7 +240,7 @@ describe("outFormatOf 与 noCompress", () => {
 
 describe("saveTarget", () => {
   const compress = { op: "compress" as const, quality: 80, maxEdge: null, pngMode: "lossy" as const };
-  const convert = (format: "png" | "jpeg" | "webp") => ({ op: "convert" as const, format, quality: 85, fill: [255, 255, 255] as [number, number, number] });
+  const convert = (format: "png" | "jpeg" | "webp") => ({ op: "convert" as const, format, quality: 85, fill: [255, 255, 255] as [number, number, number], svgSize: { kind: "scale" as const, scale: 1 as const } });
   it("names_like_backend", () => {
     expect(saveTarget("hero.png", "png", compress, false).name).toBe("hero_compressed.png");
     expect(saveTarget("a.JPEG", "jpeg", compress, false).name).toBe("a_compressed.JPEG");

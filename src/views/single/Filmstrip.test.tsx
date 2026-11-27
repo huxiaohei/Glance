@@ -90,7 +90,7 @@ describe("Filmstrip", () => {
   });
 
   it("缺系统解码组件的项显示专门的占位，也不再登记", async () => {
-    useThumbs.setState({ noCodec: new Set([2]) });
+    useThumbs.setState({ unavailable: new Map([[2, "noCodec" as const]]) });
     const { container } = render(<Filmstrip list={flat(5)} current={1} />);
     const mark = container.querySelector('.strip-item[data-id="2"] .strip-nocodec');
     expect(mark?.getAttribute("title")).toBe(t("codec.thumbTip"));

@@ -1,13 +1,13 @@
 import { create } from "zustand";
-import type { FileId, ThumbEvent, Tier } from "../ipc/types";
+import type { FileId, ThumbEvent, Tier, Unavailable } from "../ipc/types";
 
 export interface ReadyThumb { tier: Tier; v: string }
 
 export interface ThumbsState {
   ready: Map<FileId, ReadyThumb>;   // 已就绪的最高档位，及其生成时的文件版本
   broken: Set<FileId>;
-  /** 本机缺系统解码组件（HEIC / AVIF）而读不出的；与 broken 互斥。 */
-  noCodec: Set<FileId>;
+  /** 不能显示的，带原因（缺系统解码组件 / 没有预览图）；与 broken 互斥。 */
+  unavailable: ReadonlyMap<FileId, Unavailable>;
   apply(e: ThumbEvent): void;
   applyMany(events: ThumbEvent[]): void;   // 一次更新应用多条事件
   markReady(items: { id: FileId; v: string }[], tier: Tier): void;
@@ -21,29 +21,28 @@ export interface ThumbsState {
 export const useThumbs = create<ThumbsState>((set) => ({
   ready: new Map(),
   broken: new Set(),
-  noCodec: new Set(),
+  unavailable: new Map(),
 
   apply: (e) => useThumbs.getState().applyMany([e]),
 
-  // 事件按顺序生效：ready 说明文件读得出，清除损坏与缺组件标记；同一批里后到的为准
+  // 事件按顺序生效：ready 说明文件读得出，清除损坏与不能显示标记；同一批里后到的为准
   applyMany: (events) =>
     set((s) => {
       let ready: Map<FileId, ReadyThumb> | null = null;
       const marks = new Marks(s);
       for (const e of events) {
-        // 没有预览图的暂记为损坏（之后换成带原因的集合）
-        if (e.type === "broken" || (e.type === "unavailable" && e.reason === "noPreview")) {
-          marks.unmark("noCodec", e.id);
+        if (e.type === "broken") {
+          marks.unmark("unavailable", e.id);
           marks.mark("broken", e.id);
           continue;
         }
         if (e.type === "unavailable") {
           marks.unmark("broken", e.id);
-          marks.mark("noCodec", e.id);
+          marks.setReason(e.id, e.reason);
           continue;
         }
         marks.unmark("broken", e.id);
-        marks.unmark("noCodec", e.id);
+        marks.unmark("unavailable", e.id);
         if (supersedes((ready ?? s.ready).get(e.id), e.tier, e.v)) {
           ready ??= new Map(s.ready);
           ready.set(e.id, { tier: e.tier, v: e.v });
@@ -58,7 +57,7 @@ export const useThumbs = create<ThumbsState>((set) => ({
       const marks = new Marks(s);
       for (const { id, v } of items) {
         marks.unmark("broken", id);
-        marks.unmark("noCodec", id);
+        marks.unmark("unavailable", id);
         if (!supersedes((next ?? s.ready).get(id), tier, v)) continue;
         next ??= new Map(s.ready);
         next.set(id, { tier, v });
@@ -71,7 +70,7 @@ export const useThumbs = create<ThumbsState>((set) => ({
       const marks = new Marks(s);
       for (const id of ids) {
         marks.unmark("broken", id);
-        marks.unmark("noCodec", id);
+        marks.unmark("unavailable", id);
       }
       return marks.changed();
     }),
@@ -79,47 +78,53 @@ export const useThumbs = create<ThumbsState>((set) => ({
   clearBroken: () =>
     set((s) => ({
       ...(s.broken.size > 0 && { broken: new Set<FileId>() }),
-      ...(s.noCodec.size > 0 && { noCodec: new Set<FileId>() }),
+      ...(s.unavailable.size > 0 && { unavailable: new Map<FileId, Unavailable>() }),
     })),
 
-  reset: () => set({ ready: new Map(), broken: new Set(), noCodec: new Set() }),
+  reset: () => set({ ready: new Map(), broken: new Set(), unavailable: new Map() }),
 }));
 
-/** 这些图都缺系统解码组件（空列表为假）：编辑与批量入口据此置灰。 */
-export function allNoCodec(noCodec: ReadonlySet<FileId>, ids: Iterable<FileId>): boolean {
+/** 这些图都不能显示（缺系统解码组件或没有预览图；空列表为假）：编辑与批量入口据此置灰。 */
+export function allUnavailable(unavailable: ReadonlyMap<FileId, Unavailable>, ids: Iterable<FileId>): boolean {
   let any = false;
   for (const id of ids) {
-    if (!noCodec.has(id)) return false;
+    if (!unavailable.has(id)) return false;
     any = true;
   }
   return any;
 }
 
-type MarkKey = "broken" | "noCodec";
-
-/** 两个标记集合的写时复制：没变的集合保持原对象，订阅者不会被无谓地唤醒。 */
+/** 损坏集合与不能显示映射的写时复制：没变的保持原对象，订阅者不会被无谓地唤醒。 */
 class Marks {
-  private next: Partial<Record<MarkKey, Set<FileId>>> = {};
-  constructor(private readonly base: Record<MarkKey, Set<FileId>>) {}
+  private nextBroken: Set<FileId> | null = null;
+  private nextUnavailable: Map<FileId, Unavailable> | null = null;
+  constructor(private readonly base: { broken: Set<FileId>; unavailable: ReadonlyMap<FileId, Unavailable> }) {}
 
-  private get(k: MarkKey): Set<FileId> {
-    return this.next[k] ?? this.base[k];
+  mark(_k: "broken", id: FileId): void {
+    const cur = this.nextBroken ?? this.base.broken;
+    if (!cur.has(id)) (this.nextBroken ??= new Set(this.base.broken)).add(id);
   }
 
-  private own(k: MarkKey): Set<FileId> {
-    return (this.next[k] ??= new Set(this.base[k]));
+  setReason(id: FileId, reason: Unavailable): void {
+    const cur = this.nextUnavailable ?? this.base.unavailable;
+    if (cur.get(id) !== reason) (this.nextUnavailable ??= new Map(this.base.unavailable)).set(id, reason);
   }
 
-  mark(k: MarkKey, id: FileId): void {
-    if (!this.get(k).has(id)) this.own(k).add(id);
+  unmark(k: "broken" | "unavailable", id: FileId): void {
+    if (k === "broken") {
+      const cur = this.nextBroken ?? this.base.broken;
+      if (cur.has(id)) (this.nextBroken ??= new Set(this.base.broken)).delete(id);
+    } else {
+      const cur = this.nextUnavailable ?? this.base.unavailable;
+      if (cur.has(id)) (this.nextUnavailable ??= new Map(this.base.unavailable)).delete(id);
+    }
   }
 
-  unmark(k: MarkKey, id: FileId): void {
-    if (this.get(k).has(id)) this.own(k).delete(id);
-  }
-
-  changed(): Partial<Record<MarkKey, Set<FileId>>> {
-    return this.next;
+  changed(): { broken?: Set<FileId>; unavailable?: Map<FileId, Unavailable> } {
+    return {
+      ...(this.nextBroken && { broken: this.nextBroken }),
+      ...(this.nextUnavailable && { unavailable: this.nextUnavailable }),
+    };
   }
 }
 

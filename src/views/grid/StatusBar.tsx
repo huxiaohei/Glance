@@ -9,7 +9,8 @@ import { useCatalog } from "../../stores/catalog";
 import { allCodecNames } from "../../lib/codecKind";
 import { gridHints } from "../../lib/keyHints";
 import { useSelection } from "../../stores/selection";
-import { allNoCodec, useThumbs } from "../../stores/thumbs";
+import { unavailableTip } from "../../lib/unavailableTip";
+import { allUnavailable, useThumbs } from "../../stores/thumbs";
 import { useSettings } from "../../stores/settings";
 import KeyHints from "../common/KeyHints";
 
@@ -50,11 +51,11 @@ function useAllCodecSelected(): boolean {
   return useMemo(() => allCodecNames([...ids].map((id) => entries.get(id)?.name ?? "")), [ids, entries]);
 }
 
-/** 选中的图全都缺系统解码组件：压缩、转格式都置灰。 */
-function useAllNoCodecSelected(): boolean {
+/** 选中的图全都不能显示（缺系统解码组件或没有预览图）：压缩、转格式都置灰；返回说明文字，否则 null。 */
+function useUnavailableTip(): string | null {
   const ids = useSelection((s) => s.ids);
-  const noCodec = useThumbs((s) => s.noCodec);
-  return useMemo(() => allNoCodec(noCodec, ids), [ids, noCodec]);
+  const unavailable = useThumbs((s) => s.unavailable);
+  return useMemo(() => (allUnavailable(unavailable, ids) ? unavailableTip(unavailable, ids) : null), [ids, unavailable]);
 }
 
 /** 选中的图里有几张还不在对比篮里。 */
@@ -78,8 +79,7 @@ export default function StatusBar({ total }: { total: number }) {
   const notInBasket = useSelectedNotInBasket();
   const busy = useBatch((s) => s.progress !== null);
   const noneCompressible = useAllCodecSelected();
-  const noCodec = useAllNoCodecSelected();
-  const codecTip = noCodec ? t("codec.editTip") : null;
+  const codecTip = useUnavailableTip();
   return (
     <div className="status-bar">
       <span className="status-counts">

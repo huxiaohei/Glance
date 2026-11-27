@@ -44,7 +44,7 @@ const stubSize = (prop: "clientWidth" | "clientHeight", value: number) => {
 };
 
 const opened = (session: number): EditOpened => ({
-  session, width: 100, height: 50, proxyW: 100, proxyH: 50, srcFormat: "jpeg", hasAlpha: false, fileSize: 1000,
+  session, width: 100, height: 50, proxyW: 100, proxyH: 50, srcFormat: "jpeg", hasAlpha: false, fileSize: 1000, overwriteAllowed: true,
 });
 
 beforeEach(() => {

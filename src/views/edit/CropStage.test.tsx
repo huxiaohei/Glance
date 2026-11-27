@@ -21,7 +21,7 @@ const stubProp = (proto: object, prop: string, desc: PropertyDescriptor) => {
 };
 
 const opened: EditOpened = {
-  session: 5, width: 200, height: 100, proxyW: 200, proxyH: 100, srcFormat: "jpeg", hasAlpha: false, fileSize: 1000,
+  session: 5, width: 200, height: 100, proxyW: 200, proxyH: 100, srcFormat: "jpeg", hasAlpha: false, fileSize: 1000, overwriteAllowed: true,
 };
 const state = (o: Partial<CropState> = {}): CropState => ({
   rect: { x: 10, y: 10, w: 100, h: 50 }, quarterTurns: 0, flipH: false, flipV: false, ...o,

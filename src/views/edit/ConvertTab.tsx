@@ -5,7 +5,7 @@ import { QualitySlider } from "./CompressTab";
 
 /** 格式名是专有名词，不翻译。 */
 export const FORMAT_LABEL: Record<SrcFormat, string> = {
-  png: "PNG", jpeg: "JPG", webp: "WebP", gif: "GIF", bmp: "BMP", heif: "HEIC", avif: "AVIF",
+  png: "PNG", jpeg: "JPG", webp: "WebP", gif: "GIF", bmp: "BMP", heif: "HEIC", avif: "AVIF", svg: "SVG", tga: "TGA", tiff: "TIFF", psd: "PSD",
 };
 
 const FORMATS: OutFormat[] = ["png", "jpeg", "webp"];

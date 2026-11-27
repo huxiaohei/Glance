@@ -37,7 +37,7 @@ const stubSize = (prop: "clientWidth" | "clientHeight", value: number) => {
 
 let session = 0;
 const opened = (): EditOpened => ({
-  session: ++session, width: 100, height: 50, proxyW: 100, proxyH: 50, srcFormat: "jpeg", hasAlpha: false, fileSize: 1000,
+  session: ++session, width: 100, height: 50, proxyW: 100, proxyH: 50, srcFormat: "jpeg", hasAlpha: false, fileSize: 1000, overwriteAllowed: true,
 });
 const allProcess = async (ids: FileId[]): Promise<BatchPlan> => ({ process: [...ids], skipped: [] });
 

@@ -16,6 +16,7 @@ const ERROR_TEXT: Partial<Record<EditError, MessageKey>> = {
   tooLarge: "edit.err.tooLarge",
   notFound: "edit.err.notFound",
   noCodec: "codec.editTip",
+  notAllowed: "edit.err.notAllowed",
 };
 
 /** 打开失败时的提示文字；未单列的错误都按“无法读取”。 */

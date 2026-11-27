@@ -24,10 +24,10 @@ const memory = (tab: EditParamsMemory["tab"] = "compress"): EditParamsMemory => 
   crop: { ratio: "free", customW: 3, customH: 2, portrait: false },
   removeBg: { mode: "color", threshold: 16, below: true, tolerance: 10, softness: 10, edgeConnected: true },
   compress: { quality: 70, maxEdgeOn: true, maxEdge: 1600, pngMode: "lossy" },
-  convert: { format: "jpeg", quality: 85, fill: [255, 255, 255] },
+  convert: { format: "jpeg", quality: 85, fill: [255, 255, 255], svgSize: { kind: "scale", scale: 1 } },
 });
 const opened = (session: number, srcFormat: EditOpened["srcFormat"] = "jpeg"): EditOpened => ({
-  session, width: 100, height: 50, proxyW: 100, proxyH: 50, srcFormat, hasAlpha: false, fileSize: 1000,
+  session, width: 100, height: 50, proxyW: 100, proxyH: 50, srcFormat, hasAlpha: false, fileSize: 1000, overwriteAllowed: true,
 });
 const prev = (rev: number): PreviewResult => ({ rev, bytes: 10, approx: false, format: "jpeg", width: 100, height: 50 });
 
@@ -153,7 +153,7 @@ describe("currentParams", () => {
       crop: m.crop, removeBg: m.removeBg, cropState: null, bgColor: null,
     };
     expect(currentParams(base)).toEqual({ op: "compress", quality: 70, maxEdge: null, pngMode: "lossy" });
-    expect(currentParams({ ...base, tab: "convert" })).toEqual({ op: "convert", format: "jpeg", quality: 85, fill: [255, 255, 255] });
+    expect(currentParams({ ...base, tab: "convert" })).toEqual({ op: "convert", format: "jpeg", quality: 85, fill: [255, 255, 255], svgSize: { kind: "scale", scale: 1 } });
   });
 });
 

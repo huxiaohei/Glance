@@ -10,7 +10,7 @@ import CropTab from "./CropTab";
 vi.mock("../../ipc/api");
 
 const opened: EditOpened = {
-  session: 5, width: 200, height: 100, proxyW: 200, proxyH: 100, srcFormat: "jpeg", hasAlpha: false, fileSize: 1000,
+  session: 5, width: 200, height: 100, proxyW: 200, proxyH: 100, srcFormat: "jpeg", hasAlpha: false, fileSize: 1000, overwriteAllowed: true,
 };
 const dims = { w: 200, h: 100 };
 const bounds = dims;

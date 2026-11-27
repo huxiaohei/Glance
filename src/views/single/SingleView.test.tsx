@@ -286,6 +286,8 @@ describe("工具栏淡出", () => {
       hasAlpha: null,
       dpi: null,
       animated: false,
+      vector: false,
+      multiPage: false,
       exif: [],
     });
     focusVisible = true;

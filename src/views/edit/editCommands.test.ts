@@ -12,7 +12,7 @@ let off: (() => void) | null = null;
 beforeEach(() => {
   vi.mocked(editParamsGet).mockRejectedValue("none");
   vi.mocked(editOpen).mockResolvedValue({
-    session: 7, width: 10, height: 10, proxyW: 10, proxyH: 10, srcFormat: "jpeg", hasAlpha: false, fileSize: 1,
+    session: 7, width: 10, height: 10, proxyW: 10, proxyH: 10, srcFormat: "jpeg", hasAlpha: false, fileSize: 1, overwriteAllowed: true,
   });
   vi.mocked(editClose).mockResolvedValue();
   vi.mocked(editPreview).mockResolvedValue(null);

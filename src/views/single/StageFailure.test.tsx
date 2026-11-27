@@ -45,7 +45,7 @@ describe("StageFailure", () => {
     expect(openCodecHelp).toHaveBeenCalledWith("heif");
     expect(text(c)).toBe(t("codec.missing.heif"));
     // 缩略图位置与编辑入口也随之认作缺组件
-    expect(useThumbs.getState().noCodec.has(1)).toBe(true);
+    expect(useThumbs.getState().unavailable.get(1)).toBe("noCodec");
   });
 
   it("打开商店失败：说明换成“请在 Microsoft Store 里搜索…”", async () => {
@@ -78,12 +78,14 @@ describe("StageFailure", () => {
     expect(c.querySelector(".stage-unreadable")?.textContent).toBe(t("grid.unreadable"));
   });
 
-  it("noPreview：暂按“无法读取”显示，不记为缺组件", async () => {
+  it("shows_no_preview_text_without_button", async () => {
     vi.mocked(imageStatus).mockResolvedValue("noPreview");
     const c = await show("a.psd");
-    expect(c.querySelector(".stage-unreadable")?.textContent).toBe(t("grid.unreadable"));
-    expect(c.querySelector(".stage-codec")).toBeNull();
-    expect(useThumbs.getState().noCodec.has(1)).toBe(false);
+    expect(c.querySelector(".stage-codec-text")?.textContent).toBe(t("psd.noPreview"));
+    expect(c.querySelector("button")).toBeNull();
+    expect(c.querySelector(".stage-unreadable")).toBeNull();
+    // 记进缩略图状态，缩略图位置随之换成占位
+    expect(useThumbs.getState().unavailable.get(1)).toBe("noPreview");
   });
 
   it("ok：之前的失败是一时的，重试一次；不能再重试时显示“无法读取”", async () => {

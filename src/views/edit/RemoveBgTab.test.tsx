@@ -12,7 +12,7 @@ vi.mock("../../ipc/api");
 const initial = useEditUi.getState();
 const patch = vi.fn();
 const opened = (o: Partial<EditOpened> = {}): EditOpened => ({
-  session: 1, width: 100, height: 50, proxyW: 100, proxyH: 50, srcFormat: "png", hasAlpha: true, fileSize: 1000, ...o,
+  session: 1, width: 100, height: 50, proxyW: 100, proxyH: 50, srcFormat: "png", hasAlpha: true, fileSize: 1000, overwriteAllowed: true, ...o,
 });
 const base: RemoveBgMemory = { mode: "color", threshold: 16, below: true, tolerance: 10, softness: 10, edgeConnected: true };
 

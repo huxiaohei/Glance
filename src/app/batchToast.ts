@@ -36,6 +36,7 @@ const SKIP_KEYS = {
   inOutput: "batch.skip.inOutput",
   notFound: "batch.skip.notFound",
   noCodec: "batch.skip.noCodec",
+  noPreview: "batch.skip.noPreview",
 } as const satisfies Record<SkipReason, string>;
 
 /** 跳过原因的文字（批量模式面板里的“这张会被跳过”也用它）。 */

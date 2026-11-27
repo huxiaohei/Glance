@@ -87,6 +87,23 @@ describe("信息条的格式标签", () => {
   });
 });
 
+describe("信息条的新格式标签", () => {
+  it("TIF 与 TIFF 都显示 TIFF，SVG、TGA、PSD 显示大写扩展名", () => {
+    const c = setup([
+      { id: 1, relPath: "x.tif" },
+      { id: 2, relPath: "x.tiff" },
+      { id: 3, relPath: "x.svg" },
+      { id: 4, relPath: "x.tga" },
+      { id: 5, relPath: "x.psd" },
+    ]);
+    const label = (id: number) => {
+      openAt(id);
+      return q(c, ".single-infobar .info-format")!.textContent;
+    };
+    expect([1, 2, 3, 4, 5].map(label)).toEqual(["TIFF", "TIFF", "SVG", "TGA", "PSD"]);
+  });
+});
+
 describe("信息条的“已缩小显示”", () => {
   it("HEIC 画面上的原图长边比条目小时显示，一样大时不显示；JPG 从不显示", async () => {
     for (const [prop, v] of [["naturalWidth", 8000], ["naturalHeight", 6000]] as const) {

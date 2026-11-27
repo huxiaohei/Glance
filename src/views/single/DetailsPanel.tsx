@@ -77,10 +77,14 @@ export default function DetailsPanel({ id }: { id: FileId }) {
         {modified && <Row label={t("details.modified")}>{modified}</Row>}
       </Group>
       <Group title={t("details.group.image")}>
-        {entry && hasSize(entry) && <Row label={t("details.dimensions")}>{`${entry.width} × ${entry.height}`}</Row>}
-        {color && <Row label={t("details.color")}>{color}</Row>}
+        {entry && hasSize(entry) && (
+          <Row label={t("details.dimensions")}>
+            {`${entry.width} × ${entry.height}${details?.vector ? ` · ${t("details.vector")}` : ""}`}
+          </Row>
+        )}
+        {color && !details?.vector && <Row label={t("details.color")}>{color}</Row>}
         {details?.hasAlpha != null && <Row label={t("details.alpha")}>{yesNo(details.hasAlpha)}</Row>}
-        {details?.dpi && <Row label={t("details.dpi")}>{dpiText(details.dpi)}</Row>}
+        {details?.dpi && !details.vector && <Row label={t("details.dpi")}>{dpiText(details.dpi)}</Row>}
         {details?.animated && <Row label={t("details.animated")}>{yesNo(true)}</Row>}
       </Group>
       {details && details.exif.length > 0 && (

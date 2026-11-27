@@ -60,6 +60,8 @@ const details = (over: Partial<ImageDetails> = {}): ImageDetails => ({
   hasAlpha: true,
   dpi: [72, 72],
   animated: false,
+  vector: false,
+  multiPage: false,
   exif: [{ key: "make", value: "Canon" }],
   ...over,
 });
@@ -98,6 +100,17 @@ describe("详细信息面板", () => {
     expect(panel(c)!.textContent).toContain("Canon");
     press("i");
     expect(panel(c)).toBeNull();
+  });
+
+  it("vector_label_hides_depth_and_dpi", async () => {
+    vi.mocked(imageDetails).mockResolvedValue(details({ vector: true, color: null, bitDepth: null, hasAlpha: null, dpi: null, exif: [] }));
+    const c = setup();
+    press("i");
+    await flush();
+    const text = panel(c)!.textContent!;
+    expect(text).toContain(`40 × 30 · ${t("details.vector")}`);
+    expect(text).not.toContain(t("details.dpi"));
+    expect(text).not.toContain("bit");
   });
 
   it("顶栏按钮切换面板并显示激活态", async () => {
