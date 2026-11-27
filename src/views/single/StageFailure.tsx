@@ -22,7 +22,8 @@ const stop = (e: { stopPropagation(): void }) => e.stopPropagation();
 
 /**
  * 原图读不出时画面中央的说明。先问后端原因（imageStatus）：缺系统解码组件 → 说明缺什么，Windows 上加“如何安装”
- * 按钮打开商店页；其实能读（ok，之前的失败是一时的）→ 让预加载器重试一次；其余 → 现有的“无法读取”。
+ * 按钮打开商店页；其实能读（ok，之前的失败是一时的）→ 让预加载器重试一次；其余（含没有预览图的 noPreview，
+ * 暂不单列）→ 现有的“无法读取”。
  * 等结果时 HEIC / AVIF 先不显示任何文字，免得“无法读取”一闪而过；其他格式照常先显示“无法读取”。
  */
 export default function StageFailure(
@@ -45,7 +46,7 @@ export default function StageFailure(
           if (!alive) return;
           if (s === "ok" && retryRef.current()) return;
           // 记进缩略图状态：缩略图位置与编辑入口随之认作缺组件
-          if (s === "noCodec") useThumbs.getState().apply({ type: "noCodec", id });
+          if (s === "noCodec") useThumbs.getState().apply({ type: "unavailable", id, reason: "noCodec" });
           setResult({ key, status: s === "noCodec" ? "noCodec" : "broken" });
         },
         () => {

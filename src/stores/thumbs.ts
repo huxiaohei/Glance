@@ -31,12 +31,13 @@ export const useThumbs = create<ThumbsState>((set) => ({
       let ready: Map<FileId, ReadyThumb> | null = null;
       const marks = new Marks(s);
       for (const e of events) {
-        if (e.type === "broken") {
+        // 没有预览图的暂记为损坏（之后换成带原因的集合）
+        if (e.type === "broken" || (e.type === "unavailable" && e.reason === "noPreview")) {
           marks.unmark("noCodec", e.id);
           marks.mark("broken", e.id);
           continue;
         }
-        if (e.type === "noCodec") {
+        if (e.type === "unavailable") {
           marks.unmark("broken", e.id);
           marks.mark("noCodec", e.id);
           continue;

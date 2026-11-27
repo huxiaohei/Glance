@@ -39,10 +39,11 @@ export type OpenErrorCode = "notFound" | "notAnImage" | "unreadable";
 export type ThumbEvent =
   | { type: "ready"; id: FileId; tier: Tier; v: string }
   | { type: "broken"; id: FileId }
-  | { type: "noCodec"; id: FileId };
+  /** 不能显示：本机缺系统解码组件，或文件本身没有预览图（没有合成图的 PSD）。 */
+  | { type: "unavailable"; id: FileId; reason: "noCodec" | "noPreview" };
 
 /** 原图加载失败后问到的原因：ok 说明其实能读（之前的失败是一时的）。 */
-export type ImageStatus = "ok" | "noCodec" | "broken";
+export type ImageStatus = "ok" | "noCodec" | "noPreview" | "broken";
 
 export interface ExifItem {
   key: "make" | "model" | "lens" | "dateTime" | "exposure" | "fNumber" | "iso" | "focalLength";

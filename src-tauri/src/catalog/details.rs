@@ -2,19 +2,23 @@
 //!
 //! EXIF 方向的适用范围与缩略图管线（glance-imaging 经 `image` 解码器）一致：
 //! JPEG 的 APP1、PNG 的 eXIf 块（须在 IDAT 之前）、WebP 的 EXIF 块；GIF、BMP 没有方向。
+//! TIFF 用第一页 IFD 的方向标签；TGA、PSD 只看文件头；SVG 由 `resvg` 解析出尺寸（不渲染）。
 
 use std::fs::File;
-use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
+use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 
 use exif::{Exif, In, Tag, Value};
 use serde::Serialize;
 
+use glance_imaging::SrcFormat;
 use glance_imaging::heif::HeifKind;
 use glance_syscodec::Kind;
 
 use super::registry::{FileId, Registry};
 use super::scan::stamp_of;
+use super::source::read_image;
 use crate::decode::{DecodeError, Decoder};
 
 /// 单张图片的详情，供信息面板显示。
@@ -34,6 +38,10 @@ pub struct ImageDetails {
     pub dpi: Option<(f64, f64)>,
     /// GIF 多帧、APNG、动态 WebP。
     pub animated: bool,
+    /// SVG：没有像素意义上的色彩模式、位深与 DPI。
+    pub vector: bool,
+    /// TIFF 第一页之后还有页（只显示第一页）。
+    pub multi_page: bool,
     /// 按 [`EXIF_KEYS`] 的顺序，只含存在的项。
     pub exif: Vec<ExifItem>,
 }
@@ -62,13 +70,52 @@ const MAX_EXIF: u64 = 1 << 20;
 /// 带缓冲的读源：文件或内存里的字节。
 type Src<R> = BufReader<R>;
 
+/// 按内容认格式时读的文件头长度。
+const HEAD_LEN: u64 = 1024;
+/// SVG 文件的上限；超过视为损坏，不解析（与 `svg::size` 一致）。
+const SVG_MAX: u64 = 8 << 20;
+
 /// 显示尺寸：文件头里的宽高，带 EXIF 方向 5–8（转 90°）时交换宽高。读不出返回 None。
-/// 只读文件头，不解码。
+/// 只读文件头，不解码（SVG 例外：读整个文件解析出尺寸，至多 8 MB，不渲染）。
 pub fn display_size(path: &Path) -> Option<(u32, u32)> {
-    let mut r = BufReader::new(File::open(path).ok()?);
+    let file = File::open(path).ok()?;
+    let len = file.metadata().ok()?.len();
+    let mut r = BufReader::new(file);
     // HEIF 的宽高来自 ispe，只按 irot 转正；EXIF 方向不再参与（设计 4.3）
     if starts_with_ftyp(&mut r) {
         return glance_imaging::heif::parse(&mut r).map(|i| i.display_dims());
+    }
+    let peek = peek_head(&mut r)?;
+    match glance_imaging::src_format_of(&peek) {
+        // 方向 5 到 8 交换宽高，与 `image` 的转正一致
+        Some(SrcFormat::Tiff) => {
+            return glance_imaging::tiffhead::read(&mut r).map(|t| t.display_dims());
+        }
+        // 存储方向不影响宽高
+        Some(SrcFormat::Tga) => {
+            return tga_of(&peek).map(|t| (t.width, t.height));
+        }
+        Some(SrcFormat::Psd) => {
+            return glance_imaging::psd::probe(&mut r, len).map(|i| (i.width, i.height));
+        }
+        Some(SrcFormat::Svg) => {
+            if len > SVG_MAX {
+                return None;
+            }
+            let mut bytes = Vec::new();
+            r.take(SVG_MAX + 1).read_to_end(&mut bytes).ok()?;
+            return glance_imaging::svg::size(&bytes).ok();
+        }
+        Some(
+            SrcFormat::Png
+            | SrcFormat::Jpeg
+            | SrcFormat::Webp
+            | SrcFormat::Gif
+            | SrcFormat::Bmp
+            | SrcFormat::Heif
+            | SrcFormat::Avif,
+        )
+        | None => {}
     }
     let size = imagesize::reader_size(&mut r).ok()?;
     let (w, h) = (size.width as u32, size.height as u32);
@@ -115,6 +162,8 @@ pub fn image_details(path: &Path) -> Option<ImageDetails> {
         has_alpha: head.has_alpha,
         dpi,
         animated: head.animated,
+        vector: head.vector,
+        multi_page: head.multi_page,
         exif: exif.as_ref().map(exif_items).unwrap_or_default(),
     })
 }
@@ -133,33 +182,87 @@ pub fn details_by_id(registry: &Registry, id: FileId) -> Result<ImageDetails, St
 pub enum ImageStatus {
     Ok,
     NoCodec,
+    /// 文件本身没有可显示的预览（没有合成图的 PSD）。
+    NoPreview,
     Broken,
 }
 
-/// 判断一张加载失败的图为什么失败。文件头不是 HEIF / AVIF → Broken；是，且组件已知缺失 → NoCodec；
-/// 否则试解一次（长边 64）：NoCodec → NoCodec（并记下缺失），其他错误 → Broken，成功 → Ok。
+/// TIFF 是否多页：读第一个 IFD 的条目数，跳到其后的“下一个 IFD 偏移”字段，非 0 即多页；
+/// 偏移指向文件之外也算单页（不跟进后续 IFD）。从读源开头读起，支持 BigTIFF。
+/// 不是 TIFF、文件头或第一个 IFD 读不出（含条目数大到超出文件）返回 None。
+pub fn tiff_multi_page<R: Read + Seek>(r: &mut R) -> Option<bool> {
+    let len = r.seek(SeekFrom::End(0)).ok()?;
+    r.seek(SeekFrom::Start(0)).ok()?;
+    let le = match &read_uint(r, 2, true)?.to_le_bytes()[..2] {
+        b"II" => true,
+        b"MM" => false,
+        _ => return None,
+    };
+    // (偏移字节数, 条目数字节数, 每项字节数)
+    let (off, cnt, entry) = match read_uint(r, 2, le)? {
+        42 => (4, 2, 12),
+        // BigTIFF：其后是偏移字节数（8）与保留的 0
+        43 if read_uint(r, 4, le)? == 8 => (8, 8, 20),
+        _ => return None,
+    };
+    let ifd = read_uint(r, off, le)?;
+    r.seek(SeekFrom::Start(ifd)).ok()?;
+    let n = read_uint(r, cnt, le)?;
+    let field = ifd
+        .checked_add(cnt as u64)?
+        .checked_add(n.checked_mul(entry)?)?;
+    if field.checked_add(off as u64)? > len {
+        return None;
+    }
+    r.seek(SeekFrom::Start(field)).ok()?;
+    let next = read_uint(r, off, le)?;
+    Some(next != 0 && next.checked_add(cnt as u64).is_some_and(|end| end <= len))
+}
+
+/// 读 n（≤ 8）字节的无符号整数。
+fn read_uint(r: &mut impl Read, n: usize, le: bool) -> Option<u64> {
+    let mut b = [0u8; 8];
+    r.read_exact(&mut b[..n]).ok()?;
+    let b = &b[..n];
+    Some(if le {
+        b.iter().rev().fold(0, |v, &x| (v << 8) | u64::from(x))
+    } else {
+        b.iter().fold(0, |v, &x| (v << 8) | u64::from(x))
+    })
+}
+
+/// 判断一张加载失败的图为什么失败。文件头是 HEIF / AVIF 且组件已知缺失 → NoCodec（不再试解）；
+/// 否则经 [`read_image`] 读出后试解一次（长边 64）：NoCodec → NoCodec（并记下缺失），
+/// NoPreview → NoPreview，其他错误（含读出的内容不成形、解码 panic）→ Broken，成功 → Ok（之前的失败是一时的）。
 /// 文件读不了 → Err。读文件与解码在调用方线程上，调用方不得是主线程。
 pub fn image_status(path: &Path, decoder: &Decoder) -> Result<ImageStatus, String> {
     // ftyp 的兼容品牌可能较长，与批量的文件头读同样多。
-    let mut head = Vec::with_capacity(512);
+    let mut head = Vec::with_capacity(HEAD_LEN as usize);
     File::open(path)
-        .and_then(|f| f.take(512).read_to_end(&mut head))
+        .and_then(|f| f.take(HEAD_LEN).read_to_end(&mut head))
         .map_err(|e| e.to_string())?;
-    let Some(kind) = glance_imaging::heif::sniff(&head) else {
-        return Ok(ImageStatus::Broken);
-    };
-    let kind = match kind {
-        HeifKind::Heic => Kind::Heif,
-        HeifKind::Avif => Kind::Avif,
-    };
-    if decoder.codecs.missing(kind) == Some(true) {
-        return Ok(ImageStatus::NoCodec);
+    if let Some(kind) = glance_imaging::heif::sniff(&head) {
+        let kind = match kind {
+            HeifKind::Heic => Kind::Heif,
+            HeifKind::Avif => Kind::Avif,
+        };
+        if decoder.codecs.missing(kind) == Some(true) {
+            return Ok(ImageStatus::NoCodec);
+        }
     }
-    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
-    Ok(match decoder.thumbnail(&bytes, 64) {
-        Ok(_) => ImageStatus::Ok,
-        Err(DecodeError::NoCodec) => ImageStatus::NoCodec,
-        Err(_) => ImageStatus::Broken,
+    let bytes = match read_image(path) {
+        Ok(b) => b.bytes,
+        // PSD 精简读取失败：内容不成形
+        Err(e) if e.kind() == io::ErrorKind::InvalidData => return Ok(ImageStatus::Broken),
+        Err(e) => return Err(e.to_string()),
+    };
+    // 解码库万一 panic，也只算这张图损坏
+    let tried = catch_unwind(AssertUnwindSafe(|| decoder.thumbnail(&bytes, 64)));
+    Ok(match tried {
+        Ok(Ok(_)) => ImageStatus::Ok,
+        Ok(Err(DecodeError::NoCodec)) => ImageStatus::NoCodec,
+        Ok(Err(DecodeError::NoPreview)) => ImageStatus::NoPreview,
+        Ok(Err(DecodeError::Decode | DecodeError::TooLarge)) | Err(_) => ImageStatus::Broken,
     })
 }
 
@@ -228,43 +331,114 @@ struct Head {
     animated: bool,
     /// GIF：已读到全局颜色表之后，帧要另走 [`gif_frames`]。
     gif: bool,
+    /// SVG。
+    vector: bool,
+    /// TIFF 第一页之后还有页。
+    multi_page: bool,
 }
 
-/// 按文件签名分派。只读到图像数据之前（JPEG 的 SOS、PNG 的 IDAT），WebP 跳着走完各块。
+/// 按内容分派（读源须在开头）。只读到图像数据之前（JPEG 的 SOS、PNG 的 IDAT），WebP 跳着走完各块；
+/// TIFF 只读第一页 IFD，PSD 只读到图层段开头，TGA 只看 18 字节文件头，SVG 不读。
 fn probe(r: &mut Src<impl Read + Seek>) -> Head {
     let mut head = Head::default();
     if starts_with_ftyp(r) {
         heif_head(r, &mut head);
         return head;
     }
-    let Some(sig) = read_arr::<4>(r) else {
+    let Some(peek) = peek_head(r) else {
         return head;
+    };
+    match glance_imaging::src_format_of(&peek) {
+        Some(SrcFormat::Tiff) => tiff_head(r, &mut head),
+        Some(SrcFormat::Psd) => {
+            let _ = psd_head(r, &mut head);
+        }
+        Some(SrcFormat::Tga) => {
+            if let Some(t) = tga_of(&peek) {
+                head.color = Some(t.color);
+                head.bit_depth = Some(t.depth);
+                head.has_alpha = Some(t.has_alpha);
+            }
+        }
+        // 矢量图：色彩模式、位深、DPI 都不适用
+        Some(SrcFormat::Svg) => head.vector = true,
+        Some(
+            SrcFormat::Png
+            | SrcFormat::Jpeg
+            | SrcFormat::Webp
+            | SrcFormat::Gif
+            | SrcFormat::Bmp
+            | SrcFormat::Heif
+            | SrcFormat::Avif,
+        )
+        | None => probe_by_signature(r, &mut head),
+    }
+    head
+}
+
+/// PNG / JPEG / WebP / GIF / BMP：按 4 字节签名分派。
+fn probe_by_signature(r: &mut Src<impl Read + Seek>, head: &mut Head) {
+    let Some(sig) = read_arr::<4>(r) else {
+        return;
     };
     match sig {
         [0xFF, 0xD8, ..] => {
-            let _ = jpeg_head(r, &mut head);
+            let _ = jpeg_head(r, head);
         }
         [0x89, b'P', b'N', b'G'] => {
-            let _ = png_head(r, &mut head);
+            let _ = png_head(r, head);
         }
         [b'R', b'I', b'F', b'F'] => {
-            let _ = webp_head(r, &mut head);
+            let _ = webp_head(r, head);
         }
         [b'G', b'I', b'F', b'8'] => {
-            let _ = gif_head(r, &mut head);
+            let _ = gif_head(r, head);
         }
         [b'B', b'M', ..] => {
-            let _ = bmp_head(r, &mut head);
+            let _ = bmp_head(r, head);
         }
         _ => {}
     }
-    head
 }
 
 /// 第 4 到 8 字节是 `ftyp`（只看缓冲区，不移动读位置）。
 fn starts_with_ftyp(r: &mut Src<impl Read + Seek>) -> bool {
     r.fill_buf()
         .is_ok_and(|b| b.len() >= 8 && &b[4..8] == b"ftyp")
+}
+
+/// 读至多 [`HEAD_LEN`] 字节文件头，再退回原处（在缓冲区内移动，不丢已读的数据）。
+fn peek_head(r: &mut Src<impl Read + Seek>) -> Option<Vec<u8>> {
+    let mut peek = Vec::with_capacity(HEAD_LEN as usize);
+    r.by_ref().take(HEAD_LEN).read_to_end(&mut peek).ok()?;
+    r.seek_relative(-(peek.len() as i64)).ok()?;
+    Some(peek)
+}
+
+/// TGA 的 18 字节文件头。
+fn tga_of(peek: &[u8]) -> Option<glance_imaging::tga::TgaHead> {
+    Some(glance_imaging::tga::head(peek.get(..18)?.try_into().ok()?))
+}
+
+/// TIFF：第一页 IFD 的色彩模式、位深、透明与 DPI，另看是否多页。
+fn tiff_head(r: &mut Src<impl Read + Seek>, head: &mut Head) {
+    if let Some(t) = glance_imaging::tiffhead::read(&mut *r) {
+        head.color = t.color;
+        head.bit_depth = t.bit_depth;
+        head.has_alpha = Some(t.has_alpha);
+        head.dpi = t.dpi;
+    }
+    head.multi_page = tiff_multi_page(r).unwrap_or(false);
+}
+
+/// PSD：文件头与图层段开头（读不到时透明为 None）。
+fn psd_head(r: &mut Src<impl Read + Seek>, head: &mut Head) -> Option<()> {
+    let len = r.seek(SeekFrom::End(0)).ok()?;
+    let info = glance_imaging::psd::probe(r, len)?;
+    head.color = Some(info.mode.label());
+    head.bit_depth = u8::try_from(info.depth).ok();
+    head.has_alpha = info.has_alpha;
+    Some(())
 }
 
 /// HEIC / HEIF / AVIF：宽高之外的信息都在 `meta` 里，EXIF 块按 `iloc` 给的位置读。
@@ -1283,11 +1457,9 @@ mod tests {
             image_status(&junk, &no_codec_decoder()),
             Ok(ImageStatus::Broken)
         );
+        // 好的 PNG：试解成功即 ok（不再只认 HEIF）。
         let png = write(tmp.path(), "b.png", &png(4, 4));
-        assert_eq!(
-            image_status(&png, &no_codec_decoder()),
-            Ok(ImageStatus::Broken)
-        );
+        assert_eq!(image_status(&png, &no_codec_decoder()), Ok(ImageStatus::Ok));
         // (e) 文件不在：Err。
         assert!(image_status(&tmp.path().join("gone.heic"), &no_codec_decoder()).is_err());
         assert_eq!(
@@ -1296,6 +1468,10 @@ mod tests {
         );
         assert_eq!(serde_json::to_value(ImageStatus::Ok).unwrap(), "ok");
         assert_eq!(serde_json::to_value(ImageStatus::Broken).unwrap(), "broken");
+        assert_eq!(
+            serde_json::to_value(ImageStatus::NoPreview).unwrap(),
+            "noPreview"
+        );
     }
 
     #[test]
@@ -1376,5 +1552,167 @@ mod tests {
         };
         let p = heif_file(tmp.path(), "r.heic", &o);
         assert_eq!(display_size(&p), Some((20, 40)));
+    }
+
+    fn psd_spec(mode: glance_imaging::psd::PsdMode, depth: u16, merged: bool) -> Vec<u8> {
+        use glance_imaging::psd::PsdMode;
+        use glance_imaging::testkit::{PsdSpec, psd};
+        let (w, h) = (5u32, 4u32);
+        let channels: u16 = match mode {
+            PsdMode::Rgb => 3,
+            _ => 1,
+        };
+        let bytes_per = u32::from(depth / 8);
+        psd(PsdSpec {
+            w,
+            h,
+            mode,
+            depth,
+            channels,
+            rle: false,
+            merged,
+            transparent: false,
+            icc: None,
+            layer_bytes: 256,
+            pixels: vec![9; (u32::from(channels) * w * h * bytes_per) as usize],
+        })
+    }
+
+    const SVG_DECL: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"><rect width="40" height="20"/></svg>"#;
+    const SVG_VIEWBOX: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 30.5 15"><rect width="30" height="15"/></svg>"#;
+
+    #[test]
+    fn display_size_matches_decode() {
+        use glance_imaging::psd::PsdMode;
+        use glance_imaging::testkit::{tga, tiff_rgb16};
+        let tmp = tempfile::tempdir().unwrap();
+        let cases: Vec<(&str, Vec<u8>, (u32, u32))> = vec![
+            ("o1.tif", tiff_rgb16(6, 5, Some(1)), (6, 5)),
+            ("o6.tif", tiff_rgb16(6, 5, Some(6)), (5, 6)),
+            ("o8.tif", tiff_rgb16(6, 5, Some(8)), (5, 6)),
+            ("plain.tif", tiff_rgb16(6, 5, None), (6, 5)),
+            ("td.tga", tga(3, 2, 2, 24, 0, true, &[7; 18]), (3, 2)),
+            ("bu.tga", tga(3, 2, 2, 24, 0, false, &[7; 18]), (3, 2)),
+            ("td_rle.tga", tga(3, 2, 10, 32, 8, true, &[7; 24]), (3, 2)),
+            ("bu_rle.tga", tga(3, 2, 10, 24, 0, false, &[7; 18]), (3, 2)),
+            ("a.psd", psd_spec(PsdMode::Rgb, 8, true), (5, 4)),
+            ("decl.svg", SVG_DECL.to_vec(), (40, 20)),
+            ("vb.svg", SVG_VIEWBOX.to_vec(), (31, 15)),
+        ];
+        for (name, bytes, want) in cases {
+            let p = write(tmp.path(), name, &bytes);
+            let read = crate::catalog::source::read_image(&p).unwrap().bytes;
+            let d = glance_imaging::decode_rgba(&read, u64::MAX).unwrap();
+            assert_eq!((d.width, d.height), want, "{name} 解码");
+            assert_eq!(display_size(&p), Some(want), "{name}");
+        }
+    }
+
+    #[test]
+    fn details_new_formats() {
+        use glance_imaging::psd::PsdMode;
+        use glance_imaging::testkit::{tga, tiff_cmyk8, tiff_multipage, tiff_rgb16};
+        let tmp = tempfile::tempdir().unwrap();
+        let get =
+            |name: &str, bytes: &[u8]| image_details(&write(tmp.path(), name, bytes)).unwrap();
+
+        let d = get("c.tif", &tiff_cmyk8(3, 2));
+        assert_eq!((d.color.as_deref(), d.bit_depth), (Some("CMYK"), Some(8)));
+        assert!(!d.vector && !d.multi_page);
+        let d = get("r.tif", &tiff_rgb16(3, 2, None));
+        assert_eq!((d.color.as_deref(), d.bit_depth), (Some("RGB"), Some(16)));
+        assert_eq!(d.has_alpha, Some(false));
+        assert!(get("m.tif", &tiff_multipage(2, 2, 2)).multi_page);
+
+        let d = get("a.tga", &tga(2, 2, 2, 32, 8, false, &[7; 16]));
+        assert_eq!(
+            (d.color.as_deref(), d.has_alpha),
+            (Some("RGBA"), Some(true))
+        );
+        assert_eq!(d.bit_depth, Some(8));
+
+        let d = get("g.psd", &psd_spec(PsdMode::Gray, 16, true));
+        assert_eq!((d.color.as_deref(), d.bit_depth), (Some("Gray"), Some(16)));
+        assert_eq!(d.has_alpha, Some(false));
+        let d = get("c.psd", &psd_spec(PsdMode::Duotone, 8, true));
+        assert_eq!(d.color.as_deref(), Some("Duotone"));
+
+        let d = get("a.svg", SVG_DECL);
+        assert!(d.vector);
+        assert_eq!((d.color.as_deref(), d.bit_depth, d.dpi), (None, None, None));
+        assert!(!d.multi_page);
+        let json = serde_json::to_value(&d).unwrap();
+        assert_eq!(json["vector"], true);
+        assert_eq!(json["multiPage"], false);
+    }
+
+    #[test]
+    fn tiff_multi_page_flag() {
+        use glance_imaging::testkit::tiff_multipage;
+        let cur = |b: Vec<u8>| tiff_multi_page(&mut std::io::Cursor::new(b));
+        assert_eq!(cur(tiff_multipage(2, 2, 1)), Some(false));
+        assert_eq!(cur(tiff_multipage(2, 2, 2)), Some(true));
+        // 把单页文件的“下一个 IFD 偏移”改成指向文件之外
+        let mut b = tiff_multipage(2, 2, 1);
+        assert_eq!(&b[..4], b"II*\0");
+        let ifd = u32::from_le_bytes(b[4..8].try_into().unwrap()) as usize;
+        let n = usize::from(u16::from_le_bytes([b[ifd], b[ifd + 1]]));
+        let at = ifd + 2 + 12 * n;
+        b[at..at + 4].copy_from_slice(&0x7FFF_0000u32.to_le_bytes());
+        assert_eq!(cur(b.clone()), Some(false));
+        // 字段本身被截掉、不是 TIFF：读不出
+        assert_eq!(cur(b[..at + 2].to_vec()), None);
+        assert_eq!(cur(b"not a tiff".to_vec()), None);
+        // 条目数很大、文件很小：立即失败
+        let mut huge = b"II*\0\x08\0\0\0".to_vec();
+        huge.extend(0xFFFFu16.to_le_bytes());
+        assert_eq!(cur(huge), None);
+    }
+
+    #[test]
+    fn image_status_all_formats() {
+        use crate::decode::no_codec_decoder;
+        use glance_imaging::psd::PsdMode;
+        use glance_imaging::testkit::{tga, tiff_rgb16};
+        let tmp = tempfile::tempdir().unwrap();
+        let st = |name: &str, bytes: &[u8]| {
+            image_status(&write(tmp.path(), name, bytes), &no_codec_decoder()).unwrap()
+        };
+        assert_eq!(
+            st("n.psd", &psd_spec(PsdMode::Rgb, 8, false)),
+            ImageStatus::NoPreview
+        );
+        assert_eq!(
+            st("y.psd", &psd_spec(PsdMode::Rgb, 8, true)),
+            ImageStatus::Ok
+        );
+        let good_tga = tga(4, 4, 2, 24, 0, false, &[7; 48]);
+        assert_eq!(st("t.tga", &good_tga), ImageStatus::Ok);
+        assert_eq!(st("cut.tga", &good_tga[..30]), ImageStatus::Broken);
+        assert_eq!(st("a.tif", &tiff_rgb16(4, 4, None)), ImageStatus::Ok);
+        assert_eq!(st("a.svg", SVG_DECL), ImageStatus::Ok);
+        let heic = glance_imaging::heif::testkit::sample(&Default::default());
+        assert_eq!(st("a.heic", &heic), ImageStatus::NoCodec);
+    }
+
+    #[test]
+    fn new_formats_truncated_never_panic() {
+        use glance_imaging::psd::PsdMode;
+        use glance_imaging::testkit::{tga, tiff_multipage};
+        let tmp = tempfile::tempdir().unwrap();
+        let samples: Vec<(&str, Vec<u8>)> = vec![
+            ("tif", tiff_multipage(2, 2, 2)),
+            ("tga", tga(2, 2, 10, 32, 8, true, &[7; 16])),
+            ("psd", psd_spec(PsdMode::Rgb, 8, true)),
+            ("svg", SVG_DECL.to_vec()),
+        ];
+        for (ext, bytes) in samples {
+            let p = tmp.path().join(format!("t.{ext}"));
+            for cut in 0..=bytes.len() {
+                fs::write(&p, &bytes[..cut]).unwrap();
+                let _ = display_size(&p);
+                let _ = image_details(&p);
+            }
+        }
     }
 }

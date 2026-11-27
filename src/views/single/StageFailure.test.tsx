@@ -78,6 +78,14 @@ describe("StageFailure", () => {
     expect(c.querySelector(".stage-unreadable")?.textContent).toBe(t("grid.unreadable"));
   });
 
+  it("noPreview：暂按“无法读取”显示，不记为缺组件", async () => {
+    vi.mocked(imageStatus).mockResolvedValue("noPreview");
+    const c = await show("a.psd");
+    expect(c.querySelector(".stage-unreadable")?.textContent).toBe(t("grid.unreadable"));
+    expect(c.querySelector(".stage-codec")).toBeNull();
+    expect(useThumbs.getState().noCodec.has(1)).toBe(false);
+  });
+
   it("ok：之前的失败是一时的，重试一次；不能再重试时显示“无法读取”", async () => {
     vi.mocked(imageStatus).mockResolvedValue("ok");
     const retry = vi.fn(() => true);

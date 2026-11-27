@@ -283,7 +283,8 @@ pub fn image_details(id: u32, registry: State<'_, Arc<Registry>>) -> Result<Imag
     details::details_by_id(&registry, FileId(id))
 }
 
-/// 原图加载失败后问原因：`noCodec`（缺系统解码组件）、`broken`（读不出来）或 `ok`（其实能读）。
+/// 原图加载失败后问原因：`noCodec`（缺系统解码组件）、`noPreview`（文件没有预览图，如没有合成图的 PSD）、
+/// `broken`（读不出来）或 `ok`（其实能读）。
 /// 未登记或文件读不了返回 Err。读文件与试解码，不上主线程。
 #[tauri::command(async)]
 pub fn image_status(id: u32, registry: State<'_, Arc<Registry>>) -> Result<ImageStatus, String> {

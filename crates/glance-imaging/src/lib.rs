@@ -10,7 +10,8 @@ pub mod psd;
 mod quantize;
 mod removebg;
 pub mod svg;
-mod tga;
+pub mod tga;
+pub mod tiffhead;
 #[cfg(any(test, feature = "testkit"))]
 pub mod testkit;
 mod thumb;

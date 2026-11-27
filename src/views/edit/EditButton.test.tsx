@@ -19,7 +19,7 @@ afterEach(() => vi.clearAllMocks());
 
 describe("EditButton", () => {
   it("缺系统解码组件时置灰，提示 codec.editTip，点了不进入编辑", () => {
-    useThumbs.getState().apply({ type: "noCodec", id: 1 });
+    useThumbs.getState().apply({ type: "unavailable", id: 1, reason: "noCodec" });
     const { container } = render(<EditButton id={1} />);
     const btn = container.querySelector(".topbar-edit") as HTMLButtonElement;
     expect(btn.getAttribute("aria-disabled")).toBe("true");

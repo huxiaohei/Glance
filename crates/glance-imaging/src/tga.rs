@@ -39,6 +39,44 @@ pub(crate) fn looks_like_tga(head: &[u8]) -> bool {
     desc >> 6 == 0 && (desc & 0x0F) <= depth
 }
 
+/// TGA 文件头里的详情。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TgaHead {
+    pub width: u32,
+    pub height: u32,
+    /// "RGB" "RGBA" "Gray" "GrayA" "Indexed"。
+    pub color: &'static str,
+    /// 每个颜色分量的位数（调色板图为索引位数）：24 / 32 位为 8，15 / 16 位 RGB 为 5。
+    pub depth: u8,
+    /// 描述字节的透明位数大于 0。
+    pub has_alpha: bool,
+}
+
+/// 读 18 字节文件头。调用方应已用 [`looks_like_tga`] 认过格式；这里不再校验。
+pub fn head(h: &[u8; 18]) -> TgaHead {
+    let depth = h[16];
+    let alpha_bits = h[17] & 0x0F;
+    let has_alpha = alpha_bits > 0;
+    let (color, bits) = match h[2] {
+        1 | 9 => ("Indexed", depth),
+        3 | 11 => (
+            if has_alpha { "GrayA" } else { "Gray" },
+            depth - alpha_bits.min(depth),
+        ),
+        _ => (
+            if has_alpha { "RGBA" } else { "RGB" },
+            if depth <= 16 { 5 } else { 8 },
+        ),
+    };
+    TgaHead {
+        width: u32::from(u16::from_le_bytes([h[12], h[13]])),
+        height: u32::from(u16::from_le_bytes([h[14], h[15]])),
+        color,
+        depth: bits,
+        has_alpha,
+    }
+}
+
 /// 解码前的粗检：按头部宽高算出像素数据至少要多少字节（未压缩按每像素字节数，RLE 按每包最多 128 像素），
 /// 文件比这还短就直接报错，免得按头部声明的大尺寸去分配内存。
 pub(crate) fn check_size_plausible(bytes: &[u8]) -> Result<(), ImagingError> {
@@ -125,4 +163,48 @@ pub(crate) fn fix_alpha16(bytes: &[u8], img: &mut RgbaImage) -> Result<(), Imagi
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn hdr(img_type: u8, depth: u8, desc: u8) -> [u8; 18] {
+        let mut h = [0u8; 18];
+        h[1] = u8::from(matches!(img_type, 1 | 9));
+        h[2] = img_type;
+        h[12..14].copy_from_slice(&300u16.to_le_bytes());
+        h[14..16].copy_from_slice(&200u16.to_le_bytes());
+        h[16] = depth;
+        h[17] = desc;
+        h
+    }
+
+    #[test]
+    fn head_reads_size_color_depth_alpha() {
+        let cases = [
+            (2, 24, 0x00, "RGB", 8, false),
+            (10, 32, 0x28, "RGBA", 8, true),
+            (2, 32, 0x00, "RGB", 8, false),
+            (2, 16, 0x01, "RGBA", 5, true),
+            (2, 15, 0x00, "RGB", 5, false),
+            (3, 8, 0x00, "Gray", 8, false),
+            (11, 16, 0x08, "GrayA", 8, true),
+            (1, 8, 0x20, "Indexed", 8, false),
+        ];
+        for (t, depth, desc, color, bits, alpha) in cases {
+            let got = head(&hdr(t, depth, desc));
+            assert_eq!(
+                got,
+                TgaHead {
+                    width: 300,
+                    height: 200,
+                    color,
+                    depth: bits,
+                    has_alpha: alpha,
+                },
+                "type {t} depth {depth}"
+            );
+        }
+    }
 }

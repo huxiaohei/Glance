@@ -30,7 +30,7 @@ export async function enterEdit(id: FileId, tab?: EditTab): Promise<void> {
   if (outcome.kind === "failed") {
     if (outcome.error === "animated") noteAnimated(id, true);
     // 记进缩略图状态：编辑按钮随之置灰，缩略图位置显示缺组件的占位
-    if (outcome.error === "noCodec") useThumbs.getState().apply({ type: "noCodec", id });
+    if (outcome.error === "noCodec") useThumbs.getState().apply({ type: "unavailable", id, reason: "noCodec" });
     showToast({ text: editErrorText(outcome.error) });
   }
 }

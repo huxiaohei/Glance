@@ -26,7 +26,7 @@ describe("ThumbCell", () => {
   });
 
   it("缺系统解码组件：显示专门的占位，提示文字是 codec.thumbTip，不是损坏样式", () => {
-    useThumbs.getState().apply({ type: "noCodec", id: 1 });
+    useThumbs.getState().apply({ type: "unavailable", id: 1, reason: "noCodec" });
     const { container } = render(<ThumbCell entry={{ ...entry, name: "a.heic" }} cell={160} selected={false} focused={false} />);
     const mark = container.querySelector(".thumb-nocodec");
     expect(mark?.getAttribute("title")).toBe(t("codec.thumbTip"));

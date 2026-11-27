@@ -34,7 +34,7 @@ describe("CompareCell", () => {
   });
 
   it("缺系统解码组件：不放图，显示专门的占位", () => {
-    useThumbs.getState().apply({ type: "noCodec", id: 1 });
+    useThumbs.getState().apply({ type: "unavailable", id: 1, reason: "noCodec" });
     const { container } = render(cell());
     expect(container.querySelector(".compare-pic")).toBeNull();
     expect(container.querySelector(".compare-nocodec")?.getAttribute("title")).toBe("需要系统解码组件");

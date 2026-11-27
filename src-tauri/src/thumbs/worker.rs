@@ -22,17 +22,29 @@ pub enum ThumbEvent {
     Broken {
         id: u32,
     },
-    /// 本机系统没有这种格式（HEIC / AVIF）的解码器。
-    NoCodec {
+    /// 不能显示，带原因；不写缓存。
+    Unavailable {
         id: u32,
+        reason: Unavailable,
     },
+}
+
+/// 不能显示的原因。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Unavailable {
+    /// 本机系统没有这种格式（HEIC / AVIF）的解码器。
+    NoCodec,
+    /// 文件本身没有可显示的预览（没有合成图的 PSD）。
+    NoPreview,
 }
 
 /// 读文件期间文件被改写时，最多尝试这么多次。
 const ATTEMPTS: usize = 3;
 
 /// 处理一个任务：已缓存直接 Ready；否则读文件、生成、写缓存。
-/// 本机没有该格式的系统解码器 → NoCodec；文件未登记、已不存在、读失败或解码失败 → Broken。绝不 panic。
+/// 本机没有该格式的系统解码器 → Unavailable(NoCodec)；文件没有可用的预览（没有合成图的 PSD）→
+/// Unavailable(NoPreview)，二者都不写缓存；文件未登记、已不存在、读失败或解码失败 → Broken。绝不 panic。
 pub fn process(job: Job, registry: &Registry, cache: &ThumbCache) -> ThumbEvent {
     process_with(job, registry, cache, Decoder::SYSTEM, &mut |_| {})
 }
@@ -80,8 +92,14 @@ fn process_with(
         }
         return match made {
             Ok(Ok(thumb)) if cache.put(&key, &thumb.webp).is_ok() => ready,
-            Ok(Err(DecodeError::NoCodec)) => ThumbEvent::NoCodec { id: id.0 },
-            // 没有合成图的 PSD 暂按损坏处理（任务 6 引入 Unavailable）。
+            Ok(Err(DecodeError::NoCodec)) => ThumbEvent::Unavailable {
+                id: id.0,
+                reason: Unavailable::NoCodec,
+            },
+            Ok(Err(DecodeError::NoPreview)) => ThumbEvent::Unavailable {
+                id: id.0,
+                reason: Unavailable::NoPreview,
+            },
             _ => broken,
         };
     }
@@ -270,8 +288,12 @@ mod tests {
     #[test]
     fn no_codec_event() {
         assert_eq!(
-            serde_json::to_string(&ThumbEvent::NoCodec { id: 3 }).unwrap(),
-            r#"{"type":"noCodec","id":3}"#
+            serde_json::to_string(&ThumbEvent::Unavailable {
+                id: 3,
+                reason: Unavailable::NoCodec
+            })
+            .unwrap(),
+            r#"{"type":"unavailable","id":3,"reason":"noCodec"}"#
         );
         let dir = tempfile::tempdir().unwrap();
         let cache_dir = tempfile::tempdir().unwrap();
@@ -285,8 +307,57 @@ mod tests {
         let cache = ThumbCache::new(cache_dir.path().to_path_buf());
         let dec = crate::decode::no_codec_decoder();
         let event = process_with((id, Tier::S), &registry, &cache, dec, &mut |_| {});
-        assert_eq!(event, ThumbEvent::NoCodec { id: id.0 });
+        assert_eq!(
+            event,
+            ThumbEvent::Unavailable {
+                id: id.0,
+                reason: Unavailable::NoCodec
+            }
+        );
         assert_eq!(dec.codecs.missing(glance_syscodec::Kind::Heif), Some(true));
+        assert_eq!(file_count(cache_dir.path()), 0);
+    }
+
+    #[test]
+    fn no_preview_psd_is_unavailable() {
+        use glance_imaging::psd::PsdMode;
+        use glance_imaging::testkit::{PsdSpec, psd};
+        assert_eq!(
+            serde_json::to_string(&ThumbEvent::Unavailable {
+                id: 4,
+                reason: Unavailable::NoPreview
+            })
+            .unwrap(),
+            r#"{"type":"unavailable","id":4,"reason":"noPreview"}"#
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let cache_dir = tempfile::tempdir().unwrap();
+        let img = dir.path().join("a.psd");
+        let bytes = psd(PsdSpec {
+            w: 5,
+            h: 4,
+            mode: PsdMode::Rgb,
+            depth: 8,
+            channels: 3,
+            rle: false,
+            merged: false,
+            transparent: false,
+            icc: None,
+            layer_bytes: 4096,
+            pixels: vec![9; 3 * 5 * 4],
+        });
+        std::fs::write(&img, bytes).unwrap();
+        let registry = Registry::default();
+        let id = registry.register(&img);
+        let cache = ThumbCache::new(cache_dir.path().to_path_buf());
+        let event = process((id, Tier::S), &registry, &cache);
+        assert_eq!(
+            event,
+            ThumbEvent::Unavailable {
+                id: id.0,
+                reason: Unavailable::NoPreview
+            }
+        );
         assert_eq!(file_count(cache_dir.path()), 0);
     }
 
