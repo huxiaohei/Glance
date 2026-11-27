@@ -250,7 +250,7 @@ pub fn render(bytes: &[u8], fit: Fit, max_pixels: u64) -> Result<Decoded, Imagin
 }
 
 /// 缩略图：只解析一次，长边为 `min(max_edge, 100% 长边)`，不放大。
-pub(crate) fn render_thumb(bytes: &[u8], max_edge: u32) -> Result<Decoded, ImagingError> {
+pub fn render_thumb(bytes: &[u8], max_edge: u32) -> Result<Decoded, ImagingError> {
     let tree = parse(bytes, system_fonts())?;
     let (w, h) = base_size(&tree);
     render_tree(&tree, Fit::LongEdge(max_edge.min(w.max(h))), u64::MAX)

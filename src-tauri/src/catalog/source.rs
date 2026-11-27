@@ -2,16 +2,23 @@
 //! 之后的字节交给 `decode.rs`。调用方不得是主线程。
 
 use std::fs::File;
-use std::io::{self, BufReader, Read};
+use std::io::{self, BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
 
 use glance_imaging::psd;
 
+/// 读出的图片字节与磁盘上的文件长度（PSD 的 `bytes` 是精简后的，比 `file_len` 短）。
+#[derive(Debug)]
+pub struct ImageBytes {
+    pub bytes: Vec<u8>,
+    pub file_len: u64,
+}
+
 /// 读出一张图的字节。开头是 `8BPS`（PSD）→ `psd::slim`（去掉图层与蒙版段，结果仍是合法 PSD）；
-/// 其余原样整读。`slim` 的错误一律映射成 `InvalidData`。
-pub fn read_image(path: &Path) -> io::Result<Vec<u8>> {
+/// 其余原样整读。`slim` 的错误一律映射成 `InvalidData`。长度与字节取自同一个打开的句柄。
+pub fn read_image(path: &Path) -> io::Result<ImageBytes> {
     let mut file = File::open(path)?;
-    let len = file.metadata()?.len();
+    let file_len = file.metadata()?.len();
     let mut magic = [0u8; 4];
     let mut got = 0;
     while got < magic.len() {
@@ -22,14 +29,15 @@ pub fn read_image(path: &Path) -> io::Result<Vec<u8>> {
         got += n;
     }
     if got == 4 && &magic == b"8BPS" {
-        let mut reader = BufReader::new(File::open(path)?);
-        return psd::slim(&mut reader, len)
-            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()));
+        file.seek(SeekFrom::Start(0))?;
+        let bytes = psd::slim(&mut BufReader::new(file), file_len)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
+        return Ok(ImageBytes { bytes, file_len });
     }
-    let mut bytes = Vec::with_capacity(len.min(1 << 30) as usize);
+    let mut bytes = Vec::with_capacity(file_len.min(1 << 30) as usize);
     bytes.extend_from_slice(&magic[..got]);
     file.read_to_end(&mut bytes)?;
-    Ok(bytes)
+    Ok(ImageBytes { bytes, file_len })
 }
 
 #[cfg(test)]
@@ -58,17 +66,20 @@ mod tests {
         });
         let file = dir.path().join("a.psd");
         std::fs::write(&file, &bytes).unwrap();
-        let slim = read_image(&file).unwrap();
+        let got = read_image(&file).unwrap();
+        assert_eq!(got.file_len, bytes.len() as u64);
+        let slim = got.bytes;
         assert!((slim.len() as u64) < bytes.len() as u64);
         let d = glance_imaging::decode_rgba(&slim, u64::MAX).unwrap();
         assert_eq!((d.width, d.height), (w, h));
 
         let png = dir.path().join("b.png");
         std::fs::write(&png, b"\x89PNG-whole-file").unwrap();
-        assert_eq!(read_image(&png).unwrap(), b"\x89PNG-whole-file");
+        assert_eq!(read_image(&png).unwrap().bytes, b"\x89PNG-whole-file");
         let tiny = dir.path().join("c.bin");
         std::fs::write(&tiny, b"ab").unwrap();
-        assert_eq!(read_image(&tiny).unwrap(), b"ab");
+        let t = read_image(&tiny).unwrap();
+        assert_eq!((t.bytes.as_slice(), t.file_len), (&b"ab"[..], 2));
     }
 
     #[test]

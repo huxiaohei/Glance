@@ -8,7 +8,7 @@ use glance_imaging::{Decoded, EditParams, Encoded, RgbaView, SrcFormat, apply, s
 
 use super::session::{EditError, MAX_PIXELS, out_format};
 use crate::catalog::details::{exif_blob, image_details};
-use crate::catalog::source::read_image;
+use crate::catalog::source::{ImageBytes, read_image};
 use crate::decode::{DecodeError, Decoder};
 
 /// 解码好的源图（已按 EXIF 方向转正）。
@@ -45,7 +45,7 @@ fn read_source_with(
     if details.animated {
         return Err(EditError::Animated);
     }
-    let bytes = read_image(path).map_err(|e| match e.kind() {
+    let ImageBytes { bytes, file_len } = read_image(path).map_err(|e| match e.kind() {
         std::io::ErrorKind::InvalidData => EditError::Decode,
         _ => EditError::NotFound,
     })?;
@@ -63,7 +63,7 @@ fn read_source_with(
         icc: d.icc,
         exif: exif_blob(&bytes),
         decoded: d.decoded,
-        file_size: bytes.len() as u64,
+        file_size: file_len,
         has_alpha,
     })
 }
@@ -237,6 +237,30 @@ mod tests {
         assert_eq!((src.decoded.width, src.decoded.height), (64, 48));
         let exif = src.exif.expect("应带回 EXIF");
         assert_eq!(make_of_tiff(&exif).as_deref(), Some("\"Acme\""));
+    }
+
+    #[test]
+    fn read_source_reports_real_file_size_for_layered_psd() {
+        use glance_imaging::psd::PsdMode;
+        use glance_imaging::testkit::{PsdSpec, psd};
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("a.psd");
+        let bytes = psd(PsdSpec {
+            w: 5,
+            h: 4,
+            mode: PsdMode::Rgb,
+            depth: 8,
+            channels: 3,
+            rle: false,
+            merged: true,
+            transparent: false,
+            icc: None,
+            layer_bytes: 1 << 20,
+            pixels: vec![9; 3 * 5 * 4],
+        });
+        std::fs::write(&p, &bytes).unwrap();
+        let src = read_source(&p).unwrap();
+        assert_eq!(src.file_size, bytes.len() as u64);
     }
 
     #[test]

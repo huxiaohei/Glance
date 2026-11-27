@@ -69,7 +69,7 @@ fn process_with(
         if cache.contains(&key) {
             return ready;
         }
-        let Ok(bytes) = read_image(&path) else {
+        let Ok(bytes) = read_image(&path).map(|r| r.bytes) else {
             return broken;
         };
         // 解码库万一 panic，也只算这张图损坏，不能带走工作线程。

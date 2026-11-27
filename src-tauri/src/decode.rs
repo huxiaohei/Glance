@@ -326,9 +326,7 @@ pub fn display_png_with(
     let _permit = gate.enter();
     if src_format_of(bytes) == Some(SrcFormat::Svg) {
         // 直接按目标长边栅格化，不先出大图再缩。
-        let (w, h) = svg::size(bytes).map_err(imaging_err)?;
-        let edge = w.max(h).clamp(1, DISPLAY_MAX_EDGE);
-        let d = decode_svg(bytes, Fit::LongEdge(edge), u64::MAX)?;
+        let d = svg::render_thumb(bytes, DISPLAY_MAX_EDGE).map_err(imaging_err)?;
         let view = RgbaView {
             width: d.width,
             height: d.height,

@@ -122,7 +122,8 @@ fn content_type(path: &std::path::Path) -> Option<&'static str> {
     }
 }
 
-/// 浏览器能直接显示的格式才有 MIME；SVG / TGA / TIFF / PSD 总走后端解码，没有。
+/// 只有浏览器能直接显示的格式才有 MIME；HEIF / AVIF / SVG / TGA / TIFF / PSD 都由 `backend_decoded`
+/// 先拦下走后端解码，到不了这里（这里的 Heif / Avif 分支留着只为 match 完整）。
 fn mime_of(f: SrcFormat) -> Option<&'static str> {
     match f {
         SrcFormat::Png => Some("image/png"),
@@ -195,7 +196,7 @@ fn serve_image(ctx: &Ctx, id: FileId) -> Option<http::Response<Vec<u8>>> {
     if !is_image_path(&file) {
         return None;
     }
-    let bytes = read_image(&file).ok()?;
+    let bytes = read_image(&file).ok()?.bytes;
     if backend_decoded(&bytes) {
         return Some(match ctx.decoder.display_png(&bytes) {
             Ok(png) => ok("image/png", png),
@@ -219,7 +220,7 @@ fn serve_svg_tile(
     (x, y, w, h): (u32, u32, u32, u32),
 ) -> Option<http::Response<Vec<u8>>> {
     let file = ctx.registry.path(id)?;
-    let bytes = read_image(&file).ok()?;
+    let bytes = read_image(&file).ok()?.bytes;
     if src_format_of(&bytes) != Some(SrcFormat::Svg) {
         return None;
     }

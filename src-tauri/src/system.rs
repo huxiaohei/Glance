@@ -21,10 +21,12 @@ const CLIPBOARD_MAX_PIXELS: u64 = 100_000_000;
 /// 解码失败 → Other；其他读文件错误按 io 错误归类。
 pub fn load_for_clipboard(registry: &Registry, id: u32) -> Result<Decoded, FsError> {
     let path = registry.path(FileId(id)).ok_or(FsError::NotFound)?;
-    let bytes = read_image(&path).map_err(|e| match e.kind() {
-        std::io::ErrorKind::InvalidData => FsError::Other,
-        _ => FsError::from(&e),
-    })?;
+    let bytes = read_image(&path)
+        .map_err(|e| match e.kind() {
+            std::io::ErrorKind::InvalidData => FsError::Other,
+            _ => FsError::from(&e),
+        })?
+        .bytes;
     // 按内容分派：HEIC / AVIF 走系统解码器，本机缺解码器暂且也算 Other。
     decode::decode(&bytes, CLIPBOARD_MAX_PIXELS)
         .map(|d| d.decoded)
