@@ -27,6 +27,7 @@ pub use quantize::quantize;
 pub use removebg::{RemoveBg, pick, remove_bg};
 pub use error::ImagingError;
 pub use exifblob::normalize_exif;
+pub use svg::SvgSize;
 pub use thumb::{
     Decoded, DecodedWithIcc, Thumbnail, decode_rgba, decode_rgba_icc, make_thumbnail,
     thumbnail_from_rgba,

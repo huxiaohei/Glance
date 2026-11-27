@@ -7,7 +7,7 @@ use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader};
 use crate::edit::{SrcFormat, src_format_of};
 use crate::encode::{RgbaView, encode_webp};
 use crate::error::ImagingError;
-use crate::{psd, tga};
+use crate::{psd, svg, tga};
 
 const THUMB_QUALITY: u8 = 80;
 
@@ -23,6 +23,12 @@ pub struct Thumbnail {
 pub fn make_thumbnail(bytes: &[u8], max_edge: u32) -> Result<Thumbnail, ImagingError> {
     if max_edge == 0 {
         return Err(ImagingError::InvalidMaxEdge);
+    }
+    if src_format_of(bytes) == Some(SrcFormat::Svg) {
+        // 直接按长边渲染，不先出 1× 大图再缩；不放大到超过 100%。
+        let (w, h) = svg::size(bytes)?;
+        let d = svg::render(bytes, svg::Fit::LongEdge(max_edge.min(w.max(h))), u64::MAX)?;
+        return thumbnail_from_rgba(d, true, max_edge);
     }
     let img = decode_oriented(bytes, u64::MAX)?;
     let has_alpha = img.color().has_alpha();
@@ -122,6 +128,16 @@ fn decode_oriented_icc(
     let decode_err = |e: &dyn std::fmt::Display| ImagingError::Decode(e.to_string());
 
     let fmt = src_format_of(bytes);
+    if fmt == Some(SrcFormat::Svg) {
+        let Decoded {
+            width,
+            height,
+            rgba,
+        } = svg::render(bytes, svg::Fit::Scale(1.0), max_pixels)?;
+        let img = image::RgbaImage::from_raw(width, height, rgba)
+            .ok_or_else(|| ImagingError::Decode("SVG 像素长度不对".into()))?;
+        return Ok((DynamicImage::ImageRgba8(img), None));
+    }
     if fmt == Some(SrcFormat::Psd) {
         let d = psd::decode(bytes, max_pixels)?;
         let Decoded {
