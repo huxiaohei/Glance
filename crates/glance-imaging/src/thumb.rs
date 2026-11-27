@@ -26,8 +26,7 @@ pub fn make_thumbnail(bytes: &[u8], max_edge: u32) -> Result<Thumbnail, ImagingE
     }
     if src_format_of(bytes) == Some(SrcFormat::Svg) {
         // 直接按长边渲染，不先出 1× 大图再缩；不放大到超过 100%。
-        let (w, h) = svg::size(bytes)?;
-        let d = svg::render(bytes, svg::Fit::LongEdge(max_edge.min(w.max(h))), u64::MAX)?;
+        let d = svg::render_thumb(bytes, max_edge)?;
         return thumbnail_from_rgba(d, true, max_edge);
     }
     let img = decode_oriented(bytes, u64::MAX)?;

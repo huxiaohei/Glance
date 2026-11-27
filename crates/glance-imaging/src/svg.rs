@@ -19,6 +19,16 @@ pub const MAX_BYTES: usize = 8 * 1024 * 1024;
 /// 自定义长边的范围上限。
 pub const MAX_LONG_EDGE: u32 = 16384;
 
+/// 内嵌位图（`data:`）的像素数上限：resvg 按声明的尺寸整幅解码，不受调用方上限约束。
+pub const MAX_EMBEDDED_PIXELS: u64 = 32_000_000;
+/// 内嵌 SVG（`data:image/svg+xml`）最多嵌套的层数。
+pub const MAX_SVG_NESTING: u32 = 4;
+
+thread_local! {
+    /// 当前线程正在解析的内嵌 SVG 层数。
+    static NESTING: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
 /// 测试用：解析器收到的非 `data:` 地址的次数（先计数再拒）。
 #[cfg(test)]
 pub(crate) static RESOLVED: AtomicUsize = AtomicUsize::new(0);
@@ -47,7 +57,7 @@ fn options(fonts: Arc<fontdb::Database>) -> usvg::Options<'static> {
     usvg::Options {
         resources_dir: None,
         image_href_resolver: usvg::ImageHrefResolver {
-            resolve_data: usvg::ImageHrefResolver::default_data_resolver(),
+            resolve_data: Box::new(resolve_data),
             resolve_string: Box::new(|_, _| {
                 #[cfg(test)]
                 RESOLVED.fetch_add(1, Ordering::SeqCst);
@@ -56,6 +66,74 @@ fn options(fonts: Arc<fontdb::Database>) -> usvg::Options<'static> {
         },
         fontdb: fonts,
         ..usvg::Options::default()
+    }
+}
+
+/// 内嵌层数的计数守卫：离开作用域（含 panic 展开）时减一。
+struct NestGuard;
+
+impl NestGuard {
+    /// 未到上限时加一并返回守卫，到上限返回 None。
+    fn enter() -> Option<NestGuard> {
+        NESTING.with(|n| {
+            if n.get() >= MAX_SVG_NESTING {
+                None
+            } else {
+                n.set(n.get() + 1);
+                Some(NestGuard)
+            }
+        })
+    }
+}
+
+impl Drop for NestGuard {
+    fn drop(&mut self) {
+        NESTING.with(|n| n.set(n.get().saturating_sub(1)));
+    }
+}
+
+/// 内嵌位图的格式：只认 usvg 默认解析器会接受的四种。
+fn raster_kind(bytes: &[u8]) -> Option<image::ImageFormat> {
+    use image::ImageFormat as F;
+    match image::guess_format(bytes) {
+        Ok(f @ (F::Png | F::Jpeg | F::Gif | F::WebP)) => Some(f),
+        _ => None,
+    }
+}
+
+/// 内嵌位图的文件头尺寸不超过 `MAX_EMBEDDED_PIXELS` 才放行；读不出尺寸不放行。
+fn raster_ok(bytes: &[u8], format: image::ImageFormat) -> bool {
+    image::ImageReader::with_format(std::io::Cursor::new(bytes), format)
+        .into_dimensions()
+        .is_ok_and(|(w, h)| u64::from(w) * u64::from(h) <= MAX_EMBEDDED_PIXELS)
+}
+
+/// `data:` 地址的解析：位图先查尺寸，内嵌 SVG 限制嵌套层数，其余交给 usvg 默认实现。
+fn resolve_data(mime: &str, data: Arc<Vec<u8>>, opts: &usvg::Options) -> Option<usvg::ImageKind> {
+    let default = usvg::ImageHrefResolver::default_data_resolver();
+    let declared = match mime {
+        "image/jpg" | "image/jpeg" => Some(image::ImageFormat::Jpeg),
+        "image/png" => Some(image::ImageFormat::Png),
+        "image/gif" => Some(image::ImageFormat::Gif),
+        "image/webp" => Some(image::ImageFormat::WebP),
+        "image/svg+xml" => None,
+        // 默认实现对 text/plain 先按内容认位图，认不出再当 SVG
+        "text/plain" => raster_kind(&data),
+        _ => return None,
+    };
+    match declared {
+        Some(format) => {
+            // 声明的类型与内容不符时按内容判断尺寸；都读不出就不放行
+            let format = raster_kind(&data).unwrap_or(format);
+            if !raster_ok(&data, format) {
+                return None;
+            }
+            default(mime, data, opts)
+        }
+        None => {
+            let _guard = NestGuard::enter()?;
+            default(mime, data, opts)
+        }
     }
 }
 
@@ -168,8 +246,18 @@ fn long_edge((w, h): (u32, u32), px: u32) -> (u32, u32) {
 /// 输出像素数超过 `max_pixels` → `TooLarge`（在分配画布之前判断）；
 /// `Region` 与画面求交为空、倍率无效 → `InvalidParams`。
 pub fn render(bytes: &[u8], fit: Fit, max_pixels: u64) -> Result<Decoded, ImagingError> {
+    render_tree(&parse(bytes, system_fonts())?, fit, max_pixels)
+}
+
+/// 缩略图：只解析一次，长边为 `min(max_edge, 100% 长边)`，不放大。
+pub(crate) fn render_thumb(bytes: &[u8], max_edge: u32) -> Result<Decoded, ImagingError> {
     let tree = parse(bytes, system_fonts())?;
-    let base = base_size(&tree);
+    let (w, h) = base_size(&tree);
+    render_tree(&tree, Fit::LongEdge(max_edge.min(w.max(h))), u64::MAX)
+}
+
+fn render_tree(tree: &usvg::Tree, fit: Fit, max_pixels: u64) -> Result<Decoded, ImagingError> {
+    let base = base_size(tree);
     let bad_zoom = || ImagingError::InvalidParams("SVG 倍率无效");
     // (缩放倍率, 输出画布尺寸, 画布在整幅画面里的左上角)
     let (scale, (w, h), (ox, oy)) = match fit {
@@ -205,7 +293,7 @@ pub fn render(bytes: &[u8], fit: Fit, max_pixels: u64) -> Result<Decoded, Imagin
     let mut pixmap = Pixmap::new(w, h).ok_or(ImagingError::TooLarge)?;
     let s = scale as f32;
     let transform = Transform::from_row(s, 0.0, 0.0, s, -(ox as f32), -(oy as f32));
-    resvg::render(&tree, transform, &mut pixmap.as_mut());
+    resvg::render(tree, transform, &mut pixmap.as_mut());
     Ok(Decoded {
         width: w,
         height: h,
@@ -381,18 +469,126 @@ mod tests {
 <image x="0" y="0" width="10" height="10" href="http://example.com/a.png"/>
 <image x="10" y="0" width="10" height="10" xlink:href="file:///etc/hosts"/>
 <image x="20" y="0" width="10" height="10" href="../a.png"/>
-<use href="other.svg#x"/>
+<use href="other.svg#x" x="40" y="0"/>
+<rect class="imported" x="50" y="0" width="10" height="10" fill="none"/>
 <image x="30" y="0" width="10" height="10" image-rendering="pixelated" href="data:image/png;base64,{}"/>"#,
             b64(&green)
         );
-        let b = svg(r#"width="40" height="10""#, &body);
+        let b = svg(r#"width="60" height="10""#, &body);
         let before = RESOLVED.load(Ordering::SeqCst);
         let d = render(&b, Fit::Scale(1.0), u64::MAX).unwrap();
         assert_eq!(px(&d, 35, 5), [0, 255, 0, 255]);
-        for x in [5, 15, 25] {
+        // 三个外链图片、外部 <use>、@import 想要样式化的元素：都透明
+        for x in [5, 15, 25, 45, 55] {
             assert_eq!(px(&d, x, 5)[3], 0, "x={x}");
         }
+        assert!(d.rgba.chunks(4).filter(|p| p[3] > 0).count() == 100);
         assert!(RESOLVED.load(Ordering::SeqCst) >= before + 3);
+    }
+
+    fn crc32(data: &[u8]) -> u32 {
+        let mut c = !0u32;
+        for &b in data {
+            c ^= u32::from(b);
+            for _ in 0..8 {
+                c = if c & 1 != 0 {
+                    (c >> 1) ^ 0xEDB8_8320
+                } else {
+                    c >> 1
+                };
+            }
+        }
+        !c
+    }
+    fn png_chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
+        out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+        let mut body = kind.to_vec();
+        body.extend_from_slice(data);
+        out.extend_from_slice(&body);
+        out.extend_from_slice(&crc32(&body).to_be_bytes());
+    }
+
+    #[test]
+    fn embedded_raster_bomb_is_skipped() {
+        // 文件头声明 20000×20000 的 PNG，只有几十字节
+        let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+        let mut ihdr = Vec::new();
+        ihdr.extend_from_slice(&20000u32.to_be_bytes());
+        ihdr.extend_from_slice(&20000u32.to_be_bytes());
+        ihdr.extend_from_slice(&[8, 6, 0, 0, 0]);
+        png_chunk(&mut png, b"IHDR", &ihdr);
+        png_chunk(&mut png, b"IDAT", &[0x78, 0x9c, 0x63, 0, 0, 0, 1, 0, 1]);
+        png_chunk(&mut png, b"IEND", &[]);
+        let body = format!(
+            r#"<rect x="30" y="0" width="10" height="10" fill="red"/>
+<image x="0" y="0" width="20" height="20" href="data:image/png;base64,{0}"/>
+<image x="0" y="20" width="20" height="20" href="data:text/plain;base64,{0}"/>"#,
+            b64(&png)
+        );
+        let b = svg(r#"width="40" height="40""#, &body);
+        render(
+            &svg(r#"width="4" height="4""#, ""),
+            Fit::Scale(1.0),
+            u64::MAX,
+        )
+        .unwrap();
+        let t = Instant::now();
+        let d = render(&b, Fit::Scale(1.0), u64::MAX).unwrap();
+        assert!(
+            t.elapsed() < Duration::from_millis(200),
+            "{:?}",
+            t.elapsed()
+        );
+        assert_eq!(px(&d, 35, 5), [255, 0, 0, 255]);
+        assert_eq!(px(&d, 10, 10)[3], 0);
+        assert_eq!(px(&d, 10, 30)[3], 0);
+        // 读不出尺寸的“PNG”也不放行
+        let body = format!(
+            r#"<image x="0" y="0" width="20" height="20" href="data:image/png;base64,{}"/>"#,
+            b64(b"not a png at all")
+        );
+        let d = render(
+            &svg(r#"width="20" height="20""#, &body),
+            Fit::Scale(1.0),
+            u64::MAX,
+        )
+        .unwrap();
+        assert!(d.rgba.chunks(4).all(|p| p[3] == 0));
+    }
+
+    #[test]
+    fn nested_svg_depth_is_limited() {
+        // 第 k 层在 x = 10k 处画一块绿，再把第 k+1 层按同样大小嵌进来
+        const LEVELS: usize = 10;
+        let mut inner = String::new();
+        for k in (0..=LEVELS).rev() {
+            let child = if inner.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    r#"<image x="0" y="0" width="110" height="10" href="data:image/svg+xml;base64,{}"/>"#,
+                    b64(inner.as_bytes())
+                )
+            };
+            inner = format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="110" height="10"><rect x="{}" y="0" width="10" height="10" fill="lime"/>{child}</svg>"#,
+                10 * k
+            );
+        }
+        let d = render(inner.as_bytes(), Fit::Scale(1.0), u64::MAX).unwrap();
+        assert_eq!((d.width, d.height), (110, 10));
+        for k in 0..=LEVELS {
+            let a = px(&d, 10 * k as u32 + 5, 5)[3];
+            if k <= MAX_SVG_NESTING as usize {
+                assert_eq!(a, 255, "level {k}");
+            } else {
+                assert_eq!(a, 0, "level {k}");
+            }
+        }
+        // 计数在解析后归零，下一次渲染照常
+        assert_eq!(NESTING.with(|n| n.get()), 0);
+        let d = render(inner.as_bytes(), Fit::Scale(1.0), u64::MAX).unwrap();
+        assert_eq!(px(&d, 45, 5)[3], 255);
     }
 
     #[test]
