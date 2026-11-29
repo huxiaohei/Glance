@@ -97,7 +97,7 @@ impl Live {
                 }
             }
             CatalogEvent::Done { .. } => self.done = true,
-            CatalogEvent::Dims { .. } => {}
+            CatalogEvent::Dims { .. } | CatalogEvent::MetaProgress { .. } => {}
             CatalogEvent::Removed { ids, .. } => {
                 for id in ids {
                     self.grid.remove(&id);

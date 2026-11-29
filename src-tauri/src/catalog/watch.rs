@@ -14,7 +14,7 @@ use notify_debouncer_full::{
     DebounceEventResult, DebouncedEvent, Debouncer, RecommendedCache, new_debouncer,
 };
 
-use super::details::display_size;
+use super::details::file_meta;
 use super::events::{CatalogEvent, Dim};
 use super::reconcile::{Changes, FsHint, Reconciler};
 use super::registry::Registry;
@@ -111,8 +111,16 @@ pub fn emit_changes(generation: u32, changes: Changes, emit: &dyn Fn(CatalogEven
     let items: Vec<Dim> = upsert_paths
         .iter()
         .filter_map(|(id, path)| {
-            let (w, h) = display_size(path)?;
-            Some(Dim { id: *id, w, h })
+            let m = file_meta(path);
+            if m.dims.is_none() && m.shot_ms.is_none() {
+                return None;
+            }
+            Some(Dim {
+                id: *id,
+                w: m.dims.map(|d| d.0),
+                h: m.dims.map(|d| d.1),
+                shot: m.shot_ms,
+            })
         })
         .collect();
     if !items.is_empty() {
@@ -403,6 +411,33 @@ mod tests {
     }
 
     #[test]
+    fn emit_changes_dims_carry_shot() {
+        use crate::catalog::details::testimg::{V, jpeg_with_exif, tiff};
+        let tmp = tempfile::tempdir().unwrap();
+        let t = tiff(&[], &[(0x9003, V::Ascii("2026:11:03 14:05:09"))]);
+        let p = tmp.path().join("a.jpg");
+        std::fs::write(&p, jpeg_with_exif(40, 20, &t)).unwrap();
+        let changes = Changes {
+            upsert_paths: vec![(1, p)],
+            ..Changes::default()
+        };
+        let events = RefCell::new(Vec::new());
+        emit_changes(2, changes, &|e| events.borrow_mut().push(e));
+        assert_eq!(
+            events.into_inner(),
+            vec![CatalogEvent::Dims {
+                generation: 2,
+                items: vec![Dim {
+                    id: 1,
+                    w: Some(40),
+                    h: Some(20),
+                    shot: Some(1_793_714_709_000)
+                }]
+            }]
+        );
+    }
+
+    #[test]
     fn emits_in_fixed_order_and_skips_empty_parts() {
         let tmp = tempfile::tempdir().unwrap();
         let img = tmp.path().join("new.png");
@@ -460,7 +495,12 @@ mod tests {
             events[3],
             CatalogEvent::Dims {
                 generation: 5,
-                items: vec![crate::catalog::events::Dim { id: 3, w: 3, h: 2 }]
+                items: vec![crate::catalog::events::Dim {
+                    id: 3,
+                    w: Some(3),
+                    h: Some(2),
+                    shot: None
+                }]
             }
         );
 

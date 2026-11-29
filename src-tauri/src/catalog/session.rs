@@ -2,11 +2,11 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 
-use super::details::display_size;
+use super::details::file_meta;
 use super::events::{CatalogEvent, Dim, Entry, OpenError};
 use super::reconcile::FsHint;
 use super::registry::Registry;
@@ -150,24 +150,58 @@ pub fn run(
     let threads = std::thread::available_parallelism()
         .map(|n| n.get())
         .unwrap_or(1);
-    let chunk_len = registered.len().div_ceil(threads).max(1);
+    let total = registered.len();
+    let chunk_len = total.div_ceil(threads).max(1);
+    // 已处理的文件数（读不出的也算）；进度在锁内读取并发送，保证发出的 done 不减
+    let processed = AtomicUsize::new(0);
+    let progress_lock = Mutex::new(());
     std::thread::scope(|scope| {
         for chunk in registered.chunks(chunk_len) {
             let send = &send;
+            let processed = &processed;
+            let progress_lock = &progress_lock;
             scope.spawn(move || {
                 let mut items: Vec<Dim> = Vec::new();
                 for (id, path) in chunk {
                     if cancel.load(Ordering::Relaxed) {
                         return;
                     }
-                    if let Some((w, h)) = display_size(path) {
-                        items.push(Dim { id: *id, w, h });
-                        if items.len() >= DIMS_BATCH
+                    let m = file_meta(path);
+                    if m.dims.is_some() || m.shot_ms.is_some() {
+                        items.push(Dim {
+                            id: *id,
+                            w: m.dims.map(|d| d.0),
+                            h: m.dims.map(|d| d.1),
+                            shot: m.shot_ms,
+                        });
+                    }
+                    if items.len() >= DIMS_BATCH
+                        && !send(CatalogEvent::Dims {
+                            generation,
+                            items: std::mem::take(&mut items),
+                        })
+                    {
+                        return;
+                    }
+                    let n = processed.fetch_add(1, Ordering::Relaxed) + 1;
+                    if n.is_multiple_of(DIMS_BATCH) {
+                        // 先送出已读到的，进度不会领先于它们
+                        if !items.is_empty()
                             && !send(CatalogEvent::Dims {
                                 generation,
                                 items: std::mem::take(&mut items),
                             })
                         {
+                            return;
+                        }
+                        let _guard = progress_lock.lock().unwrap();
+                        let done = processed.load(Ordering::Relaxed);
+                        if !send(CatalogEvent::MetaProgress {
+                            generation,
+                            done,
+                            total,
+                            finished: false,
+                        }) {
                             return;
                         }
                     }
@@ -178,6 +212,14 @@ pub fn run(
             });
         }
     });
+    if !send(CatalogEvent::MetaProgress {
+        generation,
+        done: total,
+        total,
+        finished: true,
+    }) {
+        return HashMap::new();
+    }
     if cancel.load(Ordering::Relaxed) {
         return HashMap::new();
     }
@@ -442,7 +484,7 @@ mod tests {
             match e {
                 CatalogEvent::Batch { .. } => assert!(i < done_at),
                 CatalogEvent::Dims { .. } => assert!(i > done_at),
-                CatalogEvent::Done { .. } => {}
+                CatalogEvent::Done { .. } | CatalogEvent::MetaProgress { .. } => {}
                 other => panic!("打开流程不应发出 {other:?}"),
             }
         }
@@ -463,10 +505,11 @@ mod tests {
                     assert_eq!(*generation, 9);
                     for d in items {
                         let abs = registry.path(crate::catalog::registry::FileId(d.id)).unwrap();
-                        dims.push((abs.file_name().unwrap().to_string_lossy().into_owned(), d.w, d.h));
+                        dims.push((abs.file_name().unwrap().to_string_lossy().into_owned(), d.w.unwrap(), d.h.unwrap()));
                     }
                 }
                 CatalogEvent::Done { generation, .. } => assert_eq!(*generation, 9),
+                CatalogEvent::MetaProgress { generation, .. } => assert_eq!(*generation, 9),
                 other => panic!("打开流程不应发出 {other:?}"),
             }
         }
@@ -499,7 +542,7 @@ mod tests {
                 _ => None,
             })
             .flatten()
-            .map(|d| (d.w, d.h))
+            .map(|d| (d.w.unwrap(), d.h.unwrap()))
             .collect();
         assert_eq!(dims, vec![(20, 40)]);
     }
@@ -547,6 +590,113 @@ mod tests {
             _ => {}
         });
         assert_eq!(*after_done_dims.lock().unwrap(), 0);
+    }
+
+    fn collect(dir: &Path) -> (Registry, Vec<CatalogEvent>) {
+        let registry = Registry::default();
+        let events = Mutex::new(Vec::<CatalogEvent>::new());
+        let target = OpenTarget { root: dir.to_path_buf(), recursive: false, focus_file: None };
+        run(1, &target, &registry, &AtomicBool::new(false), &|e| events.lock().unwrap().push(e));
+        (registry, events.into_inner().unwrap())
+    }
+
+    #[test]
+    fn meta_progress_ends_with_one_finished_after_all_dims() {
+        let tmp = tempfile::tempdir().unwrap();
+        let n = DIMS_BATCH * 2;
+        for i in 0..n {
+            fs::write(tmp.path().join(format!("{i}.png")), png(1, 1)).unwrap();
+        }
+        let (_, events) = collect(tmp.path());
+        let finished: Vec<usize> = events
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| matches!(e, CatalogEvent::MetaProgress { finished: true, .. }))
+            .map(|(i, _)| i)
+            .collect();
+        assert_eq!(finished, vec![events.len() - 1], "finished 恰一条且是最后一个事件");
+        assert_eq!(
+            events.last().unwrap(),
+            &CatalogEvent::MetaProgress { generation: 1, done: n, total: n, finished: true }
+        );
+        let mut last = 0;
+        let mut dims = 0;
+        for e in &events {
+            match e {
+                CatalogEvent::MetaProgress { done, total, finished, .. } => {
+                    assert_eq!(*total, n);
+                    assert!(*done >= last, "done 单调不减");
+                    last = *done;
+                    if !finished {
+                        assert!(*done <= n);
+                    }
+                }
+                CatalogEvent::Dims { items, .. } => dims += items.len(),
+                _ => {}
+            }
+        }
+        assert_eq!(dims, n);
+        assert!(
+            events.iter().any(|e| matches!(e, CatalogEvent::MetaProgress { finished: false, .. })),
+            "整数倍时中途也应有进度"
+        );
+    }
+
+    #[test]
+    fn empty_dir_reports_finished_zero() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (_, events) = collect(tmp.path());
+        let done_at = events.iter().position(|e| matches!(e, CatalogEvent::Done { .. })).unwrap();
+        assert_eq!(
+            &events[done_at + 1..],
+            &[CatalogEvent::MetaProgress { generation: 1, done: 0, total: 0, finished: true }]
+        );
+    }
+
+    #[test]
+    fn cancelled_run_never_reports_finished() {
+        let tmp = tempfile::tempdir().unwrap();
+        for i in 0..(DIMS_BATCH * 2) {
+            fs::write(tmp.path().join(format!("{i}.png")), png(1, 1)).unwrap();
+        }
+        let cancel = AtomicBool::new(false);
+        let events = Mutex::new(Vec::<CatalogEvent>::new());
+        let target = OpenTarget { root: tmp.path().to_path_buf(), recursive: false, focus_file: None };
+        run(1, &target, &Registry::default(), &cancel, &|e| {
+            if matches!(e, CatalogEvent::Dims { .. }) {
+                cancel.store(true, Ordering::Relaxed);
+            }
+            events.lock().unwrap().push(e);
+        });
+        let events = events.into_inner().unwrap();
+        assert!(events.iter().any(|e| matches!(e, CatalogEvent::Dims { .. })));
+        assert!(!events.iter().any(|e| matches!(e, CatalogEvent::MetaProgress { finished: true, .. })));
+    }
+
+    #[test]
+    fn dims_carry_shot_time() {
+        use crate::catalog::details::testimg::{V, jpeg_with_exif, tiff};
+        let tmp = tempfile::tempdir().unwrap();
+        let t = tiff(&[], &[(0x9003, V::Ascii("2026:11:03 14:05:09"))]);
+        fs::write(tmp.path().join("a.jpg"), jpeg_with_exif(40, 20, &t)).unwrap();
+        fs::write(tmp.path().join("junk.png"), "x").unwrap();
+        let (registry, events) = collect(tmp.path());
+        let mut items = vec![];
+        for e in &events {
+            if let CatalogEvent::Dims { items: i, .. } = e {
+                items.extend(i.clone());
+            }
+        }
+        assert_eq!(items.len(), 1, "读不出的垃圾文件不出现在 Dims 里");
+        let d = &items[0];
+        let abs = registry.path(crate::catalog::registry::FileId(d.id)).unwrap();
+        assert_eq!(abs.file_name().unwrap(), "a.jpg");
+        assert_eq!((d.w, d.h, d.shot), (Some(40), Some(20), Some(1_793_714_709_000)));
+        assert_eq!(
+            events.last().unwrap(),
+            &CatalogEvent::MetaProgress { generation: 1, done: 2, total: 2, finished: true },
+            "垃圾文件也计入 done"
+        );
     }
 
     #[test]

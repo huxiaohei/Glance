@@ -15,8 +15,14 @@ pub struct Entry {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Dim {
     pub id: u32,
-    pub w: u32,
-    pub h: u32,
+    /// `w`、`h` 同有同无。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub w: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub h: Option<u32>,
+    /// 拍摄时间，当地墙上时间按 UTC 折成的毫秒（见 `details::shot_ms`）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shot: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -25,6 +31,8 @@ pub enum CatalogEvent {
     Batch { generation: u32, entries: Vec<Entry> },
     Done { generation: u32, total: usize },
     Dims { generation: u32, items: Vec<Dim> },
+    /// 补尺寸与拍摄时间的读取进度；只有目录会话发，最后一条 `finished` 为 true。
+    MetaProgress { generation: u32, done: usize, total: usize, finished: bool },
     /// 文件从磁盘上消失（或移出了监听范围）。
     Removed { generation: u32, ids: Vec<u32> },
     /// 文件改名或移动，FileId 不变。
@@ -91,7 +99,7 @@ mod tests {
         assert_eq!(
             serde_json::to_string(&CatalogEvent::Dims {
                 generation: 3,
-                items: vec![Dim { id: 7, w: 4, h: 2 }]
+                items: vec![Dim { id: 7, w: Some(4), h: Some(2), shot: None }]
             })
             .unwrap(),
             r#"{"type":"dims","generation":3,"items":[{"id":7,"w":4,"h":2}]}"#
@@ -145,6 +153,28 @@ mod tests {
         assert_eq!(
             serde_json::to_string(&CatalogEvent::RootGone { generation: 3 }).unwrap(),
             r#"{"type":"rootGone","generation":3}"#
+        );
+    }
+
+    #[test]
+    fn dim_omits_missing_fields() {
+        let j = |d: Dim| serde_json::to_string(&d).unwrap();
+        assert_eq!(
+            j(Dim { id: 7, w: None, h: None, shot: Some(5) }),
+            r#"{"id":7,"shot":5}"#
+        );
+        assert_eq!(
+            j(Dim { id: 7, w: Some(4), h: Some(2), shot: None }),
+            r#"{"id":7,"w":4,"h":2}"#
+        );
+    }
+
+    #[test]
+    fn meta_progress_serializes_to_the_agreed_shape() {
+        let e = CatalogEvent::MetaProgress { generation: 1, done: 256, total: 1000, finished: false };
+        assert_eq!(
+            serde_json::to_string(&e).unwrap(),
+            r#"{"type":"metaProgress","generation":1,"done":256,"total":1000,"finished":false}"#
         );
     }
 }
