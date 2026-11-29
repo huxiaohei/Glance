@@ -81,8 +81,9 @@ pub fn hints_from(root: &Path, events: &[DebouncedEvent]) -> Vec<FsHint> {
 }
 
 /// 把一批变化按固定顺序发出：Removed → Renamed → Batch → Dims（对 upsert_paths 读文件头，
-/// 取按 EXIF 方向转正后的显示尺寸）。
-/// 空的部分不发；读不出尺寸的文件不出现在 Dims 里。
+/// 取按 EXIF 方向转正后的显示尺寸与拍摄时间）。
+/// 空的部分不发；尺寸与拍摄时间都读不出的文件不出现在 Dims 里，只读到其一的仍会出现。
+/// 这里不发 MetaProgress（只有打开时的整体读取才有进度）。
 pub fn emit_changes(generation: u32, changes: Changes, emit: &dyn Fn(CatalogEvent)) {
     let Changes {
         removed,

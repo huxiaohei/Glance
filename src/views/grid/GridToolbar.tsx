@@ -26,11 +26,11 @@ function GridToolbar() {
   const cell = useListView((s) => s.cell);
 
   const onIncludeSubdirs = (on: boolean) => {
-    const { setIncludeSubdirs } = useListView.getState();
+    const { setIncludeSubdirs, sort: curSort, groupBy: curGroup } = useListView.getState();
     setIncludeSubdirs(on);
     // 当前根是非递归打开的：下级目录还没扫描，需要重新扫描
     if (on && root && !root.recursive) {
-      void openFolder(root.path, true).then((error) => {
+      void openFolder(root.path, true, { sort: curSort, groupBy: curGroup }).then((error) => {
         // 重扫失败：当前仍是非递归的数据，开关恢复成与之一致
         if (error) useListView.getState().setIncludeSubdirs(root.recursive);
       });

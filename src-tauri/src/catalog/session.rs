@@ -90,7 +90,8 @@ pub(crate) fn rel_path(root: &Path, path: &Path) -> String {
 }
 
 /// 一次完整的打开：扫描并登记，逐批发 Batch，结束发 Done，随后只读文件头
-/// 并行补齐尺寸（按 EXIF 方向转正后的显示尺寸，见 [`display_size`]），分批发 Dims（读不出尺寸的文件不出现在 Dims 里）。
+/// 并行补齐尺寸与拍摄时间（尺寸按 EXIF 方向转正后的显示尺寸，见 [`display_size`]），分批发 Dims（尺寸与拍摄时间
+/// 都读不出的文件不出现在 Dims 里，只读到其一的文件仍会出现，缺的那项为空）；每批之后发 MetaProgress，读完那条带 finished。
 /// 取消是尽力而为：cancel 置位后会尽快停止，但已在途的少量事件仍可能发出；
 /// 它们带着旧的 generation，消费方据此丢弃。
 ///

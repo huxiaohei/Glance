@@ -149,9 +149,9 @@ fn shots_small_end_to_end() {
         .collect();
     assert!(t.windows(2).all(|w| w[0] < w[1]), "{t:?}");
     println!("跨午夜四张 shot: {t:?}");
-    println!(
-        "同秒两张: 先 {:?} 后 {:?}",
-        by_name("同秒-先.jpg").2,
-        by_name("同秒-后.jpg").2
-    );
+    let first = by_name("同秒-先.jpg").2.expect("同秒-先 应有拍摄时间");
+    let second = by_name("同秒-后.jpg").2.expect("同秒-后 应有拍摄时间");
+    println!("同秒两张: 先 {first} 后 {second}");
+    assert!(first < second, "同秒两张应先小后大：{first} {second}");
+    assert_eq!(second - first, 800, "亚秒 10 与 90 应相差 800 毫秒");
 }

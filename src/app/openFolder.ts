@@ -88,8 +88,9 @@ async function openWith(
 /**
  * 打开目录或图片：begin → 事件流写入 catalog；失败时返回错误码。recursive 省略时按设置里的“包含子目录”。
  * restore：恢复最近目录里记下的上次看到的图片（刷新 keepView 时不带）。
+ * sort、groupBy：同一根目录因切换“包含子目录”重开时，带上当前的排序与分组方式，免得被复位。
  */
-export async function openFolder(path: string, recursive?: boolean, opts?: OpenOpts): Promise<OpenErrorCode | null> {
+export async function openFolder(path: string, recursive?: boolean, opts?: OpenOpts & { sort?: SortKey; groupBy?: GroupBy }): Promise<OpenErrorCode | null> {
   return (await openWith(path, recursive, opts)).error;
 }
 

@@ -104,6 +104,23 @@ describe("openRecent 的分组方式与读完前的排序", () => {
     expect(useListView.getState().groupBy).toBe("dir");
   });
 
+  it("同一根目录切换“包含子目录”重开：带上当前的分组方式与排序，begin 时与之后都不复位；打开另一个目录则复位为 dir", async () => {
+    useListView.setState({ groupBy: "day", sort: "size", fallbackSort: "size" });
+    const { seen, off } = watchBegin();
+    try {
+      resolveScanned(1, "/real/dir", true);
+      await openFolder("/real/dir", true, { groupBy: "day", sort: "size" });
+      expect(seen).toEqual([{ sort: "size", groupBy: "day", fallbackSort: "size" }]);
+      expect(useListView.getState().groupBy).toBe("day");
+      expect(useListView.getState().sort).toBe("size");
+      resolveScanned(2, "/real/other", true);
+      await openFolder("/real/other");
+      expect(useListView.getState().groupBy).toBe("dir");
+    } finally {
+      off();
+    }
+  });
+
   it("从 sort 为 shotTime 的最近目录打开：读完之前 fallbackSort 是 name，不沿用上一个目录的 size", async () => {
     useListView.getState().setSort("size");
     const { seen, off } = watchBegin();

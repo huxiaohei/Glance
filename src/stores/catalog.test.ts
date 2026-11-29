@@ -153,6 +153,14 @@ describe("catalog store", () => {
       expect(useCatalog.getState()).toBe(before);
     });
 
+    it("刷新（begin keep）时读取未完：metaProgress 复位为 null，不让旧数字先显示再倒退", () => {
+      const s = setup();
+      s.apply({ type: "metaProgress", generation: 1, done: 5120, total: 10000, finished: false });
+      s.begin(root(2), { keep: true });
+      expect(useCatalog.getState().metaReady).toBe(false);
+      expect(useCatalog.getState().metaProgress).toBeNull();
+    });
+
     it("换目录（begin 非 keep）后 metaReady 复位为假", () => {
       const s = setup();
       finish(s);

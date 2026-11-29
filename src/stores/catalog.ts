@@ -55,7 +55,11 @@ export const useCatalog = create<CatalogState>((set) => ({
     set((s) => {
       if (opts?.keep) {
         stale = new Set(s.entries.keys());
-        return { root, scanning: true, watchFailed: false, rootGone: false, restored: false, version: s.version + 1 };
+        // 读取未完时进度从头开始，免得旧数字先显示再倒退；已读完则两者都保留
+        return {
+          root, scanning: true, watchFailed: false, rootGone: false, restored: false, version: s.version + 1,
+          ...(s.metaReady ? {} : { metaProgress: null }),
+        };
       }
       stale = new Set();
       return {

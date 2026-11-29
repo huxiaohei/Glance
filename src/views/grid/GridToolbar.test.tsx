@@ -37,7 +37,15 @@ describe("GridToolbar", () => {
   it("打开“包含子目录”触发重扫；重扫失败时开关恢复为关", async () => {
     render(<GridToolbar />);
     fireEvent.click(screen.getByRole("checkbox"));
-    expect(openFolder).toHaveBeenCalledWith("/p", true);
+    expect(openFolder).toHaveBeenCalledWith("/p", true, { sort: "name", groupBy: "dir" });
+    await waitFor(() => expect(useListView.getState().includeSubdirs).toBe(false));
+  });
+
+  it("按天分组且按大小排序时勾“包含子目录”：重开时带上当前的分组方式与排序", async () => {
+    useListView.setState({ groupBy: "day", sort: "size" });
+    render(<GridToolbar />);
+    fireEvent.click(screen.getByRole("checkbox"));
+    expect(openFolder).toHaveBeenCalledWith("/p", true, { sort: "size", groupBy: "day" });
     await waitFor(() => expect(useListView.getState().includeSubdirs).toBe(false));
   });
 
