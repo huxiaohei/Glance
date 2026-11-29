@@ -603,11 +603,22 @@ mod tests {
     #[test]
     fn meta_progress_ends_with_one_finished_after_all_dims() {
         let tmp = tempfile::tempdir().unwrap();
-        let n = DIMS_BATCH * 2;
+        let n = DIMS_BATCH * 8;
         for i in 0..n {
             fs::write(tmp.path().join(format!("{i}.png")), png(1, 1)).unwrap();
         }
-        let (_, events) = collect(tmp.path());
+        // 进度回调里睡一会儿再记录：没有锁时，先读到较小计数的线程会在这里被后到的线程超过，done 就会倒退
+        let events = Mutex::new(Vec::<CatalogEvent>::new());
+        let target = OpenTarget { root: tmp.path().to_path_buf(), recursive: false, focus_file: None };
+        run(1, &target, &Registry::default(), &AtomicBool::new(false), &|e| {
+            if let CatalogEvent::MetaProgress { done, total, finished: false, .. } = &e {
+                // 计数越小睡得越久：没有锁时，后读到更大计数的线程会先记录
+                let steps = (total - done) / DIMS_BATCH;
+                std::thread::sleep(std::time::Duration::from_millis(3 * steps as u64));
+            }
+            events.lock().unwrap().push(e);
+        });
+        let events = events.into_inner().unwrap();
         let finished: Vec<usize> = events
             .iter()
             .enumerate()

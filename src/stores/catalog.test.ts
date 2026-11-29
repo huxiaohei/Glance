@@ -21,6 +21,18 @@ describe("catalog store", () => {
     expect(st.entries.get(1)?.width).toBeUndefined();
   });
 
+  it("只带拍摄时间的 dims 项不动已有宽高，也不产生新状态", () => {
+    const s = useCatalog.getState();
+    s.begin(root(1));
+    s.apply({ type: "batch", generation: 1, entries: [{ id: 1, relPath: "a.png", size: 1, mtimeMs: 1 }] });
+    s.apply({ type: "dims", generation: 1, items: [{ id: 1, w: 30, h: 50 }] });
+    const before = useCatalog.getState();
+    s.apply({ type: "dims", generation: 1, items: [{ id: 1, shot: 5 } as never] });
+    const after = useCatalog.getState();
+    expect(after.entries.get(1)).toMatchObject({ width: 30, height: 50 });
+    expect(after).toBe(before);
+  });
+
   it("不认识的事件类型不改变状态", () => {
     const s = useCatalog.getState();
     s.begin(root(1));

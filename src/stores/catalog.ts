@@ -94,6 +94,8 @@ export const useCatalog = create<CatalogState>((set) => ({
         case "dims": {
           let entries: Map<FileId, ImageEntry> | null = null;
           for (const { id, w, h } of e.items) {
+            // 只带拍摄时间的项（没有宽高）不动已有的宽高
+            if (w === undefined || h === undefined) continue;
             const old = (entries ?? s.entries).get(id);
             if (!old) continue;
             entries ??= new Map(s.entries);
