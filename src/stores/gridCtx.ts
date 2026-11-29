@@ -10,7 +10,7 @@ export interface GridCtx {
 }
 
 export const EMPTY_GRID_CTX: GridCtx = {
-  list: { ids: [], groups: [] },
+  list: { ids: [], groups: [], groupBy: "dir" },
   layout: { columns: 1, rows: [], totalHeight: 0 },
   reveal: () => {},
 };

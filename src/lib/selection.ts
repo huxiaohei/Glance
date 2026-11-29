@@ -47,9 +47,9 @@ export function moveTo(sel: Selection, list: ImageList, target: FileId, extend: 
   return extend ? selectRange(sel, list, target) : keepIfSame(sel, selectOnly(target));
 }
 
-/** 选中整组（dir），替换原选中；focus = anchor = 该组第一张。组为空或不存在时返回原对象。 */
-export function selectGroup(sel: Selection, list: ImageList, dir: string): Selection {
-  const g = list.groups.find((x) => x.dir === dir);
+/** 选中整组（组键），替换原选中；focus = anchor = 该组第一张。组为空或不存在时返回原对象。 */
+export function selectGroup(sel: Selection, list: ImageList, key: string): Selection {
+  const g = list.groups.find((x) => x.key === key);
   if (!g || g.count === 0) return sel;
   const ids = list.ids.slice(g.start, g.start + g.count);
   return keepIfSame(sel, { ids: new Set(ids), focus: ids[0], anchor: ids[0] });

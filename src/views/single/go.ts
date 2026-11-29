@@ -1,6 +1,7 @@
 import { getSingleList } from "../../app/singleSource";
 import { t } from "../../i18n";
 import { neighbor } from "../../lib/currentImage";
+import { formatDay } from "../../lib/shotTime";
 import { markSwitchStart } from "../../lib/perfMarks";
 import { batchStep } from "../../app/batchMode";
 import { editActive, inBatch } from "../../stores/editUi";
@@ -23,7 +24,7 @@ export function go(step: Step): void {
     if (inBatch() && (step === "prev" || step === "next")) batchStep(step);
     return;
   }
-  const { ids, groups } = getSingleList();
+  const { ids, groups, groupBy } = getSingleList();
   const i = ids.indexOf(top.id);
   if (i < 0) return;
   const loop = useSettings.getState().settings.loopAtEnd && ids.length > 1;
@@ -42,5 +43,5 @@ export function go(step: Step): void {
   useNav.getState().setCurrent(target);
   const groupAt = (k: number) => groups.find((g) => k >= g.start && k < g.start + g.count);
   const to = groupAt(j);
-  if (to && to !== groupAt(i)) showHint(to.dir === "" ? t("grid.rootGroup") : to.dir);
+  if (to && to !== groupAt(i)) showHint(groupBy === "day" ? formatDay(to.key) : to.key === "" ? t("grid.rootGroup") : to.key);
 }

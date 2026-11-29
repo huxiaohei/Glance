@@ -141,7 +141,7 @@ describe("StatusBar", () => {
   describe("批量入口", () => {
     beforeEach(() => {
       off = registerGridCommands();
-      useGridCtx.setState({ list: { ids: [1, 2, 3], groups: [{ dir: "", start: 0, count: 3, total: 3 }] } });
+      useGridCtx.setState({ list: { ids: [1, 2, 3], groups: [{ key: "", start: 0, count: 3, total: 3 }], groupBy: "dir" } });
     });
     afterEach(() => useBatch.setState({ job: null, progress: null }));
 

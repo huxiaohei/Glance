@@ -32,7 +32,7 @@ function basketList(): ImageList {
   if (!basketCache || basketCache.order !== order || basketCache.missing !== missing) {
     const ids = missing.size === 0 ? [...order] : order.filter((id) => !missing.has(id));
     const n = ids.length;
-    basketCache = { order, missing, list: { ids, groups: n === 0 ? [] : [{ dir: "", start: 0, count: n, total: n }] } };
+    basketCache = { order, missing, list: { ids, groups: n === 0 ? [] : [{ key: "", start: 0, count: n, total: n }], groupBy: "dir" } };
   }
   return basketCache.list;
 }
@@ -46,7 +46,7 @@ function selectionList(): ImageList {
   if (!selectionCache || selectionCache.ids !== ids || selectionCache.entries !== entries) {
     const kept = (ids ?? []).filter((id) => entries.has(id));
     const n = kept.length;
-    selectionCache = { ids, entries, list: { ids: kept, groups: n === 0 ? [] : [{ dir: "", start: 0, count: n, total: n }] } };
+    selectionCache = { ids, entries, list: { ids: kept, groups: n === 0 ? [] : [{ key: "", start: 0, count: n, total: n }], groupBy: "dir" } };
   }
   return selectionCache.list;
 }

@@ -10,7 +10,7 @@ import { useVisibleThumbs } from "./useVisibleThumbs";
 vi.mock("../../ipc/api", () => ({ thumbsWant: vi.fn() }));
 
 const layout: GridLayout = layoutGrid(
-  { ids: [1, 2, 3], groups: [{ dir: "", start: 0, count: 3, total: 3 }] },
+  { ids: [1, 2, 3], groups: [{ key: "", start: 0, count: 3, total: 3 }], groupBy: "dir" },
   600,
   160,
 );

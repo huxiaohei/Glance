@@ -14,7 +14,7 @@ const sameKey = (a: Key, b: Key) =>
 export function getImageList(): ImageList {
   const { entries, listVersion } = useCatalog.getState();
   const { sort, includeSubdirs, dirFilter, collapsed } = useListView.getState();
-  const key: Key = { listVersion, sort, includeSubdirs, dirFilter, collapsed };
+  const key: Key = { listVersion, sort, includeSubdirs, dirFilter, collapsed, groupBy: "dir" };
   if (!cached || !sameKey(cached.key, key)) {
     cached = { key, list: deriveList(entries.values(), key) };
   }

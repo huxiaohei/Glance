@@ -42,7 +42,7 @@ export function panelIds(
     return [...source.items].sort((a, b) => naturalCompare(a.name, b.name)).map((it) => it.id);
   }
   const dirFilter = source.kind === "dir" ? source.dir : null;
-  return deriveList(entries.values(), { sort, includeSubdirs, dirFilter, collapsed: new Set() }).ids;
+  return deriveList(entries.values(), { sort, includeSubdirs, dirFilter, collapsed: new Set(), groupBy: "dir" }).ids;
 }
 
 /** 来源为子目录时，它在当前条目里是否还有图（含下级）。 */

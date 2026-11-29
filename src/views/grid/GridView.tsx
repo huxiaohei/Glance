@@ -221,7 +221,7 @@ export default function GridView({ hidden = false }: { hidden?: boolean }) {
               <div className="grid-pin">
                 {pinnedRow?.kind === "header" && (
                   <div className="grid-pin-inner" style={{ transform: `translateY(${push}px)` }}>
-                    <GroupHeader dir={pinnedRow.dir} total={pinnedRow.total} collapsed={pinnedRow.count !== pinnedRow.total} />
+                    <GroupHeader groupKey={pinnedRow.key} groupBy={list.groupBy} total={pinnedRow.total} collapsed={pinnedRow.count !== pinnedRow.total} />
                   </div>
                 )}
               </div>
@@ -236,7 +236,7 @@ export default function GridView({ hidden = false }: { hidden?: boolean }) {
                       style={{ height: row.height, transform: `translateY(${row.top}px)` }}
                     >
                       {row.kind === "header" ? (
-                        <GroupHeader dir={row.dir} total={row.total} collapsed={row.count !== row.total} />
+                        <GroupHeader groupKey={row.key} groupBy={list.groupBy} total={row.total} collapsed={row.count !== row.total} />
                       ) : (
                         row.ids.map((id) => {
                           const entry = entries.get(id);

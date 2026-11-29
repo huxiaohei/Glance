@@ -10,7 +10,7 @@ import { CELL_MAX, CELL_MIN, useListView } from "../../stores/listView";
 import CompareButton from "../common/CompareButton";
 import { loadRecents, useRecents } from "../../stores/recents";
 
-const SORTS: SortKey[] = ["name", "mtime", "size"];
+const SORTS: Exclude<SortKey, "shotTime">[] = ["name", "mtime", "size"];
 
 function GridToolbar() {
   const root = useCatalog((s) => s.root);

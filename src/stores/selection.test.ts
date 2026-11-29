@@ -31,7 +31,7 @@ describe("selection store", () => {
     const c = useCatalog.getState();
     c.begin(root(1));
     c.apply({ type: "batch", generation: 1, entries: [w(1), w(2), w(3)] });
-    useGridCtx.setState({ list: { ids: [1, 2, 3], groups: [{ dir: "", start: 0, count: 3, total: 3 }] } });
+    useGridCtx.setState({ list: { ids: [1, 2, 3], groups: [{ key: "", start: 0, count: 3, total: 3 }], groupBy: "dir" } });
     useSelection.getState().set(selectOnly(2));
     c.apply({ type: "removed", generation: 1, ids: [2] });
     const s = useSelection.getState();

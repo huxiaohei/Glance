@@ -22,9 +22,10 @@ vi.mock("../edit/editCommands", () => ({ enterEdit: vi.fn() }));
 const list: ImageList = {
   ids: [1, 2, 3, 4, 5, 6],
   groups: [
-    { dir: "", start: 0, count: 3, total: 3 },
-    { dir: "sub", start: 3, count: 3, total: 3 },
+    { key: "", start: 0, count: 3, total: 3 },
+    { key: "sub", start: 3, count: 3, total: 3 },
   ],
+  groupBy: "dir",
 };
 const layout = layoutGrid(list, 208, 100);
 const reveal = vi.fn();
@@ -108,7 +109,7 @@ describe("gridCommands", () => {
   });
 
   it("列表为空时什么都不做", () => {
-    const empty: ImageList = { ids: [], groups: [] };
+    const empty: ImageList = { ids: [], groups: [], groupBy: "dir" };
     useGridCtx.setState({ list: empty, layout: layoutGrid(empty, 208, 100) });
     run("nav.right");
     expect(useSelection.getState().focus).toBeNull();
@@ -145,9 +146,10 @@ describe("gridCommands", () => {
     const collapsed: ImageList = {
       ids: [1, 2, 3],
       groups: [
-        { dir: "", start: 0, count: 3, total: 3 },
-        { dir: "sub", start: 3, count: 0, total: 3 },
+        { key: "", start: 0, count: 3, total: 3 },
+        { key: "sub", start: 3, count: 0, total: 3 },
       ],
+      groupBy: "dir",
     };
     useGridCtx.setState({ list: collapsed, layout: layoutGrid(collapsed, 208, 100) });
     useSelection.getState().set(selectOnly(5));

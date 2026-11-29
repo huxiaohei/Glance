@@ -5,9 +5,10 @@ import { EMPTY, moveTo, prune, selectAll, selectGroup, selectMany, selectOnly, s
 const list: ImageList = {
   ids: [1, 2, 3, 4, 5, 6, 7],
   groups: [
-    { dir: "A", start: 0, count: 5, total: 5 },
-    { dir: "B", start: 5, count: 2, total: 2 },
+    { key: "A", start: 0, count: 5, total: 5 },
+    { key: "B", start: 5, count: 2, total: 2 },
   ],
+  groupBy: "dir",
 };
 const sel = (ids: number[], focus: number | null, anchor: number | null = focus): Selection => ({ ids: new Set(ids), focus, anchor });
 const arr = (s: Selection) => [...s.ids].sort((a, b) => a - b);
@@ -56,7 +57,7 @@ describe("selection", () => {
     expect(g.anchor).toBe(6);
     expect(selectGroup(g, list, "B")).toBe(g);
     expect(selectGroup(g, list, "nope")).toBe(g);
-    const empty: ImageList = { ids: [], groups: [{ dir: "C", start: 0, count: 0, total: 3 }] };
+    const empty: ImageList = { ids: [], groups: [{ key: "C", start: 0, count: 0, total: 3 }], groupBy: "dir" };
     expect(selectGroup(EMPTY, empty, "C")).toBe(EMPTY);
   });
   it("selectAll 第一次选中焦点所在分组，第二次选中全部", () => {
@@ -75,13 +76,27 @@ describe("selection", () => {
     expect(a.anchor).toBe(1);
   });
   it("只有一个分组时 selectAll 一次就是全部，再按不变（返回原对象）", () => {
-    const one: ImageList = { ids: [1, 2, 3], groups: [{ dir: "", start: 0, count: 3, total: 3 }] };
+    const one: ImageList = { ids: [1, 2, 3], groups: [{ key: "", start: 0, count: 3, total: 3 }], groupBy: "dir" };
     const a = selectAll(EMPTY, one);
     expect(arr(a)).toEqual([1, 2, 3]);
     expect(selectAll(a, one)).toBe(a);
   });
+  it("selectGroup 用日期键选中整组，selectAll 在按天列表上先当前组再全部", () => {
+    const day: ImageList = {
+      ids: [1, 2, 3, 4, 5],
+      groupBy: "day",
+      groups: [
+        { key: "2026-11-04", start: 0, count: 2, total: 2 },
+        { key: "2026-11-03", start: 2, count: 3, total: 3 },
+      ],
+    };
+    expect(arr(selectGroup(EMPTY, day, "2026-11-03"))).toEqual([3, 4, 5]);
+    const a = selectAll(sel([], 4), day);
+    expect(arr(a)).toEqual([3, 4, 5]);
+    expect(arr(selectAll(a, day))).toEqual([1, 2, 3, 4, 5]);
+  });
   it("空列表 selectAll 返回原对象", () => {
-    expect(selectAll(EMPTY, { ids: [], groups: [] })).toBe(EMPTY);
+    expect(selectAll(EMPTY, { ids: [], groups: [], groupBy: "dir" })).toBe(EMPTY);
   });
   const alive = (...ids: number[]) => new Map(ids.map((id) => [id, true]));
   it("prune 去掉已消失的 id；锚点消失时按原顺序落到相邻的", () => {

@@ -7,13 +7,13 @@ export interface ListViewState {
   sort: SortKey;
   includeSubdirs: boolean;
   dirFilter: string | null;        // 目录树选中的目录；null 为“全部图片”
-  collapsed: Set<string>;          // 折叠的分组（dir）
+  collapsed: Set<string>;          // 折叠的分组（组键）
   cell: number;
   treeVisible: boolean;
   setSort(s: SortKey): void;
   setIncludeSubdirs(v: boolean): void;
   setDirFilter(dir: string | null): void;
-  toggleCollapsed(dir: string): void;
+  toggleCollapsed(key: string): void;
   toggleTree(): void;
   setCell(px: number): void;       // 取整并夹到 [CELL_MIN, CELL_MAX]
   resetForNewRoot(includeSubdirs: boolean): void;   // 清空筛选和折叠，保留排序与格子大小
@@ -30,10 +30,10 @@ export const useListView = create<ListViewState>((set) => ({
   setSort: (sort) => set({ sort }),
   setIncludeSubdirs: (includeSubdirs) => set({ includeSubdirs }),
   setDirFilter: (dirFilter) => set({ dirFilter }),
-  toggleCollapsed: (dir) =>
+  toggleCollapsed: (key) =>
     set((s) => {
       const collapsed = new Set(s.collapsed);
-      if (!collapsed.delete(dir)) collapsed.add(dir);
+      if (!collapsed.delete(key)) collapsed.add(key);
       return { collapsed };
     }),
   toggleTree: () => set((s) => ({ treeVisible: !s.treeVisible })),

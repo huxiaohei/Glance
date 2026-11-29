@@ -7,7 +7,7 @@ export const GAP = 8, HEADER_HEIGHT = 32, LABEL_HEIGHT = 24;
 export const GRID_PAD = 16;
 
 export type Row =
-  | { kind: "header"; dir: string; count: number; total: number; top: number; height: number }
+  | { kind: "header"; key: string; count: number; total: number; top: number; height: number }
   | { kind: "images"; ids: FileId[]; top: number; height: number };
 export interface GridLayout { columns: number; rows: Row[]; totalHeight: number }
 
@@ -19,7 +19,7 @@ export function layoutGrid(list: ImageList, width: number, cell: number): GridLa
   let afterImages = false; // 上一行是图片行时，下一行之前要留 GAP
   for (const g of list.groups) {
     if (afterImages) y += GAP;
-    rows.push({ kind: "header", dir: g.dir, count: g.count, total: g.total, top: y, height: HEADER_HEIGHT });
+    rows.push({ kind: "header", key: g.key, count: g.count, total: g.total, top: y, height: HEADER_HEIGHT });
     y += HEADER_HEIGHT;
     afterImages = false;
     for (let i = 0; i < g.count; i += columns) {

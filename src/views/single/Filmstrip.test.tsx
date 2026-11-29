@@ -23,7 +23,8 @@ const stubProp = (proto: object, prop: string, desc: PropertyDescriptor) => {
 
 const flat = (n: number): ImageList => ({
   ids: Array.from({ length: n }, (_, i) => i + 1),
-  groups: [{ dir: "", start: 0, count: n, total: n }],
+  groups: [{ key: "", start: 0, count: n, total: n }],
+  groupBy: "dir",
 });
 const shownIds = (c: HTMLElement) => [...c.querySelectorAll<HTMLElement>(".strip-item")].map((e) => Number(e.dataset.id));
 const currentId = (c: HTMLElement) => Number(c.querySelector<HTMLElement>(".strip-current")?.dataset.id);
@@ -129,9 +130,10 @@ describe("Filmstrip", () => {
     const list: ImageList = {
       ids: [1, 2, 3, 4, 5],
       groups: [
-        { dir: "a", start: 0, count: 3, total: 3 },
-        { dir: "b", start: 3, count: 2, total: 2 },
+        { key: "a", start: 0, count: 3, total: 3 },
+        { key: "b", start: 3, count: 2, total: 2 },
       ],
+      groupBy: "dir",
     };
     const { container } = render(<Filmstrip list={list} current={1} />);
     expect(container.querySelectorAll(".strip-divider")).toHaveLength(1);
@@ -189,7 +191,7 @@ describe("Filmstrip", () => {
       const { rerender, pos } = scrolledAway(flat(200));
       // 在最前面插入 0 与 -1：当前项 50 移到第 51 项，left = 51 × 60 = 3060
       const ids = [-1, 0, ...flat(200).ids];
-      rerender(<Filmstrip list={{ ids, groups: [{ dir: "", start: 0, count: 202, total: 202 }] }} current={50} />);
+      rerender(<Filmstrip list={{ ids, groups: [{ key: "", start: 0, count: 202, total: 202 }], groupBy: "dir" }} current={50} />);
       expect(pos.left).toBe(3060 + 28 - 300);
     });
 

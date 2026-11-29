@@ -5,17 +5,19 @@ import { GAP, idsInRect, layoutGrid, moveInLayout, rowIndexOf, visibleIds, wante
 const list: ImageList = {
   ids: [1, 2, 3, 4, 5, 6, 7],
   groups: [
-    { dir: "", start: 0, count: 5, total: 5 },
-    { dir: "折叠", start: 5, count: 0, total: 9 },
-    { dir: "蜀国", start: 5, count: 2, total: 2 },
+    { key: "", start: 0, count: 5, total: 5 },
+    { key: "折叠", start: 5, count: 0, total: 9 },
+    { key: "蜀国", start: 5, count: 2, total: 2 },
   ],
+  groupBy: "dir",
 };
 
 describe("layoutGrid", () => {
   it("格子大小变化时列数和行位置都随之变化", () => {
     const big: ImageList = {
       ids: Array.from({ length: 40 }, (_, i) => i),
-      groups: [{ dir: "", start: 0, count: 20, total: 20 }, { dir: "a", start: 20, count: 20, total: 20 }],
+      groups: [{ key: "", start: 0, count: 20, total: 20 }, { key: "a", start: 20, count: 20, total: 20 }],
+    groupBy: "dir",
     };
     const small = layoutGrid(big, 700, 160);
     const large = layoutGrid(big, 700, 320);
@@ -35,18 +37,18 @@ describe("layoutGrid", () => {
       columns: 3,
       totalHeight: 664,
       rows: [
-        { kind: "header", dir: "", count: 5, total: 5, top: 0, height: 32 },
+        { kind: "header", key: "", count: 5, total: 5, top: 0, height: 32 },
         { kind: "images", ids: [1, 2, 3], top: 32, height: 184 },
         { kind: "images", ids: [4, 5], top: 224, height: 184 },
-        { kind: "header", dir: "折叠", count: 0, total: 9, top: 416, height: 32 },
-        { kind: "header", dir: "蜀国", count: 2, total: 2, top: 448, height: 32 },
+        { kind: "header", key: "折叠", count: 0, total: 9, top: 416, height: 32 },
+        { kind: "header", key: "蜀国", count: 2, total: 2, top: 448, height: 32 },
         { kind: "images", ids: [6, 7], top: 480, height: 184 },
       ],
     });
   });
 
   it("空列表高度为 0", () => {
-    expect(layoutGrid({ ids: [], groups: [] }, 800, 160)).toEqual({ columns: 4, rows: [], totalHeight: 0 });
+    expect(layoutGrid({ ids: [], groups: [], groupBy: "dir" }, 800, 160)).toEqual({ columns: 4, rows: [], totalHeight: 0 });
   });
 });
 
@@ -64,7 +66,8 @@ describe("wantedIds", () => {
   it("先视口内，再下方 overscan（自上而下），最后上方 overscan（由近及远）", () => {
     const big: ImageList = {
       ids: Array.from({ length: 10 }, (_, i) => i + 1),
-      groups: [{ dir: "", start: 0, count: 10, total: 10 }],
+      groups: [{ key: "", start: 0, count: 10, total: 10 }],
+    groupBy: "dir",
     };
     // 1 列、格子 160：图片行 top = 32 + 192k，高 184（行 k 含 ids[k]）
     const layout = layoutGrid(big, 160, 160);
@@ -85,9 +88,10 @@ describe("moveInLayout / rowIndexOf", () => {
   const nav: ImageList = {
     ids: [1, 2, 3, 4, 5, 6, 7],
     groups: [
-      { dir: "A", start: 0, count: 5, total: 5 },
-      { dir: "B", start: 5, count: 2, total: 2 },
+      { key: "A", start: 0, count: 5, total: 5 },
+      { key: "B", start: 5, count: 2, total: 2 },
     ],
+    groupBy: "dir",
   };
   const lay = layoutGrid(nav, 3 * 100 + 2 * GAP, 100);
 
@@ -129,9 +133,10 @@ describe("idsInRect", () => {
   const two: ImageList = {
     ids: [1, 2, 3, 4, 5, 6, 7],
     groups: [
-      { dir: "A", start: 0, count: 5, total: 5 },
-      { dir: "B", start: 5, count: 2, total: 2 },
+      { key: "A", start: 0, count: 5, total: 5 },
+      { key: "B", start: 5, count: 2, total: 2 },
     ],
+    groupBy: "dir",
   };
   const lay = layoutGrid(two, 496, 160);
 
@@ -164,9 +169,10 @@ describe("idsInRect", () => {
     const big: ImageList = {
       ids: Array.from({ length: n }, (_, i) => i),
       groups: [
-        { dir: "a", start: 0, count: n / 2, total: n / 2 },
-        { dir: "b", start: n / 2, count: n / 2, total: n / 2 },
+        { key: "a", start: 0, count: n / 2, total: n / 2 },
+        { key: "b", start: n / 2, count: n / 2, total: n / 2 },
       ],
+      groupBy: "dir",
     };
     const l = layoutGrid(big, 900, 160);
     expect(idsInRect(l, 160, { x0: 0, y0: 0, x1: 900, y1: l.totalHeight })).toEqual(big.ids);

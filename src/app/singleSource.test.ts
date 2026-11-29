@@ -55,7 +55,7 @@ describe("singleSource", () => {
     useNav.getState().openSingle(3, "basket");
     const list = getSingleList();
     expect(list.ids).toEqual([3, 4]);
-    expect(list.groups).toEqual([{ dir: "", start: 0, count: 2, total: 2 }]);
+    expect(list.groups).toEqual([{ key: "", start: 0, count: 2, total: 2 }]);
     // 篮子没变时返回同一个对象
     expect(getSingleList()).toBe(list);
   });

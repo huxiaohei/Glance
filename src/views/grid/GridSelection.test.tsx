@@ -43,9 +43,10 @@ const entry = (id: number, dir = ""): ImageEntry => {
 const list: ImageList = {
   ids: [1, 2, 3, 4],
   groups: [
-    { dir: "", start: 0, count: 2, total: 2 },
-    { dir: "sub", start: 2, count: 2, total: 2 },
+    { key: "", start: 0, count: 2, total: 2 },
+    { key: "sub", start: 2, count: 2, total: 2 },
   ],
+  groupBy: "dir",
 };
 const ids = () => [...useSelection.getState().ids].sort((a, b) => a - b);
 
@@ -114,14 +115,14 @@ describe("ThumbCell 指针选中", () => {
 describe("GroupHeader", () => {
   it("点“选中本组”选中整组且不折叠", () => {
     useSelection.getState().set(selectOnly(1));
-    render(<GroupHeader dir="sub" total={2} collapsed={false} />);
+    render(<GroupHeader groupKey="sub" groupBy="dir" total={2} collapsed={false} />);
     fireEvent.click(screen.getByRole("button", { name: t("grid.selectGroup") }));
     expect(ids()).toEqual([3, 4]);
     expect(useListView.getState().collapsed.size).toBe(0);
   });
 
   it("点标题其他位置仍然折叠", () => {
-    const { container } = render(<GroupHeader dir="sub" total={2} collapsed={false} />);
+    const { container } = render(<GroupHeader groupKey="sub" groupBy="dir" total={2} collapsed={false} />);
     fireEvent.click(container.querySelector(".group-header")!);
     expect(useListView.getState().collapsed.has("sub")).toBe(true);
   });

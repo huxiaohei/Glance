@@ -6,9 +6,10 @@ import { layoutStrip, scrollToShow, STRIP_DIVIDER, STRIP_GAP, STRIP_ITEM, stripV
 const list: ImageList = {
   ids: [1, 2, 3, 4, 5],
   groups: [
-    { dir: "a", start: 0, count: 3, total: 3 },
-    { dir: "b", start: 3, count: 2, total: 2 },
+    { key: "a", start: 0, count: 3, total: 3 },
+    { key: "b", start: 3, count: 2, total: 2 },
   ],
+  groupBy: "dir",
 };
 
 describe("layoutStrip", () => {
@@ -30,13 +31,14 @@ describe("layoutStrip", () => {
     const l: ImageList = {
       ids: [1, 2],
       groups: [
-        { dir: "a", start: 0, count: 1, total: 1 },
-        { dir: "b", start: 1, count: 0, total: 5 },
-        { dir: "c", start: 1, count: 1, total: 1 },
+        { key: "a", start: 0, count: 1, total: 1 },
+        { key: "b", start: 1, count: 0, total: 5 },
+        { key: "c", start: 1, count: 1, total: 1 },
       ],
+      groupBy: "dir",
     };
     expect(layoutStrip(l).items.map((x) => [x.left, x.groupStart])).toEqual([[0, false], [69, true]]);
-    expect(layoutStrip({ ids: [], groups: [] })).toEqual({ items: [], width: 0 });
+    expect(layoutStrip({ ids: [], groups: [], groupBy: "dir" })).toEqual({ items: [], width: 0 });
   });
 });
 
@@ -59,7 +61,7 @@ describe("scrollToShow", () => {
 describe("stripVisible", () => {
   it("stripVisible 只返回范围内的 id（1 万张里取中间一段）", () => {
     const ids = Array.from({ length: 10000 }, (_, i) => i + 1);
-    const layout = layoutStrip({ ids, groups: [{ dir: "", start: 0, count: 10000, total: 10000 }] });
+    const layout = layoutStrip({ ids, groups: [{ key: "", start: 0, count: 10000, total: 10000 }], groupBy: "dir" });
     // 范围 [60000 - 120, 60000 + 600 + 120) = [59880, 60720)：
     // 第 i 项（0 起）占 [60i, 60i + 56)；与范围相交的 i 从 998（[59880, 59936)）到 1011（[60660, 60716)）
     const got = stripVisible(layout, 60000, 600, 120);
