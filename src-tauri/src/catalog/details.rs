@@ -16,6 +16,7 @@ use glance_imaging::SrcFormat;
 use glance_imaging::heif::HeifKind;
 use glance_syscodec::Kind;
 
+use super::gps;
 use super::registry::{FileId, Registry};
 use super::scan::stamp_of;
 use super::source::read_image;
@@ -44,6 +45,16 @@ pub struct ImageDetails {
     pub multi_page: bool,
     /// 按 [`EXIF_KEYS`] 的顺序，只含存在的项。
     pub exif: Vec<ExifItem>,
+    /// 拍摄位置；没有或读不出为 None。
+    pub gps: Option<GpsInfo>,
+}
+
+/// 详情里显示的拍摄位置（已格式化）。
+#[derive(Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GpsInfo {
+    pub coords: String,
+    pub altitude: Option<String>,
 }
 
 #[derive(Debug, PartialEq, Serialize)]
@@ -349,6 +360,18 @@ pub fn image_details(path: &Path) -> Option<ImageDetails> {
     }
     let exif = head.exif.as_deref().and_then(parse_exif);
     let dpi = head.dpi.or_else(|| exif.as_ref().and_then(exif_dpi));
+    // gps::read 万一 panic，当作没有位置
+    let gps = exif
+        .as_ref()
+        .and_then(|e| {
+            catch_unwind(AssertUnwindSafe(|| gps::read(e)))
+                .ok()
+                .flatten()
+        })
+        .map(|g| GpsInfo {
+            coords: gps::coords_text(&g),
+            altitude: gps::altitude_text(&g),
+        });
     Some(ImageDetails {
         path: path.to_string_lossy().into_owned(),
         mtime_ms: stamp.mtime_ms,
@@ -360,7 +383,21 @@ pub fn image_details(path: &Path) -> Option<ImageDetails> {
         vector: head.vector,
         multi_page: head.multi_page,
         exif: exif.as_ref().map(exif_items).unwrap_or_default(),
+        gps,
     })
+}
+
+/// 读文件头里的拍摄位置，供“复制坐标”等命令用。读不出、文件不在、解析库 panic 都返回 None。
+pub fn gps_of(path: &Path) -> Option<gps::Gps> {
+    let file = File::open(path).ok()?;
+    let mut r = BufReader::new(file);
+    catch_unwind(AssertUnwindSafe(|| {
+        let head = probe(&mut r);
+        let exif = head.exif.as_deref().and_then(parse_exif)?;
+        gps::read(&exif)
+    }))
+    .ok()
+    .flatten()
 }
 
 /// 由 ID 经登记表换算路径后取详情；ID 未登记或文件不在了返回 Err。
@@ -1686,6 +1723,31 @@ mod tests {
         assert_eq!(d.has_alpha, Some(false));
         assert!(!d.animated);
         assert!(d.exif.is_empty());
+    }
+
+    #[test]
+    fn png_without_exif_has_no_gps() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = write(tmp.path(), "a.png", &png(4, 2));
+        assert_eq!(image_details(&p).unwrap().gps, None);
+    }
+
+    #[test]
+    fn heif_exif_gps_shows_in_details() {
+        use glance_imaging::heif::testkit::{ExifSpec, SampleOpts};
+        use glance_imaging::testkit::{GPS_SAMPLES, gps_exif};
+        let tmp = tempfile::tempdir().unwrap();
+        let o = SampleOpts {
+            exif: Some(ExifSpec {
+                iloc_version: 1,
+                skip: 6,
+                tiff: gps_exif(&GPS_SAMPLES[0].1),
+            }),
+            ..Default::default()
+        };
+        let p = heif_file(tmp.path(), "g.heic", &o);
+        let g = image_details(&p).unwrap().gps.unwrap();
+        assert_eq!(g.coords, "31.23042° N, 121.47370° E");
     }
 
     #[test]

@@ -29,6 +29,8 @@ pub enum Preset {
     Formats,
     /// V1.1-C 的拍摄时间样张；`--count N`（N 大于 0）时改为直接造 N 张带递增拍摄时间的小 JPG。
     Shots,
+    /// V1.1-D 的拍摄位置样张：六个带不同 GPS 的 JPEG（北东、南西、有海拔、海平面以下、0,0、残缺）。
+    Gps,
 }
 
 #[derive(Parser)]
@@ -51,6 +53,7 @@ pub fn generate(preset: Preset, out: &Path, count: usize) -> Result<Vec<PathBuf>
         Preset::Oriented => oriented(out),
         Preset::Formats => formats(out),
         Preset::Shots => shots(out, count),
+        Preset::Gps => gps(out),
     }
 }
 
@@ -713,6 +716,17 @@ fn shots(out: &Path, count: usize) -> Result<Vec<PathBuf>> {
         files.push(path);
     }
     set_shot_mtime(&files)?;
+    Ok(files)
+}
+
+fn gps(out: &Path) -> Result<Vec<PathBuf>> {
+    use glance_imaging::testkit::{gps_exif, jpeg_with_exif, GPS_SAMPLES};
+    let mut files = Vec::new();
+    for (name, spec) in GPS_SAMPLES.iter() {
+        let path = out.join(format!("{name}.jpg"));
+        fs::write(&path, jpeg_with_exif(&gps_exif(spec)))?;
+        files.push(path);
+    }
     Ok(files)
 }
 
