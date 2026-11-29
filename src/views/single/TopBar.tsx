@@ -45,11 +45,17 @@ export default function TopBar({ id }: { id: FileId }) {
   // 值一时取不到（条目暂缺）时什么都不动：不覆盖上一次的值，也不清掉正在走的计时
   const [changed, setChanged] = useState(false);
   const prevDir = useRef<string | undefined>(watched);
+  const prevByDay = useRef(byDay);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   useEffect(() => {
     if (watched === undefined) return;
     const prev = prevDir.current;
     prevDir.current = watched;
+    // 分组方式翻转（如拍摄时间读完）：记录的值换了种类，只更新记录，不算“变了”
+    if (prevByDay.current !== byDay) {
+      prevByDay.current = byDay;
+      return;
+    }
     if (prev === undefined || prev === watched) return;
     setChanged(true);
     clearTimeout(timer.current);

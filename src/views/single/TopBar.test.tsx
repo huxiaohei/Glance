@@ -134,6 +134,18 @@ describe("TopBar 按天分组时的日期", () => {
     expect(hl(container)).toBe(false);
   });
 
+  it("分组由按目录翻成按天、当前图不变：日期出现但不高亮；随后切到另一天的图才高亮", () => {
+    useListView.setState({ groupBy: "dir" });
+    useNav.getState().openSingle(1);
+    const { container, rerender } = render(<TopBar id={1} />);
+    expect(day(container)).toBeNull();
+    act(() => useListView.setState({ groupBy: "day" }));
+    expect(day(container)!.textContent).toBe(formatDay("2026-11-03"));
+    expect(hl(container)).toBe(false);
+    rerender(<TopBar id={3} />);
+    expect(hl(container)).toBe(true);
+  });
+
   it("来源为 basket 或 selection：没有日期", () => {
     useNav.getState().openCompare();
     useNav.getState().openSingle(1, "basket");

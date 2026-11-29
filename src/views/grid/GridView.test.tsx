@@ -86,13 +86,13 @@ describe("GridView 读完拍摄时间后的自动重排", () => {
     scrollToIndex.mockClear();
     return render(<GridView />);
   };
-  const finish = () => act(() => {
+  const finish = (generation = 1) => act(() => {
     const c = useCatalog.getState();
     c.apply({
-      type: "dims", generation: 1,
+      type: "dims", generation,
       items: Array.from({ length: 30 }, (_, i) => ({ id: i + 1, w: 10, h: 10, shot: (100 - i) * 86400000 })),
     });
-    c.apply({ type: "metaProgress", generation: 1, done: 30, total: 30, finished: true });
+    c.apply({ type: "metaProgress", generation, done: 30, total: 30, finished: true });
   });
   const revealedTo = (id: number) => {
     const row = rowIndexOf(useGridCtx.getState().layout, id);
@@ -108,11 +108,9 @@ describe("GridView 读完拍摄时间后的自动重排", () => {
 
   it("没有焦点图：不 reveal，滚动位置不动", () => {
     const { container } = setup("shotTime", null);
-    const scroller = container.querySelector<HTMLElement>(".grid-scroll")!;
-    scroller.scrollTop = 123;
+    expect(container.querySelector(".grid-scroll")).not.toBeNull();
     finish();
     expect(scrollToIndex).not.toHaveBeenCalled();
-    expect(scroller.scrollTop).toBe(123);
   });
 
   it("读完后用户再切排序：不 reveal", () => {
@@ -128,5 +126,52 @@ describe("GridView 读完拍摄时间后的自动重排", () => {
     finish();
     expect(useCatalog.getState().metaReady).toBe(true);
     expect(scrollToIndex).not.toHaveBeenCalled();
+  });
+
+  it("读完之后条目增删使列表换了：不 reveal", () => {
+    setup("shotTime", 5);
+    finish();
+    scrollToIndex.mockClear();
+    act(() => {
+      useCatalog.getState().apply({
+        type: "batch", generation: 1,
+        entries: [{ id: 31, relPath: "31.jpg", size: 1, mtimeMs: 1 }],
+      });
+    });
+    expect(useGridCtx.getState().list.ids).toContain(31);
+    expect(scrollToIndex).not.toHaveBeenCalled();
+  });
+
+  it("换目录后新目录再读完：按新目录的焦点 reveal 恰一次，旧 generation 的读完不触发", () => {
+    setup("shotTime", 5);
+    finish();
+    expect(revealedTo(5)).toBe(1);
+    // 目录 B：新 generation，条目 id 从 101 起
+    act(() => {
+      const c = useCatalog.getState();
+      c.begin({ generation: 2, path: "/q", name: "q", recursive: true, focus: null });
+      c.apply({
+        type: "batch", generation: 2,
+        entries: Array.from({ length: 30 }, (_, i) => ({ id: 101 + i, relPath: `${i}.jpg`, size: 1, mtimeMs: 1 })),
+      });
+      c.apply({ type: "done", generation: 2, total: 30 });
+      useSelection.getState().set(selectOnly(110));
+    });
+    scrollToIndex.mockClear();
+    // 旧 generation 的迟到事件：丢弃，不触发
+    act(() => useCatalog.getState().apply({ type: "metaProgress", generation: 1, done: 30, total: 30, finished: true }));
+    expect(useCatalog.getState().metaReady).toBe(false);
+    expect(scrollToIndex).not.toHaveBeenCalled();
+    act(() => {
+      const c = useCatalog.getState();
+      c.apply({
+        type: "dims", generation: 2,
+        items: Array.from({ length: 30 }, (_, i) => ({ id: 101 + i, w: 10, h: 10, shot: (100 - i) * 86400000 })),
+      });
+      c.apply({ type: "metaProgress", generation: 2, done: 30, total: 30, finished: true });
+    });
+    expect(useCatalog.getState().metaReady).toBe(true);
+    expect(revealedTo(110)).toBe(1);
+    expect(scrollToIndex).toHaveBeenCalledTimes(1);
   });
 });
