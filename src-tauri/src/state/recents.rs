@@ -1,5 +1,5 @@
 //! 最近打开的目录：`<配置目录>/recents.json`。
-use super::settings::SortKey;
+use super::settings::{GroupBy, SortKey};
 use super::store;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -24,6 +24,7 @@ pub struct Recent {
     pub last: Option<String>,
     pub sort: Option<SortKey>,
     pub include_subdirs: Option<bool>,
+    pub group_by: Option<GroupBy>,
 }
 
 /// 打开一个目录后汇报的状态。
@@ -34,6 +35,7 @@ pub struct Note {
     pub last: Option<String>,
     pub sort: SortKey,
     pub include_subdirs: bool,
+    pub group_by: GroupBy,
 }
 
 /// 缓存键：恰好 32 个小写十六进制字符。
@@ -81,6 +83,7 @@ impl RecentList {
             r.last = note.last;
             r.sort = Some(note.sort);
             r.include_subdirs = Some(note.include_subdirs);
+            r.group_by = Some(note.group_by);
         }
     }
 
@@ -131,6 +134,7 @@ pub struct RecentEntry {
     pub exists: bool,
     pub sort: Option<SortKey>,
     pub include_subdirs: Option<bool>,
+    pub group_by: Option<GroupBy>,
 }
 
 pub struct RecentsState {
@@ -184,6 +188,7 @@ impl RecentsState {
                 pinned: r.pinned,
                 sort: r.sort,
                 include_subdirs: r.include_subdirs,
+                group_by: r.group_by,
             })
             .collect()
     }
@@ -211,6 +216,7 @@ mod tests {
             last: Some("a/b.png".into()),
             sort: SortKey::Mtime,
             include_subdirs: false,
+            group_by: GroupBy::Dir,
         }
     }
 
@@ -338,6 +344,7 @@ mod tests {
                 last: None,
                 sort: SortKey::Size,
                 include_subdirs: true,
+                group_by: GroupBy::Dir,
             },
         );
         let a = l.get("/a").unwrap();
@@ -392,11 +399,13 @@ mod tests {
             exists: true,
             sort: Some(SortKey::Mtime),
             include_subdirs: Some(false),
+            group_by: Some(GroupBy::Day),
         };
         assert_eq!(
             serde_json::to_value(e).unwrap(),
             json!({"path":"/a","name":"a","count":2,"thumbs":[K],"pinned":true,
-                   "exists":true,"sort":"mtime","includeSubdirs":false})
+                   "exists":true,"sort":"mtime","includeSubdirs":false,
+                   "groupBy":"day"})
         );
     }
 
@@ -487,6 +496,71 @@ mod tests {
         let again = RecentsState::load(cfg.path());
         let paths: Vec<String> = again.entries().into_iter().map(|e| e.path).collect();
         assert_eq!(paths, vec!["/a", "/d", "/c"]);
+    }
+
+    #[test]
+    fn note_records_group_by() {
+        let mut l = RecentList::default();
+        l.touch("/a", "a");
+        l.note(
+            "/a",
+            Note {
+                group_by: GroupBy::Day,
+                ..note(1)
+            },
+        );
+        assert_eq!(l.get("/a").unwrap().group_by, Some(GroupBy::Day));
+    }
+
+    #[test]
+    fn old_recents_without_group_by_load_as_none() {
+        let r: Recent =
+            serde_json::from_value(json!({"path":"/a","name":"a","sort":"mtime"})).unwrap();
+        assert_eq!(r.group_by, None);
+        assert_eq!(r.path, "/a");
+        assert_eq!(r.name, "a");
+        assert_eq!(r.sort, Some(SortKey::Mtime));
+        assert_eq!(r.include_subdirs, None);
+    }
+
+    #[test]
+    fn unknown_group_by_drops_only_that_item() {
+        let cfg = tempfile::tempdir().unwrap();
+        let items = json!([
+            {"path": "/a", "name": "a", "groupBy": "day"},
+            {"path": "/b", "name": "b", "groupBy": "month"},
+        ]);
+        std::fs::write(
+            cfg.path().join("recents.json"),
+            serde_json::to_vec(&items).unwrap(),
+        )
+        .unwrap();
+        let st = RecentsState::load(cfg.path());
+        let got: Vec<(String, Option<GroupBy>)> = st
+            .entries()
+            .into_iter()
+            .map(|e| (e.path, e.group_by))
+            .collect();
+        assert_eq!(got, vec![("/a".to_string(), Some(GroupBy::Day))]);
+    }
+
+    #[test]
+    fn entries_expose_group_by() {
+        let cfg = tempfile::tempdir().unwrap();
+        let st = RecentsState::load(cfg.path());
+        st.update(|l| {
+            l.touch("/a", "a");
+            l.note(
+                "/a",
+                Note {
+                    group_by: GroupBy::Day,
+                    ..note(2)
+                },
+            );
+        });
+        let e = st.entries().remove(0);
+        assert_eq!(e.group_by, Some(GroupBy::Day));
+        assert_eq!(serde_json::to_value(e).unwrap()["groupBy"], json!("day"));
     }
 
     #[test]

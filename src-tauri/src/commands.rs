@@ -17,7 +17,7 @@ use crate::catalog::session::{
 use crate::catalog::watch::{SessionMsg, serve};
 use crate::decode::Decoder;
 use crate::state::recents::{Note, RECENT_THUMBS, RecentEntry, RecentsState};
-use crate::state::settings::SortKey;
+use crate::state::settings::{GroupBy, SortKey};
 use crate::thumbs::{ThumbCache, ThumbEvent, Thumbs, Tier};
 
 /// 打开目录或图片文件。扫描与之后的目录监听在一条专属的会话线程里进行，
@@ -185,6 +185,7 @@ pub fn recents_note(
     last: Option<u32>,
     sort: SortKey,
     include_subdirs: bool,
+    group_by: Option<GroupBy>,
     registry: State<'_, Arc<Registry>>,
     sessions: State<'_, Sessions>,
     recents: State<'_, RecentsState>,
@@ -199,7 +200,13 @@ pub fn recents_note(
         last,
         sort,
         include_subdirs,
+        resolve_group_by(group_by),
     );
+}
+
+/// 旧前端不带 `groupBy`，按“按目录”记。
+fn resolve_group_by(group_by: Option<GroupBy>) -> GroupBy {
+    group_by.unwrap_or_default()
 }
 
 /// `generation` 不是当前会话时整条忽略。`first` 只取前 4 个，经登记表换路径，
@@ -215,6 +222,7 @@ pub(crate) fn note_recent(
     last: Option<u32>,
     sort: SortKey,
     include_subdirs: bool,
+    group_by: GroupBy,
 ) {
     let Some((current, root)) = sessions.current() else {
         return;
@@ -240,6 +248,7 @@ pub(crate) fn note_recent(
         last,
         sort,
         include_subdirs,
+        group_by,
     };
     recents.update(|l| l.note(&root.to_string_lossy(), note));
 }
@@ -306,7 +315,7 @@ pub fn basket_check(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::state::settings::SortKey;
+    use crate::state::settings::{GroupBy, SortKey};
     use std::path::Path;
 
     /// 规范化的临时目录（macOS 上 /var → /private/var），与会话根目录同一形式。
@@ -376,6 +385,7 @@ mod tests {
                 last,
                 SortKey::Mtime,
                 true,
+                GroupBy::Dir,
             );
         }
         fn entry(&self) -> crate::state::recents::RecentEntry {
@@ -385,6 +395,12 @@ mod tests {
                 .find(|e| e.path == self.key)
                 .unwrap()
         }
+    }
+
+    #[test]
+    fn recents_note_without_group_by_counts_as_dir() {
+        assert_eq!(resolve_group_by(None), GroupBy::Dir);
+        assert_eq!(resolve_group_by(Some(GroupBy::Day)), GroupBy::Day);
     }
 
     #[test]
@@ -543,6 +559,7 @@ mod tests {
                         last: Some(bad.to_string()),
                         sort: SortKey::Name,
                         include_subdirs: true,
+                        group_by: GroupBy::Dir,
                     },
                 )
             });

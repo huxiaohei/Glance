@@ -33,6 +33,16 @@ pub enum SortKey {
     Name,
     Mtime,
     Size,
+    ShotTime,
+}
+
+/// 网格的分组方式：按目录，或按拍摄日。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum GroupBy {
+    #[default]
+    Dir,
+    Day,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -334,6 +344,25 @@ mod tests {
         st.set(next.clone()).unwrap();
         assert_eq!(st.get(), next);
         assert_eq!(SettingsState::load(dir.path()).get(), next);
+    }
+
+    #[test]
+    fn sort_key_shot_time_round_trips() {
+        assert_eq!(
+            serde_json::to_string(&SortKey::ShotTime).unwrap(),
+            "\"shotTime\""
+        );
+        assert_eq!(
+            serde_json::from_str::<SortKey>("\"shotTime\"").unwrap(),
+            SortKey::ShotTime
+        );
+    }
+
+    #[test]
+    fn group_by_serialises_camel_case_and_defaults_to_dir() {
+        assert_eq!(serde_json::to_string(&GroupBy::Day).unwrap(), "\"day\"");
+        assert_eq!(serde_json::to_string(&GroupBy::Dir).unwrap(), "\"dir\"");
+        assert_eq!(GroupBy::default(), GroupBy::Dir);
     }
 
     #[test]
