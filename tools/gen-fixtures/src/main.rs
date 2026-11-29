@@ -27,6 +27,8 @@ pub enum Preset {
     Oriented,
     /// V1.1-B 的新格式样张：svg/、tga/、tiff/、psd/、broken/（截断版本）与 mixed/（混合目录，16 张）。
     Formats,
+    /// V1.1-C 的拍摄时间样张；`--count N`（N 大于 0）时改为直接造 N 张带递增拍摄时间的小 JPG。
+    Shots,
 }
 
 #[derive(Parser)]
@@ -35,8 +37,9 @@ struct Cli {
     preset: Preset,
     #[arg(long)]
     out: PathBuf,
-    #[arg(long, default_value_t = 300)]
-    count: usize,
+    /// 数量；`many` 默认 300，`shots` 不给则造固定样张集合。
+    #[arg(long)]
+    count: Option<usize>,
 }
 
 pub fn generate(preset: Preset, out: &Path, count: usize) -> Result<Vec<PathBuf>> {
@@ -47,6 +50,7 @@ pub fn generate(preset: Preset, out: &Path, count: usize) -> Result<Vec<PathBuf>
         Preset::Many => many(out, count),
         Preset::Oriented => oriented(out),
         Preset::Formats => formats(out),
+        Preset::Shots => shots(out, count),
     }
 }
 
@@ -498,9 +502,237 @@ fn formats(out: &Path) -> Result<Vec<PathBuf>> {
     Ok(files)
 }
 
+const SHOT_W: u32 = 32;
+const SHOT_H: u32 = 24;
+/// 所有样张统一的修改时间：2026-11-20 12:00:00（按 UTC 折算，不引入时区库）。
+const SHOT_MTIME_SECS: u64 = 1_795_176_000;
+
+/// 带拍摄时间的大端 TIFF：IFD0 里放 `DateTime`（可选）与指向 Exif IFD 的指针（有原始时间或亚秒时），
+/// Exif IFD 里放 `DateTimeOriginal`、`SubSecTimeOriginal`。
+fn shot_exif(original: Option<&str>, modified: Option<&str>, subsec: Option<&str>) -> Vec<u8> {
+    fn ascii(s: &str) -> Vec<u8> {
+        let mut v = s.as_bytes().to_vec();
+        v.push(0);
+        v
+    }
+    let has_exif_ifd = original.is_some() || subsec.is_some();
+    let n0 = usize::from(modified.is_some()) + usize::from(has_exif_ifd);
+    let ifd0_len = 2 + n0 * 12 + 4;
+    let ifd0_at = 8usize;
+    // 数据区排布：IFD0 之后依次是 DateTime 的值、Exif IFD、Exif IFD 的值
+    let dt_value = modified.map(ascii);
+    let dt_at = ifd0_at + ifd0_len;
+    let exif_ifd_at = dt_at + dt_value.as_ref().map_or(0, Vec::len);
+    let orig_value = original.map(ascii);
+    let sub_value = subsec.map(ascii);
+    let n1 = usize::from(orig_value.is_some()) + usize::from(sub_value.is_some());
+    let exif_ifd_len = 2 + n1 * 12 + 4;
+    let value_at = exif_ifd_at + exif_ifd_len;
+
+    let entry = |out: &mut Vec<u8>, tag: u16, ty: u16, count: u32, value: u32| {
+        out.extend(tag.to_be_bytes());
+        out.extend(ty.to_be_bytes());
+        out.extend(count.to_be_bytes());
+        out.extend(value.to_be_bytes());
+    };
+    let mut tiff = b"MM\0\x2a\0\0\0\x08".to_vec();
+    tiff.extend((n0 as u16).to_be_bytes());
+    if let Some(v) = &dt_value {
+        entry(&mut tiff, 0x0132, 2, v.len() as u32, dt_at as u32);
+    }
+    if has_exif_ifd {
+        entry(&mut tiff, 0x8769, 4, 1, exif_ifd_at as u32);
+    }
+    tiff.extend(0u32.to_be_bytes());
+    if let Some(v) = &dt_value {
+        tiff.extend(v);
+    }
+    tiff.extend((n1 as u16).to_be_bytes());
+    let mut tail: Vec<u8> = Vec::new();
+    if let Some(v) = &orig_value {
+        entry(&mut tiff, 0x9003, 2, v.len() as u32, value_at as u32);
+        tail.extend(v);
+    }
+    if let Some(v) = &sub_value {
+        // 不足四字节的值直接放在条目里（左对齐）
+        let mut inline = v.clone();
+        inline.resize(4, 0);
+        tiff.extend(0x9291u16.to_be_bytes());
+        tiff.extend(2u16.to_be_bytes());
+        tiff.extend((v.len() as u32).to_be_bytes());
+        tiff.extend(&inline);
+    }
+    tiff.extend(0u32.to_be_bytes());
+    tiff.extend(tail);
+    tiff
+}
+
+/// 一张小 JPG，色块随 `seed` 变；`exif` 为 None 时不带 EXIF。
+fn shot_jpg(path: &Path, seed: u32, exif: Option<Vec<u8>>) -> Result<()> {
+    let color = [
+        (seed * 37 % 256) as u8,
+        (seed * 91 % 256) as u8,
+        (seed * 53 % 256) as u8,
+    ];
+    let rgb = color.repeat((SHOT_W * SHOT_H) as usize);
+    let mut encoder = JpegEncoder::new_with_quality(BufWriter::new(File::create(path)?), 90);
+    if let Some(exif) = exif {
+        encoder.set_exif_metadata(exif)?;
+    }
+    encoder.write_image(&rgb, SHOT_W, SHOT_H, ExtendedColorType::Rgb8)?;
+    Ok(())
+}
+
+fn set_shot_mtime(files: &[PathBuf]) -> Result<()> {
+    let t = std::time::UNIX_EPOCH + std::time::Duration::from_secs(SHOT_MTIME_SECS);
+    for f in files {
+        File::options().write(true).open(f)?.set_modified(t)?;
+    }
+    Ok(())
+}
+
+/// 自 1970-01-01 起的天数换成公历年月日（Howard Hinnant 的算法）。
+fn civil_from_days(z: i64) -> (i64, u32, u32) {
+    let z = z + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    (y, m, d)
+}
+
+/// 2026-11-01 00:00:00 之后第 `secs` 秒的 EXIF 时间串。
+fn exif_time_from(secs: u64) -> String {
+    const BASE_DAYS: i64 = 20_758; // 2026-11-01 自 1970-01-01 起的天数
+    let days = BASE_DAYS + (secs / 86_400) as i64;
+    let (y, m, d) = civil_from_days(days);
+    let r = secs % 86_400;
+    format!(
+        "{y:04}:{m:02}:{d:02} {:02}:{:02}:{:02}",
+        r / 3600,
+        r % 3600 / 60,
+        r % 60
+    )
+}
+
+/// 文件名与时间顺序无关：按序号散列。
+fn scrambled(n: usize) -> String {
+    format!("IMG_{:04}", (n * 7919 + 1301) % 10_000)
+}
+
+fn shots(out: &Path, count: usize) -> Result<Vec<PathBuf>> {
+    let mut files = Vec::new();
+    if count > 0 {
+        for n in 0..count {
+            let path = out.join(format!("{}-{n}.jpg", scrambled(n)));
+            let exif = shot_exif(Some(&exif_time_from(n as u64 * 30)), None, None);
+            shot_jpg(&path, n as u32, Some(exif))?;
+            files.push(path);
+        }
+        set_shot_mtime(&files)?;
+        return Ok(files);
+    }
+    for d in ["相机", "手机"] {
+        fs::create_dir_all(out.join(d))?;
+    }
+    // 带 DateTimeOriginal 的 JPG：跨 4 天，两个子目录的日期交叉
+    let dated: [(&str, &str); 9] = [
+        ("相机", "2026:11:01 10:00:00"),
+        ("相机", "2026:11:02 09:30:00"),
+        ("相机", "2026:11:03 14:15:00"),
+        ("相机", "2026:11:04 08:00:00"),
+        ("手机", "2026:11:01 18:20:00"),
+        ("手机", "2026:11:02 12:00:00"),
+        ("手机", "2026:11:03 07:45:00"),
+        ("手机", "2026:11:04 21:10:00"),
+        ("手机", "2026:11:02 20:00:00"),
+    ];
+    let mut seed = 0u32;
+    let mut next_seed = || {
+        seed += 1;
+        seed
+    };
+    for (n, (dir, time)) in dated.iter().enumerate() {
+        let path = out.join(dir).join(format!("{}.jpg", scrambled(n)));
+        shot_jpg(&path, next_seed(), Some(shot_exif(Some(time), None, None)))?;
+        files.push(path);
+    }
+    // 跨午夜连拍 4 张（名字顺序与时间顺序不一致）
+    for (name, time) in [
+        ("午夜-丙", "2026:11:03 00:00:00"),
+        ("午夜-甲", "2026:11:02 23:59:58"),
+        ("午夜-丁", "2026:11:03 00:00:01"),
+        ("午夜-乙", "2026:11:02 23:59:59"),
+    ] {
+        let path = out.join("相机").join(format!("{name}.jpg"));
+        shot_jpg(&path, next_seed(), Some(shot_exif(Some(time), None, None)))?;
+        files.push(path);
+    }
+    // 同一秒两张，亚秒 "10" 与 "90"
+    for (name, sub) in [("同秒-后", "90"), ("同秒-先", "10")] {
+        let path = out.join("手机").join(format!("{name}.jpg"));
+        let exif = shot_exif(Some("2026:11:03 12:00:00"), None, Some(sub));
+        shot_jpg(&path, next_seed(), Some(exif))?;
+        files.push(path);
+    }
+    // 只有 DateTime
+    let path = out.join("只有修改时间.jpg");
+    shot_jpg(
+        &path,
+        next_seed(),
+        Some(shot_exif(None, Some("2026:11:02 08:08:08"), None)),
+    )?;
+    files.push(path);
+    // 全零日期
+    let path = out.join("全零日期.jpg");
+    shot_jpg(
+        &path,
+        next_seed(),
+        Some(shot_exif(Some("0000:00:00 00:00:00"), None, None)),
+    )?;
+    files.push(path);
+    // EXIF 被截断：APP1 段合法，TIFF 内部在 Exif IFD 条目表中间断掉
+    let full = shot_exif(Some("2026:11:02 08:08:08"), None, None);
+    let exif_ifd_at = u32::from_be_bytes(full[18..22].try_into().unwrap()) as usize;
+    let path = out.join("EXIF截断.jpg");
+    shot_jpg(&path, next_seed(), Some(full[..exif_ifd_at + 4].to_vec()))?;
+    files.push(path);
+    // 不带 EXIF 的 PNG 三张
+    for (dir, name) in [
+        ("", "无EXIF-1.png"),
+        ("相机", "无EXIF-2.png"),
+        ("手机", "无EXIF-3.png"),
+    ] {
+        let rgb = [(next_seed() * 40 % 256) as u8, 90, 160].repeat((SHOT_W * SHOT_H) as usize);
+        let path = out.join(dir).join(name);
+        write_png_dims(&path, &rgb, SHOT_W, SHOT_H)?;
+        files.push(path);
+    }
+    set_shot_mtime(&files)?;
+    Ok(files)
+}
+
+fn write_png_dims(path: &Path, rgb: &[u8], w: u32, h: u32) -> Result<()> {
+    PngEncoder::new(BufWriter::new(File::create(path)?)).write_image(
+        rgb,
+        w,
+        h,
+        ExtendedColorType::Rgb8,
+    )?;
+    Ok(())
+}
+
 fn main() -> Result<()> {
     let cli = Cli::parse();
-    for file in generate(cli.preset, &cli.out, cli.count)? {
+    let count = cli.count.unwrap_or(match cli.preset {
+        Preset::Shots => 0,
+        _ => 300,
+    });
+    for file in generate(cli.preset, &cli.out, count)? {
         println!("{}", file.display());
     }
     Ok(())
@@ -591,5 +823,72 @@ mod tests {
             );
         }
         assert_eq!(list("mixed").len(), 16);
+    }
+
+    fn all_files(dir: &Path) -> Vec<PathBuf> {
+        let mut out = vec![];
+        for e in std::fs::read_dir(dir).unwrap() {
+            let p = e.unwrap().path();
+            if p.is_dir() {
+                out.extend(all_files(&p));
+            } else {
+                out.push(p);
+            }
+        }
+        out.sort();
+        out
+    }
+
+    fn contains(hay: &[u8], needle: &[u8]) -> bool {
+        hay.windows(needle.len()).any(|w| w == needle)
+    }
+
+    #[test]
+    fn shots_preset_writes_expected_times() {
+        let dir = tempfile::tempdir().unwrap();
+        generate(Preset::Shots, dir.path(), 0).unwrap();
+        let files = all_files(dir.path());
+        assert_eq!(files.len(), 21, "{files:?}");
+        let mtimes: std::collections::HashSet<_> = files
+            .iter()
+            .map(|f| std::fs::metadata(f).unwrap().modified().unwrap())
+            .collect();
+        assert_eq!(mtimes.len(), 1, "修改时间应全相同");
+        let jpgs = files
+            .iter()
+            .filter(|f| f.extension().unwrap() == "jpg")
+            .count();
+        let pngs = files.len() - jpgs;
+        assert_eq!((jpgs, pngs), (18, 3));
+        let blobs: Vec<Vec<u8>> = files.iter().map(|f| std::fs::read(f).unwrap()).collect();
+        for needle in [
+            "2026:11:02 23:59:58",
+            "2026:11:02 23:59:59",
+            "2026:11:03 00:00:00",
+            "2026:11:03 00:00:01",
+            "0000:00:00 00:00:00",
+        ] {
+            assert!(
+                blobs.iter().any(|b| contains(b, needle.as_bytes())),
+                "找不到 {needle}"
+            );
+        }
+        for d in ["相机", "手机"] {
+            assert!(dir.path().join(d).is_dir());
+        }
+        // 能读出尺寸（含 EXIF 被截断的那张）
+        for f in &files {
+            image::image_dimensions(f).unwrap_or_else(|e| panic!("{}: {e}", f.display()));
+        }
+    }
+
+    #[test]
+    fn shots_count_generates_n_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = generate(Preset::Shots, dir.path(), 20).unwrap();
+        assert_eq!(files.len(), 20);
+        let on_disk = all_files(dir.path());
+        assert_eq!(on_disk.len(), 20);
+        assert!(on_disk.iter().all(|f| f.extension().unwrap() == "jpg"));
     }
 }
