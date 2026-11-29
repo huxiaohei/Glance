@@ -17,7 +17,7 @@ use crate::decode::{DecodeError, Decoder};
 use crate::fileops::fsx::FsError;
 
 /// 复制到剪贴板的图片像素数上限（宽 × 高）。
-const CLIPBOARD_MAX_PIXELS: u64 = 100_000_000;
+pub(crate) const CLIPBOARD_MAX_PIXELS: u64 = 100_000_000;
 
 /// 读出并解码要复制的图片。未登记或文件不存在 → NotFound；超过像素上限 → TooLarge；
 /// 解码失败 → Other；其他读文件错误按 io 错误归类。

@@ -1775,6 +1775,7 @@ dependencies = [
 name = "glance"
 version = "1.0.0"
 dependencies = [
+ "arboard",
  "blake3",
  "dirs 6.0.0",
  "drag",

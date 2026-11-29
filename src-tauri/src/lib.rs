@@ -1,6 +1,9 @@
 pub mod catalog;
 mod basket;
 mod batch;
+// Task 7 接上后去掉
+#[allow(dead_code)]
+mod clip;
 mod commands;
 pub mod decode;
 mod dragout;
