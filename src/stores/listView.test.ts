@@ -63,3 +63,12 @@ it("折叠集合属于另一种分组时，先清空再加入并改归属", () =
   expect([...useListView.getState().collapsed]).toEqual(["2026-11-03"]);
   expect(useListView.getState().collapsedFor).toBe("day");
 });
+
+it("resetForNewRoot 带 sort：一并设排序，fallbackSort 取该排序；是拍摄时间则取 name", () => {
+  const s = useListView.getState();
+  s.setSort("size");
+  s.resetForNewRoot(true, "shotTime");
+  expect(useListView.getState()).toMatchObject({ sort: "shotTime", fallbackSort: "name" });
+  s.resetForNewRoot(true, "mtime");
+  expect(useListView.getState()).toMatchObject({ sort: "mtime", fallbackSort: "mtime" });
+});

@@ -31,6 +31,7 @@ const entry = (over: Partial<RecentEntry> = {}): RecentEntry => ({
   exists: true,
   sort: null,
   includeSubdirs: null,
+  groupBy: null,
   ...over,
 });
 

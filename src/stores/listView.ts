@@ -20,7 +20,7 @@ export interface ListViewState {
   toggleCollapsed(key: string, groupBy: GroupBy): void;
   toggleTree(): void;
   setCell(px: number): void;       // 取整并夹到 [CELL_MIN, CELL_MAX]
-  resetForNewRoot(includeSubdirs: boolean): void;   // 清空筛选、折叠与分组方式，保留排序与格子大小
+  resetForNewRoot(includeSubdirs: boolean, sort?: SortKey): void;   // 清空筛选、折叠与分组方式，保留格子大小；sort 给出时一并设为新排序（最近目录恢复），省略则保留当前排序
 }
 
 export const useListView = create<ListViewState>((set) => ({
@@ -47,8 +47,13 @@ export const useListView = create<ListViewState>((set) => ({
     }),
   toggleTree: () => set((s) => ({ treeVisible: !s.treeVisible })),
   setCell: (px) => set({ cell: Math.min(CELL_MAX, Math.max(CELL_MIN, Math.round(px))) }),
-  resetForNewRoot: (includeSubdirs) => set((s) => ({
-    includeSubdirs, dirFilter: null, collapsed: new Set(), collapsedFor: "dir", groupBy: "dir",
-    fallbackSort: s.sort === "shotTime" ? "name" : s.sort,
-  })),
+  resetForNewRoot: (includeSubdirs, sort) => set((s) => {
+    const next = sort ?? s.sort;
+    return {
+      includeSubdirs, dirFilter: null, collapsed: new Set(), collapsedFor: "dir", groupBy: "dir",
+      sort: next,
+      // 新目录以拍摄时间排序打开时，读完之前按文件名显示
+      fallbackSort: next === "shotTime" ? "name" : next,
+    };
+  }),
 }));

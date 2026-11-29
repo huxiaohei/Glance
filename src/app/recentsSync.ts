@@ -35,7 +35,7 @@ function currentNote(): Note | null {
   if (!root || scanning) return null;
   const view = topView();
   const last = view.kind === "single" ? view.id : useSelection.getState().focus;
-  const { sort, includeSubdirs } = useListView.getState();
+  const { sort, includeSubdirs, groupBy } = useListView.getState();
   return {
     generation: root.generation,
     count: entries.size,
@@ -43,6 +43,7 @@ function currentNote(): Note | null {
     last,
     sort,
     includeSubdirs,
+    groupBy,
   };
 }
 

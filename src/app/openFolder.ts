@@ -1,7 +1,7 @@
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { openPath, thumbsSubscribe } from "../ipc/api";
 import type { OpenErrorCode, RecentEntry } from "../ipc/types";
-import type { SortKey } from "../lib/deriveList";
+import type { GroupBy, SortKey } from "../lib/deriveList";
 import { changedIds, useCatalog } from "../stores/catalog";
 import { createThumbBatcher } from "../stores/thumbBatcher";
 import { useListView } from "../stores/listView";
@@ -14,10 +14,10 @@ import { createOpener, type OpenResult } from "./openSession";
 import { flushRecents } from "./recentsSync";
 
 /**
- * keepView：刷新同一目录；sort：新目录开始时就采用的排序（打开最近目录时恢复）；
+ * keepView：刷新同一目录；sort、groupBy：新目录开始时就采用的排序与分组方式（打开最近目录时恢复）；
  * restore：从最近目录打开（网格据此只选中定位上次看到的图片，不进入单张视图）。
  */
-const opener = createOpener<{ keepView?: boolean; sort?: SortKey; restore?: boolean }>({
+const opener = createOpener<{ keepView?: boolean; sort?: SortKey; groupBy?: GroupBy; restore?: boolean }>({
   openPath,
   begin: (info, tag) => {
     if (tag?.keepView) {
@@ -30,9 +30,9 @@ const opener = createOpener<{ keepView?: boolean; sort?: SortKey; restore?: bool
       return;
     }
     useThumbs.getState().reset();
-    useListView.getState().resetForNewRoot(info.recursive);
-    // 在条目到达之前定下排序，网格不会先按旧排序显示、定位后再重排
-    if (tag?.sort) useListView.getState().setSort(tag.sort);
+    // 在条目到达之前定下排序与分组方式，网格不会先按旧的显示、定位后再重排
+    useListView.getState().resetForNewRoot(info.recursive, tag?.sort);
+    if (tag?.groupBy) useListView.getState().setGroupBy(tag.groupBy);
     useCatalog.getState().begin(info, { restored: tag?.restore === true });
   },
   apply: (e) => {
@@ -63,7 +63,7 @@ function flushBounded(): Promise<void> {
 async function openWith(
   path: string,
   recursive: boolean | undefined,
-  opts?: OpenOpts & { sort?: SortKey },
+  opts?: OpenOpts & { sort?: SortKey; groupBy?: GroupBy },
 ): Promise<OpenResult> {
   const rec = recursive ?? useSettings.getState().settings.includeSubdirs;
   const keepView = opts?.keepView === true;
@@ -74,7 +74,7 @@ async function openWith(
   try {
     await turn.catch(() => {});
     const restore = !keepView && opts?.restore === true;
-    const tag = keepView ? { keepView } : { sort: opts?.sort, restore };
+    const tag = keepView ? { keepView } : { sort: opts?.sort, groupBy: opts?.groupBy, restore };
     const result = await opener(path, rec, tag, restore);
     // 打开失败统一在这里用提示条告知；被取代的打开不提示
     if (!result.superseded && result.error) showToast({ text: t(`error.${result.error}`) });
@@ -93,10 +93,10 @@ export async function openFolder(path: string, recursive?: boolean, opts?: OpenO
   return (await openWith(path, recursive, opts)).error;
 }
 
-/** 打开一项最近目录：恢复上次看到的图片，并按该项记下的“包含子目录”与排序打开（没记的按设置）。 */
+/** 打开一项最近目录：恢复上次看到的图片，并按该项记下的“包含子目录”、排序与分组方式打开（没记的按设置）。 */
 export async function openRecent(entry: RecentEntry): Promise<void> {
   // 排序在 begin 里设置：失败或被取代的打开不会 begin，也就不改排序
-  await openWith(entry.path, entry.includeSubdirs ?? undefined, { restore: true, sort: entry.sort ?? undefined });
+  await openWith(entry.path, entry.includeSubdirs ?? undefined, { restore: true, sort: entry.sort ?? undefined, groupBy: entry.groupBy ?? undefined });
 }
 
 /** 刷新当前目录：视图状态与已有条目保留，扫描结束后移除已不存在的文件；没有打开目录时什么也不做。 */

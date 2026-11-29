@@ -3,7 +3,7 @@ import { getVersion } from "@tauri-apps/api/app";
 import { listen } from "@tauri-apps/api/event";
 import { glanceUrl } from "../lib/glanceUrl";
 import type { CodecKind } from "../lib/codecKind";
-import type { SortKey } from "../lib/deriveList";
+import type { GroupBy, SortKey } from "../lib/deriveList";
 import type {
   EditOpened,
   EditParams,
@@ -171,6 +171,7 @@ export function recentsNote(note: {
   last: FileId | null;
   sort: SortKey;
   includeSubdirs: boolean;
+  groupBy: GroupBy;
 }): Promise<void> {
   return invoke<void>("recents_note", note);
 }

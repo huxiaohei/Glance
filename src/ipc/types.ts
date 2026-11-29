@@ -1,4 +1,4 @@
-import type { SortKey } from "../lib/deriveList";
+import type { GroupBy, SortKey } from "../lib/deriveList";
 
 export type FileId = number;
 export type Tier = 320 | 640;
@@ -109,7 +109,7 @@ export interface Settings {
 }
 
 /** 最近目录的一项。path 只用于显示和原样传回 open_path / recents_pin / recents_remove（“前端只见 FileId”的明确例外）。
- *  thumbs 是缩略图缓存键，用 thumbKeyUrl 拼地址；count、sort、includeSubdirs 在从未汇报过时为 null。 */
+ *  thumbs 是缩略图缓存键，用 thumbKeyUrl 拼地址；count、sort、includeSubdirs、groupBy 在从未汇报过时为 null。 */
 export interface RecentEntry {
   path: string;
   name: string;
@@ -119,6 +119,7 @@ export interface RecentEntry {
   exists: boolean;
   sort: SortKey | null;
   includeSubdirs: boolean | null;
+  groupBy: GroupBy | null;
 }
 
 /** 拖出窗口的系统拖拽结束结果。 */

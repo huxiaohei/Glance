@@ -42,7 +42,7 @@ beforeEach(() => {
   recentsNote.mockResolvedValue(undefined);
   log.length = 0;
   flushImpl.current = null;
-  useListView.setState({ sort: "name" });
+  useListView.setState({ sort: "name", groupBy: "dir", fallbackSort: "name" });
   useSettings.setState({ settings: DEFAULT_SETTINGS });
   useToast.setState({ current: null });
 });
@@ -65,7 +65,68 @@ function deferred() {
 }
 
 const recent = (over: Partial<RecentEntry> = {}): RecentEntry => ({
-  path: "/photos", name: "photos", count: 3, thumbs: [], pinned: false, exists: true, sort: null, includeSubdirs: null, ...over,
+  path: "/photos", name: "photos", count: 3, thumbs: [], pinned: false, exists: true, sort: null, includeSubdirs: null, groupBy: null, ...over,
+});
+
+describe("openRecent 的分组方式与读完前的排序", () => {
+  /** 记下每次 begin（根目录变化）那一刻 listView 的状态。 */
+  function watchBegin() {
+    const seen: { sort: string; groupBy: string; fallbackSort: string }[] = [];
+    const off = useCatalog.subscribe((s, prev) => {
+      if (s.root !== prev.root && s.root) {
+        const { sort, groupBy, fallbackSort } = useListView.getState();
+        seen.push({ sort, groupBy, fallbackSort });
+      }
+    });
+    return { seen, off };
+  }
+
+  it("groupBy 为 day 的最近目录：目录开始之前分组方式就已是 day；null 为 dir", async () => {
+    const { seen, off } = watchBegin();
+    try {
+      resolveScanned(1, "/photos");
+      await openRecent(recent({ groupBy: "day" }));
+      resolveScanned(2, "/photos");
+      await openRecent(recent({ groupBy: null }));
+      expect(seen.map((x) => x.groupBy)).toEqual(["day", "dir"]);
+    } finally {
+      off();
+    }
+  });
+
+  it("刷新（keepView）不动分组方式；普通新目录复位为 dir", async () => {
+    useListView.setState({ groupBy: "day" });
+    openPath.mockResolvedValueOnce(info(1, "dir"));
+    await refreshFolder();
+    expect(useListView.getState().groupBy).toBe("day");
+    openPath.mockResolvedValueOnce(info(2, "dir"));
+    await openFolder("/real/other");
+    expect(useListView.getState().groupBy).toBe("dir");
+  });
+
+  it("从 sort 为 shotTime 的最近目录打开：读完之前 fallbackSort 是 name，不沿用上一个目录的 size", async () => {
+    useListView.getState().setSort("size");
+    const { seen, off } = watchBegin();
+    try {
+      resolveScanned(1, "/photos");
+      await openRecent(recent({ sort: "shotTime" }));
+      expect(seen).toEqual([{ sort: "shotTime", groupBy: "dir", fallbackSort: "name" }]);
+    } finally {
+      off();
+    }
+  });
+
+  it("对照：不带排序打开新目录，sort 与 fallbackSort 沿用 size", async () => {
+    useListView.getState().setSort("size");
+    const { seen, off } = watchBegin();
+    try {
+      resolveScanned(1, "/real/other");
+      await openFolder("/real/other");
+      expect(seen).toEqual([{ sort: "size", groupBy: "dir", fallbackSort: "size" }]);
+    } finally {
+      off();
+    }
+  });
 });
 
 describe("openRecent", () => {

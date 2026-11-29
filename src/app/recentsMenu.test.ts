@@ -10,7 +10,7 @@ vi.mock("./openFolder", () => ({
 }));
 
 function entry(path: string, name: string, exists = true): RecentEntry {
-  return { path, name, count: null, thumbs: [], pinned: false, exists, sort: null, includeSubdirs: null };
+  return { path, name, count: null, thumbs: [], pinned: false, exists, sort: null, includeSubdirs: null, groupBy: null };
 }
 
 describe("recentsMenu", () => {

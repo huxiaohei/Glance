@@ -13,7 +13,7 @@ vi.mock("../ipc/api", () => ({
 const { loadRecents, pinRecent, removeRecent, useRecents } = await import("./recents");
 
 const entry = (path: string, pinned = false): RecentEntry => ({
-  path, name: path.split("/").pop() ?? path, count: 3, thumbs: [], pinned, exists: true, sort: null, includeSubdirs: null,
+  path, name: path.split("/").pop() ?? path, count: 3, thumbs: [], pinned, exists: true, sort: null, includeSubdirs: null, groupBy: null,
 });
 
 beforeEach(() => {

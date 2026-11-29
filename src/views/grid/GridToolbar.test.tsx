@@ -50,7 +50,7 @@ describe("GridToolbar", () => {
   });
 
   it("目录名是按钮，点击后立刻用已有的最近目录弹出菜单，并在后台重新读取", async () => {
-    const other = { path: "/q", name: "q", count: null, thumbs: [], pinned: false, exists: true, sort: null, includeSubdirs: null };
+    const other = { path: "/q", name: "q", count: null, thumbs: [], pinned: false, exists: true, sort: null, includeSubdirs: null, groupBy: null };
     vi.mocked(popup).mockReset();
     vi.mocked(popup).mockResolvedValue(undefined);
     vi.mocked(recentsList).mockReset();

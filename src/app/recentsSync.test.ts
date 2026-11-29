@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FileId, RootInfo } from "../ipc/types";
-import type { SortKey } from "../lib/deriveList";
+import type { GroupBy, SortKey } from "../lib/deriveList";
 
-type Note = { generation: number; count: number; first: FileId[]; last: FileId | null; sort: SortKey; includeSubdirs: boolean };
+type Note = { generation: number; count: number; first: FileId[]; last: FileId | null; sort: SortKey; includeSubdirs: boolean; groupBy: GroupBy };
 const recentsNote = vi.fn<(note: Note) => Promise<void>>();
 const thumbsWant = vi.fn<(consumer: string, ids: FileId[], tier: number) => Promise<unknown>>();
 vi.mock("../ipc/api", () => ({
@@ -36,7 +36,7 @@ beforeEach(() => {
   useCatalog.getState().reset();
   useNav.getState().reset();
   useSelection.getState().clear();
-  useListView.setState({ sort: "name", includeSubdirs: true, dirFilter: null, collapsed: new Set() });
+  useListView.setState({ sort: "name", groupBy: "dir", includeSubdirs: true, dirFilter: null, collapsed: new Set() });
   stop = startRecentsSync();
 });
 
@@ -55,8 +55,19 @@ describe("recentsSync", () => {
     vi.advanceTimersByTime(1);
     expect(recentsNote).toHaveBeenCalledTimes(1);
     expect(recentsNote).toHaveBeenCalledWith({
-      generation: 7, count: 5, first: [1, 2, 3, 4], last: null, sort: "name", includeSubdirs: true,
+      generation: 7, count: 5, first: [1, 2, 3, 4], last: null, sort: "name", includeSubdirs: true, groupBy: "dir",
     });
+  });
+
+  it("按天分组时汇报 groupBy 为 day，sort 仍是用户选的排序；只改分组方式也会再汇报一次", () => {
+    open(1, 5);
+    useListView.getState().setSort("size");
+    vi.advanceTimersByTime(1000);
+    expect(recentsNote).toHaveBeenCalledTimes(1);
+    useListView.getState().setGroupBy("day");
+    vi.advanceTimersByTime(1000);
+    expect(recentsNote).toHaveBeenCalledTimes(2);
+    expect(lastNote()).toMatchObject({ sort: "size", groupBy: "day" });
   });
 
   it("扫描未结束时不汇报", () => {
