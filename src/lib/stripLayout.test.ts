@@ -27,6 +27,21 @@ describe("layoutStrip", () => {
     expect(items.map((x) => x.groupStart)).toEqual([false, false, false, true, false]);
   });
 
+  it("按天分组的列表同样在第二组起首项前多出分隔", () => {
+    const day: ImageList = {
+      ids: [1, 2, 3, 4],
+      groups: [
+        { key: "2026-11-03", start: 0, count: 2, total: 2 },
+        { key: "2026-11-02", start: 2, count: 2, total: 2 },
+      ],
+      groupBy: "day",
+    };
+    const { items } = layoutStrip(day);
+    expect(items[2].groupStart).toBe(true);
+    expect(items[2].left).toBe(2 * STRIP_ITEM + 2 * STRIP_GAP + STRIP_DIVIDER);
+    expect(items.map((x) => x.groupStart)).toEqual([false, false, true, false]);
+  });
+
   it("折叠的分组（count 为 0）不产生项也不产生分隔；空列表宽度为 0", () => {
     const l: ImageList = {
       ids: [1, 2],

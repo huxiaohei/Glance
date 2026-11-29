@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { IS_MAC, formatKey } from "../../app/keys";
 import { useSingleEntry } from "../../app/singleSource";
+import { useImageList } from "../../app/useImageList";
+import { dayKey, formatDay, wallMs } from "../../lib/shotTime";
 import { t } from "../../i18n";
 import type { FileId } from "../../ipc/types";
 import { isEditing, useEditUi } from "../../stores/editUi";
@@ -30,21 +32,29 @@ export default function TopBar({ id }: { id: FileId }) {
   const editing = useEditUi(isEditing);
   const canRename = notBasket && !editing;
   const renaming = useRename((s) => s.id === id);
+  const isFolder = useNav((s) => {
+    const top = s.stack[s.stack.length - 1];
+    return top.kind === "single" && top.source === "folder";
+  });
+  const byDay = useImageList().groupBy === "day" && isFolder;
   const dir = entry?.dir;
+  // 按天分组时顶栏跟随的是日期：判断变化的值从目录换成日期（组键）
+  const dayText = byDay && entry ? dayKey(wallMs(entry)) : undefined;
+  const watched = byDay ? dayText : dir;
 
-  // 目录一时取不到（条目暂缺）时什么都不动：不覆盖上一次的目录，也不清掉正在走的计时
+  // 值一时取不到（条目暂缺）时什么都不动：不覆盖上一次的值，也不清掉正在走的计时
   const [changed, setChanged] = useState(false);
-  const prevDir = useRef<string | undefined>(dir);
+  const prevDir = useRef<string | undefined>(watched);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   useEffect(() => {
-    if (dir === undefined) return;
+    if (watched === undefined) return;
     const prev = prevDir.current;
-    prevDir.current = dir;
-    if (prev === undefined || prev === dir) return;
+    prevDir.current = watched;
+    if (prev === undefined || prev === watched) return;
     setChanged(true);
     clearTimeout(timer.current);
     timer.current = setTimeout(() => setChanged(false), DIR_HIGHLIGHT_MS);
-  }, [dir]);
+  }, [watched, byDay]);
   useEffect(() => () => clearTimeout(timer.current), []);
 
   const cmd = singleCommand("single.back");
@@ -65,7 +75,7 @@ export default function TopBar({ id }: { id: FileId }) {
         <div className="topbar-path">
           {entry.dir !== "" && (
             <>
-              <span className={`topbar-dir${changed ? " dir-changed" : ""}`}>{entry.dir}</span>
+              <span className={`topbar-dir${changed && !byDay ? " dir-changed" : ""}`}>{entry.dir}</span>
               <span className="topbar-sep">/</span>
             </>
           )}
@@ -76,6 +86,7 @@ export default function TopBar({ id }: { id: FileId }) {
               {entry.name}
             </span>
           )}
+          {byDay && dayText && <span className={`topbar-day${changed ? " dir-changed" : ""}`}>{formatDay(dayText)}</span>}
         </div>
       )}
       <EditButton id={id} />

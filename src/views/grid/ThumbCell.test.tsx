@@ -44,6 +44,14 @@ describe("ThumbCell", () => {
     expect(container.querySelector("img")).toBeNull();
   });
 
+  it("悬停提示：按天分组时是相对路径，否则是文件名", () => {
+    const e = { ...entry, id: 2, relPath: "旅行/IMG_0001.jpg", dir: "旅行", name: "IMG_0001.jpg" };
+    const { container, rerender } = render(<ThumbCell entry={e} cell={160} selected={false} focused={false} groupBy="day" />);
+    expect(container.querySelector(".thumb-name")!.getAttribute("title")).toBe("旅行/IMG_0001.jpg");
+    rerender(<ThumbCell entry={e} cell={160} selected={false} focused={false} groupBy="dir" />);
+    expect(container.querySelector(".thumb-name")!.getAttribute("title")).toBe("IMG_0001.jpg");
+  });
+
   it("缩略图加载失败后改显占位", () => {
     useThumbs.setState({ ready: new Map([[1, { tier: 320, v: "5-10" }]]) });
     const { container } = render(<ThumbCell entry={entry} cell={160} selected={false} focused={false} />);

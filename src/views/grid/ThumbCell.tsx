@@ -2,7 +2,7 @@ import { memo, useState, type MouseEvent, type PointerEvent } from "react";
 import { showImageMenu } from "../../app/contextMenu";
 import { IS_MAC } from "../../app/keys";
 import { t } from "../../i18n";
-import type { ImageEntry } from "../../lib/deriveList";
+import type { GroupBy, ImageEntry } from "../../lib/deriveList";
 import { glanceUrl } from "../../lib/glanceUrl";
 import { middleEllipsis } from "../../lib/middleEllipsis";
 import { selectForContext, selectOnly, selectRange, toggle } from "../../lib/selection";
@@ -17,7 +17,7 @@ import { useThumbs } from "../../stores/thumbs";
 import UnavailableMark from "../common/UnavailableMark";
 import RenameInput from "../common/RenameInput";
 
-interface Props { entry: ImageEntry; cell: number; selected: boolean; focused: boolean }
+interface Props { entry: ImageEntry; cell: number; selected: boolean; focused: boolean; groupBy?: GroupBy }
 
 /**
  * 按下主键时选中：单击只选它，Mod + 单击切换，Shift + 单击从锚点连选。
@@ -68,7 +68,7 @@ const keepFocus = (e: { preventDefault(): void }) => e.preventDefault();
 /** 12px 字体下窄字符约 6.5px、全角约 13px：按窄字符单位估算每格预算。 */
 const nameBudget = (cell: number) => Math.max(8, Math.floor(cell / 6.5));
 
-function ThumbCell({ entry, cell, selected, focused }: Props) {
+function ThumbCell({ entry, cell, selected, focused, groupBy }: Props) {
   const ready = useThumbs((s) => s.ready.get(entry.id));
   const broken = useThumbs((s) => s.broken.has(entry.id));
   const unavailable = useThumbs((s) => s.unavailable.get(entry.id));
@@ -132,7 +132,7 @@ function ThumbCell({ entry, cell, selected, focused }: Props) {
           <RenameInput id={entry.id} name={entry.name} />
         </div>
       ) : (
-        <div className="thumb-name" title={entry.name} onDoubleClick={onNameDoubleClick}>
+        <div className="thumb-name" title={groupBy === "day" ? entry.relPath : entry.name} onDoubleClick={onNameDoubleClick}>
           {middleEllipsis(entry.name, nameBudget(cell))}
         </div>
       )}

@@ -1,15 +1,31 @@
 // @vitest-environment jsdom
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { pickAndOpenFolder } from "../../app/openFolder";
 import { t } from "../../i18n";
 import { useCatalog } from "../../stores/catalog";
+import { rowIndexOf } from "../../lib/gridLayout";
+import { selectOnly } from "../../lib/selection";
+import { useGridCtx } from "../../stores/gridCtx";
 import { useListView } from "../../stores/listView";
 import { useSelection } from "../../stores/selection";
 import { useThumbs } from "../../stores/thumbs";
 import GridView from "./GridView";
 
 vi.mock("../../ipc/api");
+// 真实虚拟器，只把 scrollToIndex 换成可观察的替身（jsdom 里滚动本身看不出来）
+const scrollToIndex = vi.hoisted(() => vi.fn());
+vi.mock("@tanstack/react-virtual", async (importOriginal) => {
+  const m = await importOriginal<typeof import("@tanstack/react-virtual")>();
+  return {
+    ...m,
+    useVirtualizer: ((opts: Parameters<typeof m.useVirtualizer>[0]) => {
+      const v = m.useVirtualizer(opts);
+      v.scrollToIndex = scrollToIndex;
+      return v;
+    }) as typeof m.useVirtualizer,
+  };
+});
 vi.mock("../../app/openFolder", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../app/openFolder")>()),
   pickAndOpenFolder: vi.fn(),
@@ -41,5 +57,76 @@ describe("GridView 空状态", () => {
     const emptyState = note.parentElement!;
     fireEvent.click(within(emptyState).getByRole("button", { name: t("grid.openOther") }));
     expect(pickAndOpenFolder).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("GridView 读完拍摄时间后的自动重排", () => {
+  let restore: (() => void)[] = [];
+  const stubSize = (prop: "clientWidth" | "clientHeight", value: number) => {
+    const desc = Object.getOwnPropertyDescriptor(Element.prototype, prop)!;
+    Object.defineProperty(Element.prototype, prop, { configurable: true, get: () => value });
+    restore.push(() => Object.defineProperty(Element.prototype, prop, desc));
+  };
+  afterEach(() => {
+    for (const r of restore) r();
+    restore = [];
+  });
+
+  /** 打开 30 张图，shot 时间与文件名次序相反（读完后排序会变）；返回渲染结果。 */
+  const setup = (sort: "name" | "shotTime", focus: number | null) => {
+    stubSize("clientWidth", 600);
+    stubSize("clientHeight", 400);
+    useListView.setState({ sort, fallbackSort: "name", groupBy: "dir" });
+    const c = useCatalog.getState();
+    c.begin({ generation: 1, path: "/p", name: "p", recursive: true, focus: null });
+    const ids = Array.from({ length: 30 }, (_, i) => i + 1);
+    c.apply({ type: "batch", generation: 1, entries: ids.map((id) => ({ id, relPath: `${id}.jpg`, size: 1, mtimeMs: 1 })) });
+    c.apply({ type: "done", generation: 1, total: 30 });
+    if (focus !== null) useSelection.getState().set(selectOnly(focus));
+    scrollToIndex.mockClear();
+    return render(<GridView />);
+  };
+  const finish = () => act(() => {
+    const c = useCatalog.getState();
+    c.apply({
+      type: "dims", generation: 1,
+      items: Array.from({ length: 30 }, (_, i) => ({ id: i + 1, w: 10, h: 10, shot: (100 - i) * 86400000 })),
+    });
+    c.apply({ type: "metaProgress", generation: 1, done: 30, total: 30, finished: true });
+  });
+  const revealedTo = (id: number) => {
+    const row = rowIndexOf(useGridCtx.getState().layout, id);
+    return row >= 0 && scrollToIndex.mock.calls.filter(([i, o]) => i === row && o?.align === "auto").length;
+  };
+
+  it("按拍摄时间排序、读完时列表换了：对焦点图 reveal 恰一次", () => {
+    setup("shotTime", 5);
+    finish();
+    expect(useCatalog.getState().metaReady).toBe(true);
+    expect(revealedTo(5)).toBe(1);
+  });
+
+  it("没有焦点图：不 reveal，滚动位置不动", () => {
+    const { container } = setup("shotTime", null);
+    const scroller = container.querySelector<HTMLElement>(".grid-scroll")!;
+    scroller.scrollTop = 123;
+    finish();
+    expect(scrollToIndex).not.toHaveBeenCalled();
+    expect(scroller.scrollTop).toBe(123);
+  });
+
+  it("读完后用户再切排序：不 reveal", () => {
+    setup("shotTime", 5);
+    finish();
+    scrollToIndex.mockClear();
+    act(() => useListView.getState().setSort("size"));
+    expect(scrollToIndex).not.toHaveBeenCalled();
+  });
+
+  it("读完时生效排序没变（按文件名）：列表没换，不 reveal", () => {
+    setup("name", 5);
+    finish();
+    expect(useCatalog.getState().metaReady).toBe(true);
+    expect(scrollToIndex).not.toHaveBeenCalled();
   });
 });

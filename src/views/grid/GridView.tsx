@@ -103,6 +103,17 @@ export default function GridView({ hidden = false }: { hidden?: boolean }) {
     });
   }, [list, layout, virtualizer]);
   useLayoutEffect(() => () => useGridCtx.setState(EMPTY_GRID_CTX), []);
+  // 拍摄时间读完后列表自动重排（只此一次）：焦点图可能被排到视口外，布局生效后把它滚回可见。
+  // 只在 metaReady 由假变真且列表对象因此换了时触发；用户切排序 / 分组、条目增删、折叠都不走这里。
+  const metaReady = useCatalog((s) => s.metaReady);
+  const prevMeta = useRef({ metaReady, list });
+  useLayoutEffect(() => {
+    const prev = prevMeta.current;
+    prevMeta.current = { metaReady, list };
+    if (!metaReady || prev.metaReady || prev.list === list) return;
+    const focus = useSelection.getState().focus;
+    if (focus !== null) useGridCtx.getState().reveal(focus);
+  }, [metaReady, list]);
   useEffect(() => registerGridCommands(), []);
 
   // 打开带 focus（打开单张图片，或从最近目录恢复上次看到的图片）：该条目到达且已在布局里后，选中并滚到它；
@@ -247,6 +258,7 @@ export default function GridView({ hidden = false }: { hidden?: boolean }) {
                               cell={cell}
                               selected={selectedIds.has(id)}
                               focused={focusId === id}
+                              groupBy={list.groupBy}
                             />
                           ) : null;
                         })

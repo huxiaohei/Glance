@@ -66,6 +66,14 @@
 .topbar-dir.dir-changed {
   color: var(--accent);
 }
+.topbar-day {
+  flex: none;
+  color: var(--text-dim);
+  transition: color 0.2s;
+}
+.topbar-day.dir-changed {
+  color: var(--accent);
+}
 .topbar-sep {
   flex: none;
   color: var(--text-dim);
