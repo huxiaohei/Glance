@@ -9,6 +9,8 @@ use tauri::image::Image;
 use tauri::{AppHandle, State};
 use tauri_plugin_clipboard_manager::ClipboardExt;
 
+use crate::catalog::details::gps_of;
+use crate::catalog::gps;
 use crate::catalog::registry::{FileId, Registry};
 use crate::catalog::source::read_image;
 use crate::decode::{DecodeError, Decoder};
@@ -83,6 +85,51 @@ pub fn clipboard_copy_paths(
 ) -> Result<(), FsError> {
     let text = paths_text(&registry, &ids)?;
     app.clipboard().write_text(text).map_err(|_| FsError::Other)
+}
+
+/// 文件里的拍摄位置，格式化成可粘贴的“纬度, 经度”。未登记或没有位置 → NotFound。
+/// 每次都重新读文件，不信任任何缓存或前端传来的数值。
+pub fn coords_text_of(registry: &Registry, id: u32) -> Result<String, FsError> {
+    let path = registry.path(FileId(id)).ok_or(FsError::NotFound)?;
+    gps_of(&path)
+        .map(|g| gps::copy_text(&g))
+        .ok_or(FsError::NotFound)
+}
+
+/// 地图地址，只由文件里的位置拼出；未登记或没有位置 → None。
+pub fn maps_url_of(registry: &Registry, id: u32) -> Option<String> {
+    let path = registry.path(FileId(id))?;
+    gps_of(&path).map(|g| gps::maps_url(&g))
+}
+
+#[tauri::command(async)]
+pub fn clipboard_copy_coords(
+    id: u32,
+    app: AppHandle,
+    registry: State<'_, Arc<Registry>>,
+) -> Result<(), FsError> {
+    let text = coords_text_of(&registry, id)?;
+    app.clipboard().write_text(text).map_err(|_| FsError::Other)
+}
+
+/// 在系统地图应用里打开。只在 macOS 上有动作；其他平台返回 Err，什么也不做。
+fn open_in_maps_of(registry: &Registry, id: u32) -> Result<(), String> {
+    let url = maps_url_of(registry, id);
+    #[cfg(target_os = "macos")]
+    {
+        let url = url.ok_or_else(|| "no location".to_string())?;
+        tauri_plugin_opener::open_url(url, None::<&str>).map_err(|e| e.to_string())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = url;
+        Err("only on macOS".into())
+    }
+}
+
+#[tauri::command(async)]
+pub fn open_in_maps(id: u32, registry: State<'_, Arc<Registry>>) -> Result<(), String> {
+    open_in_maps_of(&registry, id)
 }
 
 /// 在访达 / 资源管理器里选中该文件。
@@ -206,6 +253,52 @@ mod tests {
             serde_json::from_value::<CodecKind>(serde_json::json!("avif")).unwrap(),
             CodecKind::Avif
         );
+    }
+
+    /// 把名字对应的拍摄位置样张写进临时目录并登记，返回 id。
+    fn register_gps_sample(dir: &std::path::Path, registry: &Registry, name: &str) -> u32 {
+        use glance_imaging::testkit::{GPS_SAMPLES, gps_exif, jpeg_with_exif};
+        let spec = &GPS_SAMPLES.iter().find(|(n, _)| *n == name).unwrap().1;
+        let path = dir.join(format!("{name}.jpg"));
+        std::fs::write(&path, jpeg_with_exif(&gps_exif(spec))).unwrap();
+        registry.register(&path).0
+    }
+
+    #[test]
+    fn coords_text_of_reads_the_file_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let reg = Registry::default();
+        let id = register_gps_sample(dir.path(), &reg, "north-east");
+        assert_eq!(coords_text_of(&reg, id).unwrap(), "31.23042, 121.47370");
+    }
+
+    #[test]
+    fn coords_text_of_without_location_or_unknown_id_is_not_found() {
+        let dir = tempfile::tempdir().unwrap();
+        let reg = Registry::default();
+        let zero_id = register_gps_sample(dir.path(), &reg, "zero");
+        assert_eq!(coords_text_of(&reg, zero_id), Err(FsError::NotFound));
+        assert_eq!(coords_text_of(&reg, 999_999), Err(FsError::NotFound));
+    }
+
+    #[test]
+    fn maps_url_of_is_built_only_from_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let reg = Registry::default();
+        let sw_id = register_gps_sample(dir.path(), &reg, "south-west");
+        let zero_id = register_gps_sample(dir.path(), &reg, "zero");
+        assert_eq!(
+            maps_url_of(&reg, sw_id).as_deref(),
+            Some("maps://?ll=-33.85690,-70.67000&q=-33.85690,-70.67000")
+        );
+        assert_eq!(maps_url_of(&reg, zero_id), None);
+        assert_eq!(maps_url_of(&reg, 999_999), None);
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn open_in_maps_is_an_error_off_macos() {
+        assert!(open_in_maps_of(&Registry::default(), 1).is_err());
     }
 
     #[cfg(not(windows))]
