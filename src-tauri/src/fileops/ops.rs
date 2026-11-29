@@ -88,7 +88,7 @@ pub fn transfer(kind: OpKind, paths: &[PathBuf], dest_dir: &Path, conflict: Conf
             out.items.push(here.map_err(|e| FsError::from(&e)));
             continue;
         }
-        let result = transfer_one(kind, from, dest_dir, conflict);
+        let result = transfer_one(kind, from, dest_dir, conflict, fsx::numbered);
         if let Ok(to) = &result {
             if kind == OpKind::Move {
                 out.steps.push(Step::MoveBack {
@@ -109,11 +109,36 @@ pub fn transfer(kind: OpKind, paths: &[PathBuf], dest_dir: &Path, conflict: Conf
     out
 }
 
+/// 把剪贴板里的文件复制进 dest_dir（粘贴）。重名时依次试 "a_2.png" 到 "a_999.png"
+/// （与“复制到”的 "a (2).png" 不同）；源就在目标目录里时自然得到 `_2` 副本。
+/// 一项失败不影响其余；目标目录不存在 → 全部 NotFound。
+// Task 7 接上后去掉
+#[allow(dead_code)]
+pub fn paste_files(paths: &[PathBuf], dest_dir: &Path) -> Outcome {
+    let mut out = Outcome::default();
+    if !fs::metadata(dest_dir).is_ok_and(|m| m.is_dir()) {
+        out.items = paths.iter().map(|_| Err(FsError::NotFound)).collect();
+        return out;
+    }
+    for from in paths {
+        let result = transfer_one(OpKind::Copy, from, dest_dir, Conflict::KeepBoth, |p, n| {
+            fsx::suffixed(p, "", n)
+        });
+        if let Ok(to) = &result {
+            out.steps.push(Step::Trash(to.clone()));
+            out.hints.push(FsHint::Touched(to.clone()));
+        }
+        out.items.push(result);
+    }
+    out
+}
+
 fn transfer_one(
     kind: OpKind,
     from: &Path,
     dest_dir: &Path,
     conflict: Conflict,
+    number: fn(&Path, u32) -> PathBuf,
 ) -> Result<PathBuf, FsError> {
     let name = from.file_name().ok_or(FsError::InvalidName)?;
     let target = dest_dir.join(name);
@@ -124,7 +149,7 @@ fn transfer_one(
     match attempt(&target) {
         Err(FsError::Exists) if conflict == Conflict::KeepBoth => {
             for n in 2..=999 {
-                let numbered = fsx::numbered(&target, n);
+                let numbered = number(&target, n);
                 match attempt(&numbered) {
                     Err(FsError::Exists) => continue,
                     result => return result.map(|()| numbered),
@@ -271,6 +296,92 @@ mod tests {
 
     fn assert_no_failures(outcome: &UndoOutcome) {
         assert!(outcome.failed.is_empty(), "{:?}", outcome.failed);
+    }
+
+    #[test]
+    fn paste_numbers_with_underscore_and_copy_keeps_parentheses() {
+        let root = tempfile::tempdir().unwrap();
+        let src_a = write(&root.path().join("src/a.png"), b"new");
+        let dest = root.path().join("dest");
+        write(&dest.join("a.png"), b"old");
+        let p = paste_files(std::slice::from_ref(&src_a), &dest);
+        assert_eq!(p.items[0].as_deref().unwrap(), dest.join("a_2.png"));
+        let c = transfer(OpKind::Copy, &[src_a], &dest, Conflict::KeepBoth);
+        assert_eq!(c.items[0].as_deref().unwrap(), dest.join("a (2).png"));
+    }
+
+    #[test]
+    fn paste_into_its_own_directory_makes_a_numbered_copy() {
+        let root = tempfile::tempdir().unwrap();
+        let a = write(&root.path().join("a.png"), b"abc");
+        let one = paste_files(std::slice::from_ref(&a), root.path());
+        assert_eq!(
+            one.items[0].as_deref().unwrap(),
+            root.path().join("a_2.png")
+        );
+        let two = paste_files(std::slice::from_ref(&a), root.path());
+        assert_eq!(
+            two.items[0].as_deref().unwrap(),
+            root.path().join("a_3.png")
+        );
+        assert_eq!(fs::read(&a).unwrap(), b"abc");
+    }
+
+    #[test]
+    fn paste_the_same_file_twice_in_one_list() {
+        let root = tempfile::tempdir().unwrap();
+        let src_a = write(&root.path().join("s1/a.png"), b"one");
+        let other = write(&root.path().join("s2/a.png"), b"two");
+        let dest = root.path().join("dest");
+        fs::create_dir_all(&dest).unwrap();
+        let out = paste_files(&[src_a.clone(), src_a, other], &dest);
+        assert_eq!(fs::read(dest.join("a.png")).unwrap(), b"one");
+        assert_eq!(fs::read(dest.join("a_2.png")).unwrap(), b"one");
+        assert_eq!(fs::read(dest.join("a_3.png")).unwrap(), b"two");
+        assert_eq!(out.steps.len(), 3);
+    }
+
+    #[test]
+    fn paste_records_trash_steps_and_touched_hints() {
+        let root = tempfile::tempdir().unwrap();
+        let a = write(&root.path().join("s/a.png"), b"a");
+        let b = write(&root.path().join("s/b.png"), b"b");
+        let dest = root.path().join("dest");
+        fs::create_dir_all(&dest).unwrap();
+        let out = paste_files(&[a, b], &dest);
+        let (ta, tb) = (dest.join("a.png"), dest.join("b.png"));
+        assert_eq!(
+            out.steps,
+            vec![Step::Trash(ta.clone()), Step::Trash(tb.clone())]
+        );
+        assert_eq!(out.hints.len(), 2);
+        assert!(matches!(&out.hints[0], FsHint::Touched(p) if *p == ta));
+        assert!(matches!(&out.hints[1], FsHint::Touched(p) if *p == tb));
+    }
+
+    #[test]
+    fn paste_keeps_going_after_a_failure() {
+        let root = tempfile::tempdir().unwrap();
+        let missing = root.path().join("s/none.png");
+        let b = write(&root.path().join("s/b.png"), b"b");
+        let dest = root.path().join("dest");
+        fs::create_dir_all(&dest).unwrap();
+        let out = paste_files(&[missing, b], &dest);
+        assert_eq!(out.items[0], Err(FsError::NotFound));
+        assert_eq!(out.items[1].as_deref().unwrap(), dest.join("b.png"));
+        assert_eq!(out.steps.len(), 1);
+    }
+
+    #[test]
+    fn paste_into_a_missing_directory_fails_every_item() {
+        let root = tempfile::tempdir().unwrap();
+        let a = write(&root.path().join("s/a.png"), b"a");
+        let out = paste_files(&[a.clone(), a], &root.path().join("nope"));
+        assert_eq!(
+            out.items,
+            vec![Err(FsError::NotFound), Err(FsError::NotFound)]
+        );
+        assert!(out.steps.is_empty());
     }
 
     #[test]

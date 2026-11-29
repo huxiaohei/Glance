@@ -26,6 +26,8 @@ pub enum OpKind {
     Edit,
     /// 批量压缩 / 转格式，整批一步撤销。
     Batch,
+    /// 粘贴剪贴板里的文件或图片，整次一步撤销。
+    Paste,
 }
 
 pub struct UndoEntry {
