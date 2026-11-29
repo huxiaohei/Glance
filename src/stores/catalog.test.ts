@@ -109,14 +109,33 @@ describe("catalog store", () => {
       expect(useCatalog.getState().entries.get(1)?.width).toBe(4);
     });
 
-    it("刷新（begin keep）不清 metaReady，未变的条目保留 shotMs", () => {
+    it("刷新（begin keep）不清 metaReady 与 metaProgress，未变的条目保留 shotMs", () => {
+      const s = setup();
+      s.apply({ type: "dims", generation: 1, items: [{ id: 1, w: 4, h: 2, shot: 100 }] });
+      s.apply({ type: "metaProgress", generation: 1, done: 1, total: 1, finished: true });
+      s.begin(root(2), { keep: true });
+      expect(useCatalog.getState().metaReady).toBe(true);
+      expect(useCatalog.getState().metaProgress).toEqual({ done: 1, total: 1 });
+      s.apply({ type: "batch", generation: 2, entries: [e1] });
+      expect(useCatalog.getState().entries.get(1)?.shotMs).toBe(100);
+    });
+
+    it("同内容改名重建条目时沿用 shotMs 与宽高", () => {
+      const s = setup();
+      s.apply({ type: "dims", generation: 1, items: [{ id: 1, w: 4, h: 2, shot: 100 }] });
+      s.begin(root(2), { keep: true });
+      s.apply({ type: "batch", generation: 2, entries: [{ ...e1, relPath: "b.jpg" }] });
+      expect(useCatalog.getState().entries.get(1)).toMatchObject({ name: "b.jpg", width: 4, height: 2, shotMs: 100 });
+    });
+
+    it("读完之后内容变了的条目 shotMs 被清掉且 listVersion 加一", () => {
       const s = setup();
       s.apply({ type: "dims", generation: 1, items: [{ id: 1, w: 4, h: 2, shot: 100 }] });
       finish(s);
-      s.begin(root(2), { keep: true });
-      expect(useCatalog.getState().metaReady).toBe(true);
-      s.apply({ type: "batch", generation: 2, entries: [{ ...e1, relPath: "a.jpg" }] });
-      expect(useCatalog.getState().entries.get(1)?.shotMs).toBe(100);
+      const lv = useCatalog.getState().listVersion;
+      s.apply({ type: "batch", generation: 1, entries: [{ ...e1, mtimeMs: 2 }] });
+      expect(useCatalog.getState().entries.get(1)?.shotMs).toBeUndefined();
+      expect(useCatalog.getState().listVersion).toBe(lv + 1);
     });
 
     it("内容变了的条目 shotMs 被清掉", () => {
