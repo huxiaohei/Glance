@@ -41,6 +41,8 @@
 .grid-toolbar > :not(.grid-root) { flex-shrink: 0; }
 .grid-scanning { color: var(--text-dim); }
 .grid-spacer { flex: 1; }
+.grid-meta-progress { color: var(--text-dim); white-space: nowrap; }
+.grid-meta-progress:empty { display: none; }
 
 .grid-progress { flex: none; height: 2px; overflow: hidden; }
 .grid-progress-bar {

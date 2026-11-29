@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { openFolder } from "../../app/openFolder";
 import { popup } from "../../app/nativeMenu";
@@ -95,5 +95,69 @@ describe("GridToolbar", () => {
     expect(fireEvent.mouseDown(btn)).toBe(false);
     fireEvent.click(btn);
     expect(topView().kind).toBe("compare");
+  });
+
+  describe("排序、分组与读取进度", () => {
+    const sortSelect = () => screen.getByLabelText(t("toolbar.sort")) as HTMLSelectElement;
+    const groupSelect = () => screen.getByLabelText(t("toolbar.groupBy")) as HTMLSelectElement;
+    beforeEach(() => {
+      useListView.setState({ sort: "size", groupBy: "dir" });
+      useCatalog.setState({ metaReady: false, metaProgress: null });
+    });
+
+    it("排序下拉有四项，选拍摄时间调用 setSort", () => {
+      render(<GridToolbar />);
+      expect([...sortSelect().options].map((o) => o.textContent)).toEqual([
+        t("sort.name"), t("sort.mtime"), t("sort.size"), t("sort.shotTime"),
+      ]);
+      fireEvent.change(sortSelect(), { target: { value: "shotTime" } });
+      expect(useListView.getState().sort).toBe("shotTime");
+    });
+
+    it("按拍摄日期分组时排序下拉禁用并显示拍摄时间，底层 sort 不变；切回后恢复", () => {
+      render(<GridToolbar />);
+      expect([...groupSelect().options].map((o) => o.textContent)).toEqual([t("groupBy.dir"), t("groupBy.day")]);
+      fireEvent.change(groupSelect(), { target: { value: "day" } });
+      expect(useListView.getState().groupBy).toBe("day");
+      expect(sortSelect().disabled).toBe(true);
+      expect(sortSelect().value).toBe("shotTime");
+      expect(useListView.getState().sort).toBe("size");
+      fireEvent.change(groupSelect(), { target: { value: "dir" } });
+      expect(sortSelect().disabled).toBe(false);
+      expect(sortSelect().value).toBe("size");
+    });
+
+    it("按拍摄时间排序且没读完时显示进度，读完后消失", () => {
+      useListView.setState({ sort: "shotTime" });
+      useCatalog.setState({ metaReady: false, metaProgress: { done: 1200, total: 10000 } });
+      render(<GridToolbar />);
+      expect(screen.getByText(t("toolbar.readingShotTime", { done: 1200, total: 10000 }))).toBeTruthy();
+      act(() => useCatalog.setState({ metaReady: true }));
+      expect(screen.queryByText(t("toolbar.readingShotTime", { done: 1200, total: 10000 }))).toBeNull();
+    });
+
+    it("还没有任何进度、或排序与分组用不到拍摄时间时不显示", () => {
+      useListView.setState({ sort: "shotTime" });
+      const { container, rerender } = render(<GridToolbar />);
+      expect(container.textContent).not.toContain(t("toolbar.readingShotTime", { done: 1, total: 5 }));
+      useCatalog.setState({ metaProgress: { done: 1, total: 5 } });
+      useListView.setState({ sort: "name", groupBy: "dir" });
+      rerender(<GridToolbar />);
+      expect(container.textContent).not.toContain(t("toolbar.readingShotTime", { done: 1, total: 5 }));
+    });
+
+    it("按日期分组时也显示进度；英文文字", async () => {
+      useListView.setState({ groupBy: "day" });
+      useCatalog.setState({ metaProgress: { done: 1200, total: 10000 } });
+      const { setLanguage, locale } = await import("../../i18n");
+      const prev = locale() as Parameters<typeof setLanguage>[0];
+      setLanguage("en");
+      try {
+        render(<GridToolbar />);
+        expect(screen.getByText("Reading dates 1200 / 10000")).toBeTruthy();
+      } finally {
+        setLanguage(prev);
+      }
+    });
   });
 });

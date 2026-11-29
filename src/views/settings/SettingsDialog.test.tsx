@@ -56,7 +56,13 @@ describe("SettingsDialog", () => {
     expect(langs).toContain("English");
     // 排序文字复用 sort.*
     const sorts = [...control("settings.defaultSort").options].map((o) => o.textContent);
-    expect(sorts).toEqual([t("sort.name"), t("sort.mtime"), t("sort.size")]);
+    expect(sorts).toEqual([t("sort.name"), t("sort.mtime"), t("sort.size"), t("sort.shotTime")]);
+  });
+
+  it("默认排序可选拍摄时间", () => {
+    render(<SettingsDialog />);
+    fireEvent.change(control("settings.defaultSort"), { target: { value: "shotTime" } });
+    expect(updateSettings).toHaveBeenCalledWith({ defaultSort: "shotTime" });
   });
 
   it("各控件显示当前设置的值", () => {

@@ -166,6 +166,7 @@ export default function SettingsDialog() {
     ["name", t("sort.name")],
     ["mtime", t("sort.mtime")],
     ["size", t("sort.size")],
+    ["shotTime", t("sort.shotTime")],
   ];
   const wheels: [WheelAction, string][] = [
     ["zoom", t("settings.wheel.zoom")],

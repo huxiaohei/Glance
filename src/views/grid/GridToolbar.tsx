@@ -4,19 +4,24 @@ import { popup } from "../../app/nativeMenu";
 import { openFolder, pickAndOpenFolder } from "../../app/openFolder";
 import { recentsMenu } from "../../app/recentsMenu";
 import { t } from "../../i18n";
-import type { SortKey } from "../../lib/deriveList";
+import type { GroupBy, SortKey } from "../../lib/deriveList";
 import { useCatalog } from "../../stores/catalog";
+import { needsShotTime } from "../../lib/effectiveListing";
 import { CELL_MAX, CELL_MIN, useListView } from "../../stores/listView";
 import CompareButton from "../common/CompareButton";
 import { loadRecents, useRecents } from "../../stores/recents";
 
-const SORTS: Exclude<SortKey, "shotTime">[] = ["name", "mtime", "size"];
+const SORTS: SortKey[] = ["name", "mtime", "size", "shotTime"];
+const GROUPS: GroupBy[] = ["dir", "day"];
 
 function GridToolbar() {
   const root = useCatalog((s) => s.root);
   const scanning = useCatalog((s) => s.scanning);
   const found = useCatalog((s) => s.entries.size);
   const sort = useListView((s) => s.sort);
+  const groupBy = useListView((s) => s.groupBy);
+  const metaReady = useCatalog((s) => s.metaReady);
+  const metaProgress = useCatalog((s) => s.metaProgress);
   const includeSubdirs = useListView((s) => s.includeSubdirs);
   const cell = useListView((s) => s.cell);
 
@@ -47,10 +52,21 @@ function GridToolbar() {
       <span className="grid-spacer" />
       <label className="toolbar-field">
         <span className="toolbar-label">{t("toolbar.sort")}</span>
-        <select aria-label={t("toolbar.sort")} value={sort} onChange={(e) => useListView.getState().setSort(e.target.value as SortKey)}>
+        <select aria-label={t("toolbar.sort")} value={groupBy === "day" ? "shotTime" : sort} disabled={groupBy === "day"} onChange={(e) => useListView.getState().setSort(e.target.value as SortKey)}>
           {SORTS.map((k) => <option key={k} value={k}>{t(`sort.${k}`)}</option>)}
         </select>
       </label>
+      <label className="toolbar-field">
+        <span className="toolbar-label">{t("toolbar.groupBy")}</span>
+        <select aria-label={t("toolbar.groupBy")} value={groupBy} onChange={(e) => useListView.getState().setGroupBy(e.target.value as GroupBy)}>
+          {GROUPS.map((k) => <option key={k} value={k}>{t(`groupBy.${k}`)}</option>)}
+        </select>
+      </label>
+      <span className="grid-meta-progress" aria-live="polite">
+        {needsShotTime(sort, groupBy) && !metaReady && metaProgress
+          ? t("toolbar.readingShotTime", { done: metaProgress.done, total: metaProgress.total })
+          : null}
+      </span>
       <label className="toolbar-field">
         <input type="checkbox" checked={includeSubdirs} onChange={(e) => onIncludeSubdirs(e.target.checked)} />
         <span>{t("toolbar.includeSubdirs")}</span>
