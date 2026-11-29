@@ -1,6 +1,7 @@
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import { t } from "../../i18n";
+import { getEffectiveListing } from "../../app/useImageList";
 import { browseDir, thumbsWant } from "../../ipc/api";
 import type { FileId } from "../../ipc/types";
 import type { BasketItem } from "../../lib/basket";
@@ -100,7 +101,11 @@ const PanelCell = memo(function PanelCell(
 export default function ComparePanel() {
   const root = useCatalog((s) => s.root);
   const listVersion = useCatalog((s) => s.listVersion);
-  const sort = useListView((s) => s.sort);
+  useListView((s) => s.sort);
+  useListView((s) => s.groupBy);
+  useListView((s) => s.fallbackSort);
+  const metaReady = useCatalog((s) => s.metaReady);
+  const listing = getEffectiveListing();
   const includeSubdirs = useListView((s) => s.includeSubdirs);
   const source = useCompareUi((s) => s.panelSource);
   const otherDir = useCompareUi((s) => s.otherDir);
@@ -119,11 +124,11 @@ export default function ComparePanel() {
     } else {
       // 包含子目录关闭时子目录只列本层，张数也只数本层
       const tree = dirTree(entries.values()).map((n) => (includeSubdirs ? n : { ...n, total: n.count }));
-      const rootCount = panelIds(entries, sort, includeSubdirs, { kind: "root" }).length;
+      const rootCount = panelIds(entries, listing, includeSubdirs, { kind: "root" }).length;
       options = panelOptions(tree, rootCount, other);
     }
     return { ids, options };
-  }, [root, listVersion, sort, includeSubdirs, source, otherDir]);
+  }, [root, listVersion, listing.sort, listing.groupBy, metaReady, includeSubdirs, source, otherDir]);
 
   // 其他文件夹的条目不在 catalog 里：点击时用扫描时的快照
   const byId = useMemo(

@@ -19,7 +19,7 @@ export default function GroupHeader({ groupKey, groupBy, total, collapsed }: Pro
   return (
     <div
       className={collapsed ? "group-header group-header-collapsed" : "group-header"}
-      onClick={() => useListView.getState().toggleCollapsed(groupKey)}
+      onClick={() => useListView.getState().toggleCollapsed(groupKey, groupBy)}
     >
       <span className="group-arrow" aria-hidden="true">▾</span>
       <span className="group-name">{groupBy === "day" ? formatDay(groupKey) : groupKey === "" ? t("grid.rootGroup") : groupKey}</span>

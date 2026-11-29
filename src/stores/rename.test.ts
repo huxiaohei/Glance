@@ -33,11 +33,11 @@ describe("rename store", () => {
     expect(useRename.getState().id).toBeNull();
 
     useSelection.getState().set(selectOnly(3));
-    useListView.getState().toggleCollapsed("b");
+    useListView.getState().toggleCollapsed("b", "dir");
     startRename();
     expect(useRename.getState().id).toBeNull();
 
-    useListView.getState().toggleCollapsed("b");
+    useListView.getState().toggleCollapsed("b", "dir");
     startRename();
     expect(useRename.getState().id).toBe(3);
     stopRename();

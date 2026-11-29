@@ -54,7 +54,7 @@ afterEach(() => vi.clearAllMocks());
 describe("opTargets", () => {
   it("opTargets：网格里只取选中且可见的，按列表顺序", () => {
     useSelection.getState().set(toggle(toggle(toggle(selectOnly(3), 1), 4), 2));
-    useListView.getState().toggleCollapsed("b");
+    useListView.getState().toggleCollapsed("b", "dir");
     expect(opTargets()).toEqual([1, 2]);
   });
 
@@ -66,7 +66,7 @@ describe("opTargets", () => {
 
   it("opTargets：单张视图里那张已不在列表里时为空", () => {
     useNav.getState().openSingle(3);
-    useListView.getState().toggleCollapsed("b");
+    useListView.getState().toggleCollapsed("b", "dir");
     expect(opTargets()).toEqual([]);
   });
 
@@ -75,7 +75,7 @@ describe("opTargets", () => {
     useBasket.getState().toggle([2, 3]);
     useNav.getState().openCompare();
     // 不在当前列表里（被筛掉）也不影响 basket 来源
-    useListView.getState().toggleCollapsed("b");
+    useListView.getState().toggleCollapsed("b", "dir");
     useNav.getState().openSingle(3, "basket");
     expect(opTargets()).toEqual([3]);
     useBasket.setState({ missing: new Set([3]) });

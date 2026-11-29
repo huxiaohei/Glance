@@ -1,6 +1,6 @@
 import type { FileId } from "../ipc/types";
 import type { BasketItem } from "./basket";
-import { deriveList, type DirNode, type ImageEntry, type SortKey } from "./deriveList";
+import { deriveList, type DirNode, type GroupBy, type ImageEntry, type SortKey } from "./deriveList";
 import { naturalCompare } from "./naturalCompare";
 
 /** 添加面板的来源：当前文件夹、它的某个子目录（相对根），或用对话框选的其他文件夹（条目快照）。 */
@@ -31,10 +31,10 @@ export function panelOptions(
   return out;
 }
 
-/** 面板列出的图：root / dir 用网格的排序与包含子目录派生（不折叠）；other 按文件名自然序。 */
+/** 面板列出的图：root / dir 用网格生效的排序、分组与包含子目录派生（不折叠）；other 按文件名自然序。 */
 export function panelIds(
   entries: ReadonlyMap<FileId, ImageEntry>,
-  sort: SortKey,
+  listing: { sort: SortKey; groupBy: GroupBy },
   includeSubdirs: boolean,
   source: PanelSource,
 ): FileId[] {
@@ -42,7 +42,7 @@ export function panelIds(
     return [...source.items].sort((a, b) => naturalCompare(a.name, b.name)).map((it) => it.id);
   }
   const dirFilter = source.kind === "dir" ? source.dir : null;
-  return deriveList(entries.values(), { sort, includeSubdirs, dirFilter, collapsed: new Set(), groupBy: "dir" }).ids;
+  return deriveList(entries.values(), { ...listing, includeSubdirs, dirFilter, collapsed: new Set() }).ids;
 }
 
 /** 来源为子目录时，它在当前条目里是否还有图（含下级）。 */

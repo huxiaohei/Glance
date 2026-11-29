@@ -1,3 +1,4 @@
+import { getEffectiveListing } from "../../app/useImageList";
 import { t } from "../../i18n";
 import type { FileId } from "../../ipc/types";
 import { actualSizeViewport, fitAllViewport, zoomAtCell } from "../../lib/compareViewport";
@@ -171,11 +172,12 @@ let panelCache: { key: readonly unknown[]; ids: FileId[] } | null = null;
  */
 export function currentPanelIds(): FileId[] {
   const { root, entries, listVersion } = useCatalog.getState();
-  const { sort, includeSubdirs } = useListView.getState();
+  const { includeSubdirs } = useListView.getState();
+  const listing = getEffectiveListing();
   const source = useCompareUi.getState().panelSource;
-  const key = [root, entries, listVersion, sort, includeSubdirs, source];
+  const key = [root, entries, listVersion, listing.sort, listing.groupBy, includeSubdirs, source];
   if (panelCache && panelCache.key.every((v, i) => v === key[i])) return panelCache.ids;
-  const ids = root === null && source.kind !== "other" ? [] : panelIds(entries, sort, includeSubdirs, source);
+  const ids = root === null && source.kind !== "other" ? [] : panelIds(entries, listing, includeSubdirs, source);
   panelCache = { key, ids };
   return ids;
 }
