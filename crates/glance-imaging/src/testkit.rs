@@ -219,3 +219,216 @@ pub fn packbits(row: &[u8]) -> Vec<u8> {
     flush(&mut out, &row[lit_start..]);
     out
 }
+
+/// EXIF 里的有理数：分子、分母。
+pub type Rat = (u32, u32);
+
+/// GPS 子目录里要写哪些项；`None` 的项不写。
+pub struct GpsSpec {
+    pub lat: Option<[Rat; 3]>,
+    pub lat_ref: Option<&'static str>,
+    pub lon: Option<[Rat; 3]>,
+    pub lon_ref: Option<&'static str>,
+    pub alt: Option<Rat>,
+    pub alt_ref: Option<u8>,
+}
+
+const NORTH_EAST_LAT: [Rat; 3] = [(31, 1), (13, 1), (49512, 1000)];
+const NORTH_EAST_LON: [Rat; 3] = [(121, 1), (28, 1), (2532, 100)];
+
+/// 样张：文件名（不带扩展名）与参数。
+pub const GPS_SAMPLES: [(&str, GpsSpec); 6] = [
+    (
+        "north-east",
+        GpsSpec {
+            lat: Some(NORTH_EAST_LAT),
+            lat_ref: Some("N"),
+            lon: Some(NORTH_EAST_LON),
+            lon_ref: Some("E"),
+            alt: None,
+            alt_ref: None,
+        },
+    ),
+    (
+        "south-west",
+        GpsSpec {
+            lat: Some([(33, 1), (51, 1), (2484, 100)]),
+            lat_ref: Some("S"),
+            lon: Some([(70, 1), (40, 1), (12, 1)]),
+            lon_ref: Some("W"),
+            alt: None,
+            alt_ref: None,
+        },
+    ),
+    (
+        "altitude",
+        GpsSpec {
+            lat: Some(NORTH_EAST_LAT),
+            lat_ref: Some("N"),
+            lon: Some(NORTH_EAST_LON),
+            lon_ref: Some("E"),
+            alt: Some((124, 10)),
+            alt_ref: Some(0),
+        },
+    ),
+    (
+        "below-sea",
+        GpsSpec {
+            lat: Some(NORTH_EAST_LAT),
+            lat_ref: Some("N"),
+            lon: Some(NORTH_EAST_LON),
+            lon_ref: Some("E"),
+            alt: Some((56, 10)),
+            alt_ref: Some(1),
+        },
+    ),
+    (
+        "zero",
+        GpsSpec {
+            lat: Some([(0, 1), (0, 1), (0, 1)]),
+            lat_ref: Some("N"),
+            lon: Some([(0, 1), (0, 1), (0, 1)]),
+            lon_ref: Some("E"),
+            alt: None,
+            alt_ref: None,
+        },
+    ),
+    (
+        "broken",
+        GpsSpec {
+            lat: Some([(31, 1), (13, 0), (49512, 1000)]),
+            lat_ref: Some("N"),
+            lon: Some(NORTH_EAST_LON),
+            lon_ref: Some("E"),
+            alt: None,
+            alt_ref: None,
+        },
+    ),
+];
+
+/// 拼 EXIF 的 TIFF 结构（大端）：IFD0 只有 0x8825 指针，GPS 子目录按 `spec` 写存在的项。
+/// 参考方向字符串写入时补 NUL。
+pub fn gps_exif(spec: &GpsSpec) -> Vec<u8> {
+    // (tag, type, count, 内联值或外部数据)
+    enum Val {
+        Inline([u8; 4]),
+        Data(Vec<u8>),
+    }
+    let ascii = |s: &str| {
+        let mut b = s.as_bytes().to_vec();
+        b.push(0);
+        if b.len() <= 4 {
+            b.resize(4, 0);
+            let mut a = [0u8; 4];
+            a.copy_from_slice(&b);
+            (2u16, (s.len() + 1) as u32, Val::Inline(a))
+        } else {
+            (2u16, b.len() as u32, Val::Data(b))
+        }
+    };
+    let rats = |v: &[Rat]| {
+        let mut b = Vec::new();
+        for (n, d) in v {
+            b.extend(n.to_be_bytes());
+            b.extend(d.to_be_bytes());
+        }
+        (5u16, v.len() as u32, Val::Data(b))
+    };
+    let mut entries: Vec<(u16, (u16, u32, Val))> = Vec::new();
+    if let Some(r) = spec.lat_ref {
+        entries.push((1, ascii(r)));
+    }
+    if let Some(v) = &spec.lat {
+        entries.push((2, rats(v)));
+    }
+    if let Some(r) = spec.lon_ref {
+        entries.push((3, ascii(r)));
+    }
+    if let Some(v) = &spec.lon {
+        entries.push((4, rats(v)));
+    }
+    if let Some(r) = spec.alt_ref {
+        entries.push((5, (1u16, 1u32, Val::Inline([r, 0, 0, 0]))));
+    }
+    if let Some(a) = spec.alt {
+        entries.push((6, rats(&[a])));
+    }
+
+    let gps_at = 26u32;
+    let mut data_at = gps_at + 2 + 12 * entries.len() as u32 + 4;
+    let mut out = Vec::new();
+    out.extend_from_slice(b"MM\0*");
+    out.extend(8u32.to_be_bytes());
+    // IFD0：一项，GPS 指针
+    out.extend(1u16.to_be_bytes());
+    out.extend(0x8825u16.to_be_bytes());
+    out.extend(4u16.to_be_bytes());
+    out.extend(1u32.to_be_bytes());
+    out.extend(gps_at.to_be_bytes());
+    out.extend(0u32.to_be_bytes());
+    // GPS IFD
+    out.extend((entries.len() as u16).to_be_bytes());
+    let mut tail = Vec::new();
+    for (tag, (ty, count, val)) in entries {
+        out.extend(tag.to_be_bytes());
+        out.extend(ty.to_be_bytes());
+        out.extend(count.to_be_bytes());
+        match val {
+            Val::Inline(b) => out.extend(b),
+            Val::Data(b) => {
+                out.extend(data_at.to_be_bytes());
+                data_at += b.len() as u32;
+                tail.extend(b);
+            }
+        }
+    }
+    out.extend(0u32.to_be_bytes());
+    out.extend(tail);
+    out
+}
+
+/// 一张 8×8 的 JPEG，带紧跟 SOI 的 APP1 Exif 段。`tiff` 是 EXIF 的 TIFF 结构。
+pub fn jpeg_with_exif(tiff: &[u8]) -> Vec<u8> {
+    let px = vec![128u8; 8 * 8 * 4];
+    let img = crate::encode::RgbaView {
+        width: 8,
+        height: 8,
+        data: &px,
+    };
+    crate::encode::encode_jpeg(img, 80, [255, 255, 255], None, Some(tiff)).unwrap()
+}
+
+#[cfg(test)]
+mod gps_tests {
+    use super::*;
+
+    #[test]
+    fn gps_exif_is_readable_by_kamadak() {
+        let tiff = gps_exif(&GPS_SAMPLES[0].1);
+        let exif = exif::Reader::new().read_raw(tiff).unwrap();
+        assert!(
+            exif.get_field(exif::Tag::GPSLatitude, exif::In::PRIMARY)
+                .is_some()
+        );
+        assert!(
+            exif.get_field(exif::Tag::GPSLongitudeRef, exif::In::PRIMARY)
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn jpeg_with_exif_is_readable() {
+        let jpg = jpeg_with_exif(&gps_exif(&GPS_SAMPLES[2].1));
+        let exif = exif::Reader::new()
+            .read_from_container(&mut std::io::Cursor::new(&jpg))
+            .unwrap();
+        assert!(
+            exif.get_field(exif::Tag::GPSAltitude, exif::In::PRIMARY)
+                .is_some()
+        );
+        assert!(
+            exif.get_field(exif::Tag::GPSAltitudeRef, exif::In::PRIMARY)
+                .is_some()
+        );
+    }
+}

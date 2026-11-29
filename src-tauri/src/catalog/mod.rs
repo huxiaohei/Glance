@@ -1,5 +1,6 @@
 pub mod details;
 pub mod events;
+pub mod gps;
 pub mod reconcile;
 pub mod registry;
 pub mod scan;
