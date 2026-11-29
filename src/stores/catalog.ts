@@ -12,6 +12,10 @@ export interface CatalogState {
   listVersion: number;                  // 仅在条目集合变化（begin/reset/非空批次/删除/改名）时加一，供列表与目录树派生缓存用
   /** 本次打开是从最近目录恢复的（root.focus 是上次看到的图片）：网格只选中并定位，不进入单张视图。 */
   restored: boolean;
+  /** 拍摄时间已读完（后端发来 finished 的进度）；刷新（begin keep）时保持，换目录与 reset 时复位。 */
+  metaReady: boolean;
+  /** 读取进度；done 可能领先于尚未到达的 dims，不代表已到齐的条目数。 */
+  metaProgress: { done: number; total: number } | null;
   /**
    * 进入扫描中。keep 为真（刷新）时保留现有条目，扫描结束时移除没有再出现的。
    * restored：本次打开是从最近目录恢复的；刷新（keep）不算恢复。
@@ -44,6 +48,8 @@ export const useCatalog = create<CatalogState>((set) => ({
   version: 0,
   listVersion: 0,
   restored: false,
+  metaReady: false,
+  metaProgress: null,
 
   begin: (root, opts) =>
     set((s) => {
@@ -59,6 +65,8 @@ export const useCatalog = create<CatalogState>((set) => ({
         watchFailed: false,
         rootGone: false,
         restored: opts?.restored === true,
+        metaReady: false,
+        metaProgress: null,
         version: s.version + 1,
         listVersion: s.listVersion + 1,
       };
@@ -78,7 +86,13 @@ export const useCatalog = create<CatalogState>((set) => ({
             if (same && old.relPath === w.relPath) continue;
             const next = toImageEntry(w);
             entries ??= new Map(s.entries);
-            entries.set(w.id, same && old.width !== undefined ? { ...next, width: old.width, height: old.height } : next);
+            // 大小与修改时间没变：沿用宽高与拍摄时间；变了就都清掉
+            entries.set(
+              w.id,
+              same
+                ? { ...next, ...(old.width !== undefined ? { width: old.width, height: old.height } : {}), shotMs: old.shotMs }
+                : next,
+            );
           }
           if (!entries) return s;
           return { entries, version: s.version + 1, listVersion: s.listVersion + 1 };
@@ -93,16 +107,29 @@ export const useCatalog = create<CatalogState>((set) => ({
         }
         case "dims": {
           let entries: Map<FileId, ImageEntry> | null = null;
-          for (const { id, w, h } of e.items) {
-            // 只带拍摄时间的项（没有宽高）不动已有的宽高
-            if (w === undefined || h === undefined) continue;
+          let listChanged = false;
+          for (const { id, w, h, shot } of e.items) {
             const old = (entries ?? s.entries).get(id);
             if (!old) continue;
             entries ??= new Map(s.entries);
-            entries.set(id, { ...old, width: w, height: h });
+            // 有尺寸才写尺寸（只带拍摄时间的项不覆盖已有宽高）；shot 缺省就是“没有拍摄时间”的最新结论
+            const next: ImageEntry = { ...old, shotMs: shot };
+            if (w !== undefined && h !== undefined) {
+              next.width = w;
+              next.height = h;
+            }
+            if (s.metaReady && old.shotMs !== shot) listChanged = true;
+            entries.set(id, next);
           }
           if (!entries) return s;
-          return { entries, version: s.version + 1 };
+          return listChanged
+            ? { entries, version: s.version + 1, listVersion: s.listVersion + 1 }
+            : { entries, version: s.version + 1 };
+        }
+        case "metaProgress": {
+          const p = s.metaProgress;
+          if (e.finished === s.metaReady && p && p.done === e.done && p.total === e.total) return s;
+          return { metaProgress: { done: e.done, total: e.total }, metaReady: s.metaReady || e.finished };
         }
         case "removed": {
           if (!e.ids.some((id) => s.entries.has(id))) return s;
@@ -144,6 +171,8 @@ export const useCatalog = create<CatalogState>((set) => ({
         watchFailed: false,
         rootGone: false,
         restored: false,
+        metaReady: false,
+        metaProgress: null,
         version: s.version + 1,
         listVersion: s.listVersion + 1,
       };

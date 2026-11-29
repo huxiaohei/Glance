@@ -25,7 +25,8 @@ export interface WireEntry { id: FileId; relPath: string; size: number; mtimeMs:
 export type CatalogEvent =
   | { type: "batch"; generation: number; entries: WireEntry[] }
   | { type: "done"; generation: number; total: number }
-  | { type: "dims"; generation: number; items: { id: FileId; w: number; h: number }[] }
+  | { type: "dims"; generation: number; items: { id: FileId; w?: number; h?: number; shot?: number }[] }
+  | { type: "metaProgress"; generation: number; done: number; total: number; finished: boolean }
   | { type: "removed"; generation: number; ids: FileId[] }
   | { type: "renamed"; generation: number; items: { id: FileId; relPath: string }[] }
   | { type: "watchFailed"; generation: number }

@@ -21,16 +21,16 @@ describe("catalog store", () => {
     expect(st.entries.get(1)?.width).toBeUndefined();
   });
 
-  it("只带拍摄时间的 dims 项不动已有宽高，也不产生新状态", () => {
+  it("只带拍摄时间的 dims 项不覆盖已有宽高", () => {
     const s = useCatalog.getState();
     s.begin(root(1));
     s.apply({ type: "batch", generation: 1, entries: [{ id: 1, relPath: "a.png", size: 1, mtimeMs: 1 }] });
     s.apply({ type: "dims", generation: 1, items: [{ id: 1, w: 30, h: 50 }] });
     const before = useCatalog.getState();
-    s.apply({ type: "dims", generation: 1, items: [{ id: 1, shot: 5 } as never] });
+    s.apply({ type: "dims", generation: 1, items: [{ id: 1, shot: 5 }] });
     const after = useCatalog.getState();
-    expect(after.entries.get(1)).toMatchObject({ width: 30, height: 50 });
-    expect(after).toBe(before);
+    expect(after.entries.get(1)).toMatchObject({ width: 30, height: 50, shotMs: 5 });
+    expect(after.listVersion).toBe(before.listVersion);
   });
 
   it("不认识的事件类型不改变状态", () => {
@@ -38,11 +38,109 @@ describe("catalog store", () => {
     s.begin(root(1));
     s.apply({ type: "batch", generation: 1, entries: [{ id: 1, relPath: "a.png", size: 1, mtimeMs: 1 }] });
     const before = useCatalog.getState();
-    s.apply({ type: "metaProgress", generation: 1, done: 1, total: 2, finished: false } as never);
+    s.apply({ type: "futureThing", generation: 1 } as never);
     const after = useCatalog.getState();
     expect(after).toBeDefined();
     expect(after).toBe(before);
     expect(after.entries.size).toBe(1);
+  });
+
+  describe("拍摄时间与读取进度", () => {
+    const e1 = { id: 1, relPath: "a.jpg", size: 1, mtimeMs: 1 };
+    const setup = () => {
+      const s = useCatalog.getState();
+      s.begin(root(1));
+      s.apply({ type: "batch", generation: 1, entries: [e1] });
+      return s;
+    };
+    const finish = (s: ReturnType<typeof useCatalog.getState>) =>
+      s.apply({ type: "metaProgress", generation: 1, done: 1, total: 1, finished: true });
+
+    it("读完之前 dims 写入 shotMs 但不动 listVersion", () => {
+      const s = setup();
+      const lv = useCatalog.getState().listVersion;
+      s.apply({ type: "dims", generation: 1, items: [{ id: 1, w: 4, h: 2, shot: 100 }] });
+      const st = useCatalog.getState();
+      expect(st.entries.get(1)).toMatchObject({ width: 4, height: 2, shotMs: 100 });
+      expect(st.listVersion).toBe(lv);
+    });
+
+    it("中途进度 done == total 但 finished 为假：metaReady 仍为假", () => {
+      const s = setup();
+      s.apply({ type: "metaProgress", generation: 1, done: 512, total: 512, finished: false });
+      const st = useCatalog.getState();
+      expect(st.metaReady).toBe(false);
+      expect(st.metaProgress).toEqual({ done: 512, total: 512 });
+    });
+
+    it("finished 为真：metaReady 变真，metaProgress 为 {done, total}", () => {
+      const s = setup();
+      s.apply({ type: "metaProgress", generation: 1, done: 3, total: 3, finished: true });
+      const st = useCatalog.getState();
+      expect(st.metaReady).toBe(true);
+      expect(st.metaProgress).toEqual({ done: 3, total: 3 });
+    });
+
+    it("读完之后带新 shot 的 dims 让 listVersion 加一；shot 没变的不加", () => {
+      const s = setup();
+      s.apply({ type: "dims", generation: 1, items: [{ id: 1, shot: 100 }] });
+      finish(s);
+      const lv = useCatalog.getState().listVersion;
+      s.apply({ type: "dims", generation: 1, items: [{ id: 1, shot: 200 }] });
+      expect(useCatalog.getState().listVersion).toBe(lv + 1);
+      s.apply({ type: "dims", generation: 1, items: [{ id: 1, shot: 200 }] });
+      expect(useCatalog.getState().listVersion).toBe(lv + 1);
+    });
+
+    it("读完之后只带尺寸的 dims 不动 listVersion", () => {
+      const s = setup();
+      finish(s);
+      const lv = useCatalog.getState().listVersion;
+      s.apply({ type: "dims", generation: 1, items: [{ id: 1, w: 4, h: 2 }] });
+      expect(useCatalog.getState().listVersion).toBe(lv);
+      expect(useCatalog.getState().entries.get(1)?.width).toBe(4);
+    });
+
+    it("到达的 dims 没有 shot 时，条目的 shotMs 置为 undefined", () => {
+      const s = setup();
+      s.apply({ type: "dims", generation: 1, items: [{ id: 1, w: 4, h: 2, shot: 100 }] });
+      s.apply({ type: "dims", generation: 1, items: [{ id: 1, w: 4, h: 2 }] });
+      expect(useCatalog.getState().entries.get(1)?.shotMs).toBeUndefined();
+      expect(useCatalog.getState().entries.get(1)?.width).toBe(4);
+    });
+
+    it("刷新（begin keep）不清 metaReady，未变的条目保留 shotMs", () => {
+      const s = setup();
+      s.apply({ type: "dims", generation: 1, items: [{ id: 1, w: 4, h: 2, shot: 100 }] });
+      finish(s);
+      s.begin(root(2), { keep: true });
+      expect(useCatalog.getState().metaReady).toBe(true);
+      s.apply({ type: "batch", generation: 2, entries: [{ ...e1, relPath: "a.jpg" }] });
+      expect(useCatalog.getState().entries.get(1)?.shotMs).toBe(100);
+    });
+
+    it("内容变了的条目 shotMs 被清掉", () => {
+      const s = setup();
+      s.apply({ type: "dims", generation: 1, items: [{ id: 1, w: 4, h: 2, shot: 100 }] });
+      s.apply({ type: "batch", generation: 1, entries: [{ ...e1, mtimeMs: 2 }] });
+      expect(useCatalog.getState().entries.get(1)?.shotMs).toBeUndefined();
+    });
+
+    it("过期 generation 的 metaProgress 与 dims 被丢弃", () => {
+      const s = setup();
+      const before = useCatalog.getState();
+      s.apply({ type: "metaProgress", generation: 0, done: 1, total: 1, finished: true });
+      s.apply({ type: "dims", generation: 0, items: [{ id: 1, shot: 9 }] });
+      expect(useCatalog.getState()).toBe(before);
+    });
+
+    it("换目录（begin 非 keep）后 metaReady 复位为假", () => {
+      const s = setup();
+      finish(s);
+      s.begin(root(2));
+      expect(useCatalog.getState().metaReady).toBe(false);
+      expect(useCatalog.getState().metaProgress).toBeNull();
+    });
   });
 
   it("丢弃过期代号的事件", () => {
