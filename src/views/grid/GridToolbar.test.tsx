@@ -139,11 +139,29 @@ describe("GridToolbar", () => {
     it("还没有任何进度、或排序与分组用不到拍摄时间时不显示", () => {
       useListView.setState({ sort: "shotTime" });
       const { container, rerender } = render(<GridToolbar />);
-      expect(container.textContent).not.toContain(t("toolbar.readingShotTime", { done: 1, total: 5 }));
+      const live = () => container.querySelector("span[aria-live]")!;
+      expect(live().textContent).toBe("");
       useCatalog.setState({ metaProgress: { done: 1, total: 5 } });
       useListView.setState({ sort: "name", groupBy: "dir" });
       rerender(<GridToolbar />);
-      expect(container.textContent).not.toContain(t("toolbar.readingShotTime", { done: 1, total: 5 }));
+      expect(live().textContent).toBe("");
+    });
+
+    it("中文文字（字面断言）", async () => {
+      const { setLanguage, locale } = await import("../../i18n");
+      const prev = locale() as Parameters<typeof setLanguage>[0];
+      setLanguage("zh-CN");
+      try {
+        useListView.setState({ sort: "shotTime" });
+        useCatalog.setState({ metaProgress: { done: 1200, total: 10000 } });
+        render(<GridToolbar />);
+        expect(screen.getByText("正在读取拍摄时间 1200 / 10000")).toBeTruthy();
+        expect([...sortSelect().options].map((o) => o.textContent)).toEqual(["文件名", "修改时间", "文件大小", "拍摄时间"]);
+        expect(screen.getByLabelText("分组方式")).toBeTruthy();
+        expect([...groupSelect().options].map((o) => o.textContent)).toEqual(["按目录", "按拍摄日期"]);
+      } finally {
+        setLanguage(prev);
+      }
     });
 
     it("按日期分组时也显示进度；英文文字", async () => {
@@ -155,6 +173,9 @@ describe("GridToolbar", () => {
       try {
         render(<GridToolbar />);
         expect(screen.getByText("Reading dates 1200 / 10000")).toBeTruthy();
+        expect([...sortSelect().options].map((o) => o.textContent)).toContain("Date taken");
+        expect(screen.getByLabelText("Group by")).toBeTruthy();
+        expect([...groupSelect().options].map((o) => o.textContent)).toEqual(["Folder", "Date taken"]);
       } finally {
         setLanguage(prev);
       }

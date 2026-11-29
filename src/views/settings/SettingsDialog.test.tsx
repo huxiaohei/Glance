@@ -65,6 +65,23 @@ describe("SettingsDialog", () => {
     expect(updateSettings).toHaveBeenCalledWith({ defaultSort: "shotTime" });
   });
 
+  it("默认排序的拍摄时间选项文字（字面断言）", async () => {
+    const { setLanguage, locale } = await import("../../i18n");
+    const prev = locale() as Parameters<typeof setLanguage>[0];
+    const check = (lang: "zh-CN" | "en", text: string) => {
+      setLanguage(lang);
+      const { unmount } = render(<SettingsDialog />);
+      expect([...control("settings.defaultSort").options].map((o) => o.textContent)).toContain(text);
+      unmount();
+    };
+    try {
+      check("zh-CN", "拍摄时间");
+      check("en", "Date taken");
+    } finally {
+      setLanguage(prev);
+    }
+  });
+
   it("各控件显示当前设置的值", () => {
     useSettings.setState({
       settings: { theme: "light", language: "en", includeSubdirs: false, defaultSort: "size", loopAtEnd: true, wheel: "switch", checkUpdates: true, compareColumns: 3, compareSyncOnEnter: false, compareBackground: "dark", showKeyHints: false, editSaveMode: "copy", batchOutputDir: "_glance_output" },
