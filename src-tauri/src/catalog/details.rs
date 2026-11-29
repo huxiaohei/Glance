@@ -109,39 +109,74 @@ fn panic_point() {
     }
 }
 
+/// 文件头里读出的元数据：显示尺寸与拍摄时间。
+#[derive(Debug, Default, PartialEq)]
+pub struct FileMeta {
+    pub dims: Option<(u32, u32)>,
+    /// 拍摄时间：EXIF 里的墙上时间按 UTC 换算成毫秒，不换时区（设计里约定按“当地墙上时间”显示）。
+    pub shot_ms: Option<i64>,
+}
+
 /// 显示尺寸：文件头里的宽高，带 EXIF 方向 5–8（转 90°）时交换宽高。读不出返回 None。
 /// 只读文件头，不解码（SVG 例外：读整个文件解析出尺寸，至多 8 MB，不渲染）。
 /// 目录会话线程与监听线程都会调：解析库万一 panic 也只当读不出，不展开到调用方。
 pub fn display_size(path: &Path) -> Option<(u32, u32)> {
-    catch_unwind(AssertUnwindSafe(|| display_size_unguarded(path)))
-        .ok()
-        .flatten()
+    file_meta(path).dims
 }
 
-fn display_size_unguarded(path: &Path) -> Option<(u32, u32)> {
+/// 显示尺寸与拍摄时间（JPEG / PNG / WebP / HEIF / AVIF 的 EXIF），同一次读文件头取得。
+/// 其余格式只有尺寸。panic 时整体当作读不出。
+pub fn file_meta(path: &Path) -> FileMeta {
+    catch_unwind(AssertUnwindSafe(|| file_meta_unguarded(path))).unwrap_or_default()
+}
+
+fn file_meta_unguarded(path: &Path) -> FileMeta {
+    file_meta_inner(path).unwrap_or_default()
+}
+
+fn only_dims(dims: Option<(u32, u32)>) -> Option<FileMeta> {
+    Some(FileMeta {
+        dims,
+        shot_ms: None,
+    })
+}
+
+fn file_meta_inner(path: &Path) -> Option<FileMeta> {
     let file = File::open(path).ok()?;
     let len = file.metadata().ok()?.len();
     let mut r = BufReader::new(file);
     // HEIF 的宽高来自 ispe，只按 irot 转正；EXIF 方向不再参与（设计 4.3）
     if starts_with_ftyp(&mut r) {
-        return glance_imaging::heif::parse(&mut r).map(|i| i.display_dims());
+        let info = glance_imaging::heif::parse(&mut r)?;
+        let shot_ms = info
+            .exif
+            .and_then(|(off, len)| {
+                r.seek(SeekFrom::Start(off)).ok()?;
+                read_vec(&mut r, len)
+            })
+            .and_then(|b| parse_exif(&b))
+            .and_then(|e| shot_ms(&e));
+        return Some(FileMeta {
+            dims: Some(info.display_dims()),
+            shot_ms,
+        });
     }
     let peek = peek_head(&mut r)?;
     match glance_imaging::src_format_of(&peek) {
         // 方向 5 到 8 交换宽高，与 `image` 的转正一致
         Some(SrcFormat::Tiff) => {
             panic_point();
-            return glance_imaging::tiffhead::read(&mut r).map(|t| t.display_dims());
+            return only_dims(glance_imaging::tiffhead::read(&mut r).map(|t| t.display_dims()));
         }
         // 存储方向不影响宽高
         Some(SrcFormat::Tga) => {
             panic_point();
-            return tga_of(&peek).map(|t| (t.width, t.height));
+            return only_dims(tga_of(&peek).map(|t| (t.width, t.height)));
         }
         Some(SrcFormat::Psd) => {
             // 目录扫描对每张图都要调：只看文件头，不读资源段
             panic_point();
-            return glance_imaging::psd::dims(&peek);
+            return only_dims(glance_imaging::psd::dims(&peek));
         }
         Some(SrcFormat::Svg) => {
             if len > SVG_MAX {
@@ -150,7 +185,7 @@ fn display_size_unguarded(path: &Path) -> Option<(u32, u32)> {
             let mut bytes = Vec::new();
             r.take(SVG_MAX + 1).read_to_end(&mut bytes).ok()?;
             panic_point();
-            return glance_imaging::svg::size(&bytes).ok();
+            return only_dims(glance_imaging::svg::size(&bytes).ok());
         }
         Some(
             SrcFormat::Png
@@ -168,13 +203,121 @@ fn display_size_unguarded(path: &Path) -> Option<(u32, u32)> {
     // 回到开头；seek_relative 在缓冲区内移动时不丢弃已读的数据
     let pos = r.stream_position().ok()?;
     r.seek_relative(-(pos as i64)).ok()?;
-    let turned = probe(&mut r)
-        .exif
-        .as_deref()
-        .and_then(parse_exif)
-        .and_then(|exif| uint(&exif, Tag::Orientation))
+    let exif = probe(&mut r).exif.as_deref().and_then(parse_exif);
+    let turned = exif
+        .as_ref()
+        .and_then(|e| uint(e, Tag::Orientation))
         .is_some_and(|o| (5..=8).contains(&o));
-    Some(if turned { (h, w) } else { (w, h) })
+    Some(FileMeta {
+        dims: Some(if turned { (h, w) } else { (w, h) }),
+        shot_ms: exif.as_ref().and_then(shot_ms),
+    })
+}
+
+/// 拍摄时间：DateTimeOriginal，不合法（含全 0）时退回 DateTime。亚秒只配 DateTimeOriginal，
+/// 取前三位数字当毫秒。
+fn shot_ms(exif: &Exif) -> Option<i64> {
+    if let Some(s) = ascii_raw(exif, Tag::DateTimeOriginal)
+        && let Some((y, mo, d, h, mi, sec)) = parse_stamp(&s)
+    {
+        let ms = ascii_raw(exif, Tag::SubSecTimeOriginal)
+            .map(|s| subsec_ms(&s))
+            .unwrap_or(0);
+        if let Some(v) = wall_ms(y, mo, d, h, mi, sec, ms) {
+            return Some(v);
+        }
+    }
+    let s = ascii_raw(exif, Tag::DateTime)?;
+    let (y, mo, d, h, mi, sec) = parse_stamp(&s)?;
+    wall_ms(y, mo, d, h, mi, sec, 0)
+}
+
+/// ASCII 字段的第一段，只去尾部的 NUL。
+fn ascii_raw(exif: &Exif, tag: Tag) -> Option<Vec<u8>> {
+    let Value::Ascii(parts) = field(exif, tag)? else {
+        return None;
+    };
+    let mut v = parts.first()?.clone();
+    while v.last() == Some(&0) {
+        v.pop();
+    }
+    Some(v)
+}
+
+/// `YYYY:MM:DD HH:MM:SS`：恰好 19 字节，分隔符位置固定，其余全是 ASCII 数字。
+fn parse_stamp(b: &[u8]) -> Option<(i64, u32, u32, u32, u32, u32)> {
+    if b.len() != 19 {
+        return None;
+    }
+    for (i, &c) in b.iter().enumerate() {
+        let ok = match i {
+            4 | 7 | 13 | 16 => c == b':',
+            10 => c == b' ',
+            _ => c.is_ascii_digit(),
+        };
+        if !ok {
+            return None;
+        }
+    }
+    let n = |a: usize, z: usize| {
+        b[a..z]
+            .iter()
+            .fold(0u32, |acc, &c| acc * 10 + u32::from(c - b'0'))
+    };
+    Some((
+        i64::from(n(0, 4)),
+        n(5, 7),
+        n(8, 10),
+        n(11, 13),
+        n(14, 16),
+        n(17, 19),
+    ))
+}
+
+/// 亚秒字符串的前三位数字当毫秒（不足三位按小数补零："25" 为 250）；不是数字当 0。
+fn subsec_ms(b: &[u8]) -> u32 {
+    let digits: Vec<u32> = b
+        .iter()
+        .take(3)
+        .map_while(|c| c.is_ascii_digit().then(|| u32::from(c - b'0')))
+        .collect();
+    if digits.len() != b.len().min(3) {
+        return 0;
+    }
+    digits
+        .iter()
+        .chain([0, 0, 0].iter())
+        .take(3)
+        .fold(0, |acc, d| acc * 10 + d)
+}
+
+/// 墙上时间（不带时区）按 UTC 换算成自 1970-01-01 起的毫秒。年份限 1970 到 9999，其余字段校验范围。
+fn wall_ms(y: i64, mo: u32, d: u32, h: u32, mi: u32, s: u32, ms: u32) -> Option<i64> {
+    if !(1970..=9999).contains(&y) || !(1..=12).contains(&mo) || h > 23 || mi > 59 || s > 59 {
+        return None;
+    }
+    let leap = y % 4 == 0 && (y % 100 != 0 || y % 400 == 0);
+    let dim = match mo {
+        2 => 28 + u32::from(leap),
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    };
+    if d < 1 || d > dim {
+        return None;
+    }
+    // days-from-civil（以 3 月为年首）
+    let yy = if mo <= 2 { y - 1 } else { y };
+    let era = yy.div_euclid(400);
+    let yoe = yy - era * 400;
+    let mp = i64::from((mo + 9) % 12);
+    let doy = (153 * mp + 2) / 5 + i64::from(d) - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    Some(
+        ((days * 24 + i64::from(h)) * 60 + i64::from(mi)) * 60_000
+            + i64::from(s) * 1000
+            + i64::from(ms),
+    )
 }
 
 /// 图片文件内容（已读进内存的整份字节）里嵌入的原始 EXIF：TIFF 结构（以 `II` / `MM` 开头，
@@ -1765,5 +1908,198 @@ mod tests {
                 "{p:?}"
             );
         }
+    }
+
+    #[test]
+    fn wall_ms_validates_and_counts_from_epoch() {
+        assert_eq!(wall_ms(1970, 1, 1, 0, 0, 0, 0), Some(0));
+        assert_eq!(wall_ms(2026, 11, 3, 14, 5, 9, 250), Some(1_793_714_709_250));
+        assert_eq!(wall_ms(2024, 2, 29, 0, 0, 0, 0), Some(1_709_164_800_000)); // 闰年
+        for bad in [
+            (0, 0, 0, 0, 0, 0),
+            (2026, 13, 1, 0, 0, 0),
+            (2026, 2, 30, 0, 0, 0),
+            (2025, 2, 29, 0, 0, 0),
+            (2026, 1, 1, 24, 0, 0),
+            (2026, 1, 1, 0, 60, 0),
+            (2026, 1, 1, 0, 0, 60),
+            (1969, 12, 31, 0, 0, 0),
+            (10000, 1, 1, 0, 0, 0),
+        ] {
+            assert_eq!(
+                wall_ms(bad.0, bad.1, bad.2, bad.3, bad.4, bad.5, 0),
+                None,
+                "{bad:?}"
+            );
+        }
+    }
+
+    const DATE_TIME: u16 = 0x0132;
+    const DATE_TIME_ORIGINAL: u16 = 0x9003;
+    const SUBSEC_ORIGINAL: u16 = 0x9291;
+
+    /// 带时间标签的 EXIF（TIFF 结构）。
+    fn exif_with_times(
+        original: Option<&'static str>,
+        modified: Option<&'static str>,
+        subsec: Option<&'static str>,
+    ) -> Vec<u8> {
+        let mut ifd0 = vec![];
+        if let Some(m) = modified {
+            ifd0.push((DATE_TIME, V::Ascii(m)));
+        }
+        let mut sub = vec![];
+        if let Some(o) = original {
+            sub.push((DATE_TIME_ORIGINAL, V::Ascii(o)));
+        }
+        if let Some(s) = subsec {
+            sub.push((SUBSEC_ORIGINAL, V::Ascii(s)));
+        }
+        tiff(&ifd0, &sub)
+    }
+
+    fn shot_of(
+        original: Option<&'static str>,
+        modified: Option<&'static str>,
+        subsec: Option<&'static str>,
+    ) -> Option<i64> {
+        let blob = exif_with_times(original, modified, subsec);
+        shot_ms(&parse_exif(&blob).unwrap())
+    }
+
+    #[test]
+    fn shot_ms_prefers_original_then_datetime() {
+        let a = "2026:11:03 14:05:09";
+        assert_eq!(shot_of(Some(a), None, None), Some(1_793_714_709_000));
+        assert_eq!(shot_of(None, Some(a), None), Some(1_793_714_709_000));
+        assert_eq!(
+            shot_of(Some("0000:00:00 00:00:00"), Some(a), None),
+            Some(1_793_714_709_000)
+        );
+        assert_eq!(
+            shot_of(Some("2025:01:01 00:00:00"), Some(a), None),
+            Some(1_735_689_600_000)
+        );
+        assert_eq!(
+            shot_of(Some("0000:00:00 00:00:00"), Some("garbage"), None),
+            None
+        );
+        assert_eq!(shot_of(None, None, None), None);
+    }
+
+    #[test]
+    fn shot_ms_takes_three_subsec_digits_only_with_original() {
+        let a = "2026:11:03 14:05:09";
+        assert_eq!(shot_of(Some(a), None, Some("25")), Some(1_793_714_709_250));
+        assert_eq!(
+            shot_of(Some(a), None, Some("123456")),
+            Some(1_793_714_709_123)
+        );
+        assert_eq!(shot_of(Some(a), None, Some("ab")), Some(1_793_714_709_000));
+        assert_eq!(shot_of(None, Some(a), Some("25")), Some(1_793_714_709_000));
+    }
+
+    #[test]
+    fn shot_ms_rejects_malformed_strings() {
+        for bad in [
+            "2026:11:03",
+            "                   ",
+            "2026-11-03 14:05:09",
+            "2026:11:03 14:05:9",
+        ] {
+            assert_eq!(shot_of(Some(bad), None, None), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn file_meta_reads_time_from_jpeg_png_webp_heif() {
+        use glance_imaging::heif::testkit::{ExifSpec, SampleOpts};
+        let tmp = tempfile::tempdir().unwrap();
+        let t = exif_with_times(Some("2026:11:03 14:05:09"), None, None);
+        let heif = SampleOpts {
+            size: (40, 20),
+            exif: Some(ExifSpec {
+                iloc_version: 1,
+                skip: 6,
+                tiff: t.clone(),
+            }),
+            ..Default::default()
+        };
+        let files = [
+            write(tmp.path(), "a.jpg", &jpeg_with_exif(40, 20, &t)),
+            write(tmp.path(), "a.png", &png_with_exif(40, 20, &t)),
+            write(tmp.path(), "a.webp", &webp_with_exif(40, 20, &t)),
+            heif_file(tmp.path(), "a.heic", &heif),
+        ];
+        for p in &files {
+            let m = file_meta(p);
+            assert_eq!(m.shot_ms, Some(1_793_714_709_000), "{p:?}");
+            assert_eq!(m.dims, Some((40, 20)), "{p:?}");
+            assert_eq!(m.dims, display_size(p), "{p:?}");
+        }
+    }
+
+    fn no_exif_samples(dir: &Path) -> Vec<std::path::PathBuf> {
+        use glance_imaging::psd::PsdMode;
+        vec![
+            write(dir, "a.gif", &gif(1)),
+            write(dir, "a.bmp", &bmp()),
+            write(
+                dir,
+                "a.tif",
+                &glance_imaging::testkit::tiff_rgb16(4, 4, None),
+            ),
+            write(dir, "a.psd", &psd_spec(PsdMode::Rgb, 8, true)),
+            write(
+                dir,
+                "a.tga",
+                &glance_imaging::testkit::tga(4, 4, 2, 24, 0, false, &[7; 48]),
+            ),
+            write(dir, "a.svg", SVG_DECL),
+        ]
+    }
+
+    #[test]
+    fn file_meta_has_no_time_for_formats_without_exif_path() {
+        let tmp = tempfile::tempdir().unwrap();
+        for p in no_exif_samples(tmp.path()) {
+            let m = file_meta(&p);
+            assert_eq!(m.shot_ms, None, "{p:?}");
+            assert!(m.dims.is_some(), "{p:?}");
+            assert_eq!(m.dims, display_size(&p), "{p:?}");
+        }
+    }
+
+    #[test]
+    fn file_meta_survives_panic() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = write(
+            tmp.path(),
+            "a.tif",
+            &glance_imaging::testkit::tiff_rgb16(4, 4, None),
+        );
+        let _g = ForcePanic::arm();
+        assert_eq!(file_meta(&p), FileMeta::default());
+    }
+
+    #[test]
+    fn file_meta_ignores_oversized_exif() {
+        use glance_imaging::heif::testkit::{ExifSpec, SampleOpts};
+        let tmp = tempfile::tempdir().unwrap();
+        let mut t = exif_with_times(Some("2026:11:03 14:05:09"), None, None);
+        t.resize(MAX_EXIF as usize + 16, 0);
+        let o = SampleOpts {
+            size: (40, 20),
+            exif: Some(ExifSpec {
+                iloc_version: 1,
+                skip: 6,
+                tiff: t,
+            }),
+            ..Default::default()
+        };
+        let p = heif_file(tmp.path(), "big.heic", &o);
+        let m = file_meta(&p);
+        assert_eq!(m.shot_ms, None);
+        assert_eq!(m.dims, Some((40, 20)));
     }
 }
