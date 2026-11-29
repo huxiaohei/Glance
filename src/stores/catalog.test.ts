@@ -21,6 +21,18 @@ describe("catalog store", () => {
     expect(st.entries.get(1)?.width).toBeUndefined();
   });
 
+  it("不认识的事件类型不改变状态", () => {
+    const s = useCatalog.getState();
+    s.begin(root(1));
+    s.apply({ type: "batch", generation: 1, entries: [{ id: 1, relPath: "a.png", size: 1, mtimeMs: 1 }] });
+    const before = useCatalog.getState();
+    s.apply({ type: "metaProgress", generation: 1, done: 1, total: 2, finished: false } as never);
+    const after = useCatalog.getState();
+    expect(after).toBeDefined();
+    expect(after).toBe(before);
+    expect(after.entries.size).toBe(1);
+  });
+
   it("丢弃过期代号的事件", () => {
     const s = useCatalog.getState();
     s.begin(root(1));

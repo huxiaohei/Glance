@@ -126,6 +126,9 @@ export const useCatalog = create<CatalogState>((set) => ({
           return s.watchFailed ? s : { watchFailed: true };
         case "rootGone":
           return s.rootGone ? s : { rootGone: true };
+        default:
+          // 不认识的事件类型（后端新增的）：保持原状态，不能返回 undefined（zustand 会把整个状态替换掉）
+          return s;
       }
     }),
 
