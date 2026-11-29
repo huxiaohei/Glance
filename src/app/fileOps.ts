@@ -308,7 +308,7 @@ export function codeOf(err: unknown): FsErrorCode {
 }
 
 /** 很快的系统操作：不走“进行中”计数，失败时提示原因。 */
-async function quick(work: () => Promise<void>, doneText: string | null): Promise<void> {
+export async function quick(work: () => Promise<void>, doneText: string | null): Promise<void> {
   try {
     await work();
   } catch (err) {

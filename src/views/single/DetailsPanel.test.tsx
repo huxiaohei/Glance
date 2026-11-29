@@ -2,7 +2,7 @@
 import { act, fireEvent, render } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "../../App";
-import { appVersion, basketRestore, imageDetails, onOpenRequest, takeOpenRequest, thumbsSubscribe, thumbsWant, updateCheck } from "../../ipc/api";
+import { appVersion, basketRestore, clipboardCopyCoords, imageDetails, onOpenRequest, takeOpenRequest, thumbsSubscribe, thumbsWant, updateCheck } from "../../ipc/api";
 import type { ImageDetails } from "../../ipc/types";
 import { setLanguage, t } from "../../i18n";
 import { useCatalog } from "../../stores/catalog";
@@ -11,7 +11,15 @@ import { useNav } from "../../stores/nav";
 import { useSelection } from "../../stores/selection";
 import { useSingleUi } from "../../stores/singleUi";
 import { useThumbs } from "../../stores/thumbs";
+import { useToast } from "../../stores/toast";
 
+const mac = vi.hoisted(() => ({ on: true }));
+vi.mock("../../app/keys", async (orig) => ({
+  ...(await orig<typeof import("../../app/keys")>()),
+  get IS_MAC() {
+    return mac.on;
+  },
+}));
 vi.mock("../../ipc/api");
 vi.mock("@tauri-apps/api/webview", () => ({
   getCurrentWebview: () => ({ onDragDropEvent: () => Promise.resolve(() => {}) }),
@@ -63,6 +71,7 @@ const details = (over: Partial<ImageDetails> = {}): ImageDetails => ({
   vector: false,
   multiPage: false,
   exif: [{ key: "make", value: "Canon" }],
+  gps: null,
   ...over,
 });
 
@@ -242,5 +251,73 @@ describe("详细信息面板", () => {
     expect(spy.mock.calls.length).toBe(1);
     spy.mockRestore();
     setLanguage("system");
+  });
+
+  describe("位置", () => {
+    const gps = { coords: "31.23042° N, 121.47370° E", altitude: "12 m" };
+    const open = async (over: Partial<ImageDetails>) => {
+      vi.mocked(imageDetails).mockResolvedValue(details(over));
+      const c = setup();
+      press("i");
+      await flush();
+      return c;
+    };
+    const btn = (c: HTMLElement, name: string) =>
+      [...c.querySelectorAll("button")].find((b) => b.textContent === name);
+    beforeEach(() => {
+      setLanguage("zh-CN");
+      mac.on = true;
+      useToast.setState({ current: null });
+    });
+    afterEach(() => setLanguage("system"));
+
+    it("有位置与海拔：显示一组与复制按钮", async () => {
+      const c = await open({ gps });
+      const text = panel(c)!.textContent!;
+      for (const s of ["位置", "坐标", "31.23042° N, 121.47370° E", "海拔", "12 m"]) expect(text).toContain(s);
+      expect(btn(c, "复制坐标")).toBeTruthy();
+    });
+
+    it("没有海拔时没有“海拔”一行", async () => {
+      const c = await open({ gps: { ...gps, altitude: null } });
+      expect(panel(c)!.textContent).toContain("31.23042° N, 121.47370° E");
+      expect(panel(c)!.textContent).not.toContain("海拔");
+    });
+
+    it("没有位置时没有这一组", async () => {
+      const c = await open({ gps: null });
+      expect(panel(c)!.textContent).not.toContain("位置");
+      expect(btn(c, "复制坐标")).toBeUndefined();
+    });
+
+    it("“在地图中打开”只在 macOS 上有", async () => {
+      expect(btn(await open({ gps }), "在地图中打开")).toBeTruthy();
+    });
+    it("非 macOS 没有“在地图中打开”", async () => {
+      mac.on = false;
+      const c = await open({ gps });
+      expect(btn(c, "在地图中打开")).toBeUndefined();
+      expect(btn(c, "复制坐标")).toBeTruthy();
+    });
+
+    it("点“复制坐标”按当前图复制并提示", async () => {
+      vi.mocked(clipboardCopyCoords).mockResolvedValue();
+      const c = await open({ gps });
+      await act(async () => void fireEvent.click(btn(c, "复制坐标")!));
+      expect(clipboardCopyCoords).toHaveBeenCalledTimes(1);
+      expect(clipboardCopyCoords).toHaveBeenCalledWith(1);
+      expect(useToast.getState().current?.text).toBe("已复制坐标");
+    });
+
+    it("英文界面", async () => {
+      setLanguage("en");
+      vi.mocked(clipboardCopyCoords).mockResolvedValue();
+      const c = await open({ gps });
+      const text = panel(c)!.textContent!;
+      for (const s of ["Location", "Coordinates", "Altitude"]) expect(text).toContain(s);
+      expect(btn(c, "Open in Maps")).toBeTruthy();
+      await act(async () => void fireEvent.click(btn(c, "Copy Coordinates")!));
+      expect(useToast.getState().current?.text).toBe("Coordinates copied");
+    });
   });
 });

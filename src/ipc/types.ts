@@ -54,6 +54,8 @@ export interface ExifItem {
 }
 
 /** 图片详情。path 只用于显示（“前端只见 FileId”的明确例外），不得拿它访问文件。 */
+export interface GpsInfo { coords: string; altitude: string | null }
+
 export interface ImageDetails {
   path: string;
   mtimeMs: number;
@@ -67,6 +69,8 @@ export interface ImageDetails {
   /** TIFF 第一页之后还有页（只显示第一页）。 */
   multiPage: boolean;
   exif: ExifItem[];
+  /** 拍摄位置；没有或无效为 null。 */
+  gps: GpsInfo | null;
 }
 
 export type FsErrorCode = "notFound" | "exists" | "invalidName" | "readOnly" | "diskFull" | "denied"

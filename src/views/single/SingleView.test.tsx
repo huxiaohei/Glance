@@ -289,6 +289,7 @@ describe("工具栏淡出", () => {
       vector: false,
       multiPage: false,
       exif: [],
+      gps: null,
     });
     focusVisible = true;
     const desc = Object.getOwnPropertyDescriptor(Element.prototype, "matches")!;

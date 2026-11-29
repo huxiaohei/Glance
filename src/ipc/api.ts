@@ -123,6 +123,14 @@ export function clipboardCopyImage(id: FileId): Promise<void> {
   return invoke<void>("clipboard_copy_image", { id });
 }
 
+export function clipboardCopyCoords(id: FileId): Promise<void> {
+  return invoke<void>("clipboard_copy_coords", { id });
+}
+
+export function openInMaps(id: FileId): Promise<void> {
+  return invoke<void>("open_in_maps", { id });
+}
+
 export function clipboardCopyPaths(ids: FileId[]): Promise<void> {
   return invoke<void>("clipboard_copy_paths", { ids });
 }

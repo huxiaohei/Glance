@@ -5,6 +5,8 @@ import { formatBytes } from "../../lib/formatBytes";
 import { hasSize } from "../../lib/deriveList";
 import { useSingleEntry } from "../../app/singleSource";
 import { noteAnimated } from "../../stores/animated";
+import { IS_MAC } from "../../app/keys";
+import { copyCoords, showInMaps } from "../../app/gpsActions";
 import { useImageDetails } from "./useImageDetails";
 
 function Row({ label, children, selectable }: { label: string; children: ReactNode; selectable?: boolean }) {
@@ -94,6 +96,24 @@ export default function DetailsPanel({ id }: { id: FileId }) {
               {e.value}
             </Row>
           ))}
+        </Group>
+      )}
+      {details?.gps && (
+        <Group title={t("details.group.gps")}>
+          <Row label={t("details.gps.coords")} selectable>
+            {details.gps.coords}
+          </Row>
+          {details.gps.altitude !== null && <Row label={t("details.gps.altitude")}>{details.gps.altitude}</Row>}
+          <div className="details-actions">
+            <button type="button" className="details-btn" onClick={() => void copyCoords(id)}>
+              {t("details.gps.copy")}
+            </button>
+            {IS_MAC && (
+              <button type="button" className="details-btn" onClick={() => void showInMaps(id)}>
+                {t("details.gps.openMaps")}
+              </button>
+            )}
+          </div>
         </Group>
       )}
       {error && <div className="details-error">{t("details.error")}</div>}
