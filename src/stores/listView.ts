@@ -47,6 +47,8 @@ export const useListView = create<ListViewState>((set) => ({
     }),
   toggleTree: () => set((s) => ({ treeVisible: !s.treeVisible })),
   setCell: (px) => set({ cell: Math.min(CELL_MAX, Math.max(CELL_MIN, Math.round(px))) }),
-  resetForNewRoot: (includeSubdirs) => set({
-    includeSubdirs, dirFilter: null, collapsed: new Set(), collapsedFor: "dir", groupBy: "dir", fallbackSort: "name" }),
+  resetForNewRoot: (includeSubdirs) => set((s) => ({
+    includeSubdirs, dirFilter: null, collapsed: new Set(), collapsedFor: "dir", groupBy: "dir",
+    fallbackSort: s.sort === "shotTime" ? "name" : s.sort,
+  })),
 }));

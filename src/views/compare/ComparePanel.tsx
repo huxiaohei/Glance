@@ -104,7 +104,7 @@ export default function ComparePanel() {
   useListView((s) => s.sort);
   useListView((s) => s.groupBy);
   useListView((s) => s.fallbackSort);
-  const metaReady = useCatalog((s) => s.metaReady);
+  useCatalog((s) => s.metaReady);
   const listing = getEffectiveListing();
   const includeSubdirs = useListView((s) => s.includeSubdirs);
   const source = useCompareUi((s) => s.panelSource);
@@ -128,7 +128,7 @@ export default function ComparePanel() {
       options = panelOptions(tree, rootCount, other);
     }
     return { ids, options };
-  }, [root, listVersion, listing.sort, listing.groupBy, metaReady, includeSubdirs, source, otherDir]);
+  }, [root, listVersion, listing.sort, listing.groupBy, includeSubdirs, source, otherDir]);
 
   // 其他文件夹的条目不在 catalog 里：点击时用扫描时的快照
   const byId = useMemo(

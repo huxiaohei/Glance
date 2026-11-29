@@ -43,12 +43,16 @@ it("setSort 记下最近一次不是拍摄时间的排序；分组方式不改�
   expect(useListView.getState()).toMatchObject({ sort: "shotTime", groupBy: "day", fallbackSort: "size" });
 });
 
-it("换根目录复位分组方式、fallbackSort 与折叠", () => {
+it("换根目录复位分组方式与折叠；fallbackSort 取当前排序，当前是拍摄时间则取 name", () => {
   const s = useListView.getState();
   s.setSort("size"); s.setGroupBy("day"); s.toggleCollapsed("2026-11-03", "day");
   s.resetForNewRoot(true);
-  expect(useListView.getState()).toMatchObject({ groupBy: "dir", fallbackSort: "name", collapsedFor: "dir" });
+  expect(useListView.getState()).toMatchObject({ sort: "size", groupBy: "dir", fallbackSort: "size", collapsedFor: "dir" });
   expect(useListView.getState().collapsed.size).toBe(0);
+
+  s.setSort("shotTime");
+  s.resetForNewRoot(true);
+  expect(useListView.getState()).toMatchObject({ sort: "shotTime", fallbackSort: "name" });
 });
 
 it("折叠集合属于另一种分组时，先清空再加入并改归属", () => {
