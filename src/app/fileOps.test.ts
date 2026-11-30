@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { t } from "../i18n";
+import { setLanguage, t } from "../i18n";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { clipboardCopyImage, clipboardCopyPaths, fsCopy, fsMove, fsRename, fsTrash, fsUndo, reveal } from "../ipc/api";
 import { askName } from "../views/common/NamePrompt";
@@ -176,6 +176,18 @@ describe("undoLast", () => {
     vi.mocked(fsUndo).mockResolvedValue({ kind: "batch", done: 3, failed: [] });
     await undoLast();
     expect(toast()?.text).toBe(t("fs.undo.batch"));
+  });
+
+  it("undoLast：撤销粘贴时提示“已撤销粘贴”（中英文）", async () => {
+    vi.mocked(fsUndo).mockResolvedValue({ kind: "paste", done: 1, failed: [] });
+    setLanguage("zh-CN");
+    await undoLast();
+    expect(toast()?.text).toBe("已撤销粘贴");
+    useToast.setState({ current: null });
+    setLanguage("en");
+    await undoLast();
+    expect(toast()?.text).toBe("Paste undone");
+    setLanguage("zh-CN");
   });
 
   it("undoLast：没有可撤销的操作时给出提示", async () => {

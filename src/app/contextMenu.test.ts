@@ -29,7 +29,7 @@ import { noteAnimated } from "../stores/animated";
 import { registerEditCommands } from "../views/edit/editCommands";
 import { opTargets, pickAndTransfer, transferTo, transferToNewChild } from "./fileOps";
 import { popup } from "./nativeMenu";
-import { canPaste } from "./paste";
+import { useSettings } from "../stores/settings";
 
 let unregister: Array<() => void> = [];
 beforeEach(() => {
@@ -264,13 +264,21 @@ describe("showImageMenu", () => {
 describe("buildBlankMenu / showBlankMenu", () => {
   afterEach(() => setLanguage("system"));
 
-  it("恰好一项“粘贴”（中文），enabled 等于 canPaste()", () => {
+  it("恰好一项“粘贴”（中文），网格视图下可用；设置对话框打开时置灰", () => {
     setLanguage("zh-CN");
+    useCatalog.setState({ root: { path: "/r" } as never });
+    useNav.getState().reset();
     const m = buildBlankMenu();
     expect(m).toHaveLength(1);
     expect(m[0].kind).toBe("item");
     expect((m[0] as Item).label).toBe("粘贴");
-    expect((m[0] as Item).enabled).toBe(canPaste());
+    expect((m[0] as Item).enabled).toBe(true);
+    useSettings.setState({ open: true });
+    try {
+      expect((buildBlankMenu()[0] as Item).enabled).toBe(false);
+    } finally {
+      useSettings.setState({ open: false });
+    }
   });
 
   it("英文界面下是 Paste", () => {

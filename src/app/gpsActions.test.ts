@@ -24,8 +24,7 @@ describe("gpsActions", () => {
   it("复制失败显示错误原因", async () => {
     vi.mocked(clipboardCopyCoords).mockRejectedValue("notFound");
     await copyCoords(7);
-    expect(useToast.getState().current?.text).not.toBe("已复制坐标");
-    expect(useToast.getState().current?.text).toBeTruthy();
+    expect(useToast.getState().current?.text).toBe("文件不存在");
   });
   it("在地图中打开失败提示操作失败", async () => {
     vi.mocked(openInMaps).mockRejectedValue("boom");

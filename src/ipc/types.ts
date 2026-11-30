@@ -53,8 +53,10 @@ export interface ExifItem {
   value: string;
 }
 
-/** 图片详情。path 只用于显示（“前端只见 FileId”的明确例外），不得拿它访问文件。 */
+/** 拍摄位置：coords 与 altitude 都是后端排好版的显示文字。 */
 export interface GpsInfo { coords: string; altitude: string | null }
+
+/** 图片详情。path 只用于显示（“前端只见 FileId”的明确例外），不得拿它访问文件。 */
 
 export interface ImageDetails {
   path: string;

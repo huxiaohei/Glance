@@ -217,7 +217,7 @@ describe("pasteClipboard", () => {
     vi.mocked(openDialog).mockResolvedValue(null);
     toast()!.actions![0].run();
     await vi.waitFor(() => expect(openDialog).toHaveBeenCalled());
-    await Promise.resolve();
+    await new Promise((r) => setTimeout(r, 0));
     expect(paste).toHaveBeenCalledTimes(1);
   });
   it("启动页：opened 不提示", async () => {
