@@ -14,7 +14,7 @@ use super::scan::{Stamp, is_image_path, scan};
 use super::watch::SessionMsg;
 use crate::decode::{CodecState, Decoder};
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct OpenTarget {
     pub root: PathBuf,
     pub recursive: bool,

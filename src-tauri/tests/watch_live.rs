@@ -17,7 +17,10 @@ use glance_lib::catalog::registry::Registry;
 use glance_lib::catalog::session::resolve_open_target;
 use glance_lib::catalog::watch::serve;
 
-const WAIT: Duration = Duration::from_secs(5);
+/// 等一件事的上限。个别环境里向系统注册监听要几秒（实测：测试程序位于 `~/Documents` 下、
+/// 刚编译出来时约 3.5 s，四个测试并行时排队累加到约 7 s），扫描不再等它，但扫描后才出现的
+/// 变化要等监听好了、整棵核对一次才报出来，所以留足余量。
+const WAIT: Duration = Duration::from_secs(15);
 
 fn png() -> Vec<u8> {
     let data = vec![255u8; 4];
@@ -234,7 +237,8 @@ fn events_queued_before_scan_finishes_are_not_lost() {
     }
 
     // 在发出 Done 时（会话线程上，扫描已列完目录、监听循环尚未开始取事件）新建：
-    // 只有扫描前就已启动、事件先排队的监听器能报告它
+    // 监听器已在扫描前启动时，事件先排队、之后报告；监听器启动慢、扫描先走时，
+    // 由监听好了之后的整棵核对补上。两种情况下都只能出现一次
     let late = dir.join("late.png");
     let mut live = Live::start_with(dir, move |e| {
         if matches!(e, CatalogEvent::Done { .. }) {

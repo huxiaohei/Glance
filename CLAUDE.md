@@ -43,7 +43,7 @@ cargo test --release -p glance --test shots_10k -- --ignored --nocapture        
 
 - Cargo 工作区：`src-tauri`（包名 `glance`，库名 `glance_lib`）、`crates/glance-imaging`（纯图片库，不依赖 Tauri）、`crates/glance-syscodec`（V1.1-A，系统解码 HEIC / HEIF / AVIF，不依赖 Tauri 与 glance-imaging（glance-imaging 仅测试用到））、`tools/gen-fixtures`。支持的格式：PNG、JPEG、WebP、GIF、BMP，加 V1.1-A 的 HEIC、HEIF、AVIF（扩展名的唯一出处仍是 `catalog::scan::IMAGE_EXTS`，现为九项；HEIC 与 AVIF 可裁剪、去背景、转格式，不能压缩）。
 - 前端在 `src/`：`app/` 打开流程，`ipc/` 通信封装，`stores/` 状态（zustand），`lib/` 纯函数，`views/` 视图，`lab/` 实验面板，`i18n/` 界面文字。
-- 目录变化走同一套带 `generation` 的事件：`batch` 是 upsert（新增和内容变化都用它），另有 `removed`、`renamed`、`watchFailed`。后端 `catalog/reconcile.rs` 负责把磁盘状态与已知条目比对，`catalog/watch.rs` 是监听器与每个会话一条的线程。
+- 目录变化走同一套带 `generation` 的事件：`batch` 是 upsert（新增和内容变化都用它），另有 `removed`、`renamed`、`watchFailed`。后端 `catalog/reconcile.rs` 负责把磁盘状态与已知条目比对，`catalog/watch.rs` 是监听器与每个会话一条的线程（监听器在另一条线程里启动，扫描至多等它 50 ms，没赶上就先扫描、监听好了再整棵核对一次补上空档）。
 - 缩略图地址的 `?v=` 取自就绪状态（ready），不取自条目。
 - 单张视图（V0.1-B）：`stores/{nav,singleUi}.ts`、`lib/{viewport,preloadPlan,currentImage,stripLayout,formatBytes,perfMarks}.ts`、`views/single/`（SingleView、Stage + useStageViewport、preloader、Filmstrip、TopBar、InfoBar、DetailsPanel、useIdle、singleCommands）、`app/fullscreen.ts`；后端 `src-tauri/src/catalog/details.rs`（按 EXIF 方向换算的显示尺寸、`image_details`）；缩略图队列里有“进行中”集合；实验面板有“切图”页（P50 / P95）。
 - 前端新增：`app/{commands,keys,useKeyboard,appCommands,useImageList}.ts`、`stores/{selection,gridCtx}.ts`、`lib/{selection,marquee}.ts`、`views/help/`（快捷键一览）、`views/grid/{gridCommands,useMarquee}.ts`、`test/setup.ts`。

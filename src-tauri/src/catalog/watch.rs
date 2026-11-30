@@ -3,7 +3,7 @@
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::time::Duration;
@@ -24,6 +24,11 @@ pub const DEBOUNCE: Duration = Duration::from_millis(300);
 
 /// 会话线程多久检查一次 cancel。
 const CANCEL_POLL: Duration = Duration::from_millis(200);
+
+/// 扫描前等监听器启动的上限。多数机器上几毫秒就好，这时与“先监听、后扫描”完全一样；
+/// 个别环境里向系统注册监听要等零点几秒到几秒（实测：程序位于 `~/Documents` 下时），
+/// 超过上限就先扫描，监听好了再整棵核对一次，补上这段空档里的变化。
+const WATCH_START_GRACE: Duration = Duration::from_millis(50);
 
 /// 把去抖后的事件翻译成提示：改名且新旧路径齐全（RenameMode::Both）→ Renamed；
 /// 其余每个路径一条 Touched（同一路径只留第一条）；Access 类事件丢弃。
@@ -156,7 +161,9 @@ fn start_watcher(
 }
 
 /// 一次打开的完整生命周期，在调用方提供的专属线程里运行直到 cancel 置位：
-/// 1. 启动监听（失败则发 WatchFailed，后面照常扫描）；监听事件先进收件口排队
+/// 1. 启动监听（失败则发 WatchFailed，后面照常扫描）；监听事件先进收件口排队。
+///    监听器在另一条线程里启动，至多等 [`WATCH_START_GRACE`]，没赶上就先扫描，
+///    监听好了再整棵核对一次（见 [`spawn_watcher`]）
 /// 2. session::run（扫描、Done、补尺寸）
 /// 3. 循环：从收件口取消息（每 200 ms 检查一次 cancel），监听结果经 hints_from 与外部投递的
 ///    提示合成一批 → Reconciler::apply → emit_changes
@@ -174,6 +181,24 @@ pub fn serve(
     inbox: (Sender<SessionMsg>, Receiver<SessionMsg>),
     emit: Box<dyn Fn(CatalogEvent) + Send + Sync>,
 ) {
+    serve_with(generation, target, registry, cancel, inbox, emit, start_watcher);
+}
+
+/// [`serve`] 的主体，监听器的启动方式可替换（测试用替身模拟启动很慢的监听器）。
+fn serve_with<W, F>(
+    generation: u32,
+    target: OpenTarget,
+    registry: Arc<Registry>,
+    cancel: Arc<AtomicBool>,
+    inbox: (Sender<SessionMsg>, Receiver<SessionMsg>),
+    emit: Box<dyn Fn(CatalogEvent) + Send + Sync>,
+    start: F,
+) where
+    W: Send + 'static,
+    F: FnOnce(&OpenTarget, Sender<SessionMsg>) -> notify_debouncer_full::notify::Result<W>
+        + Send
+        + 'static,
+{
     let send = |event: CatalogEvent| {
         if !cancel.load(Ordering::Relaxed) {
             emit(event);
@@ -182,10 +207,17 @@ pub fn serve(
 
     // 自己留着一份发送端：通道在会话期间不会断开，会话只因 cancel 结束
     let (tx, rx) = inbox;
-    let watcher = start_watcher(&target, tx.clone());
-    let mut watch_failed = watcher.is_err();
-    if watch_failed {
-        send(CatalogEvent::WatchFailed { generation });
+    // 监听器在自己的线程里启动并由它持有；停止信号的发送端随 serve 返回而丢弃，线程随之放掉监听器
+    let (_stop, started) = spawn_watcher(&target, tx.clone(), start);
+    let mut watch_failed = false;
+    match started {
+        Started::InTime(Ok(())) => {}
+        Started::InTime(Err(_)) => {
+            watch_failed = true;
+            send(CatalogEvent::WatchFailed { generation });
+        }
+        // 晚到的结果由监听线程投进收件口：成功是一条 Touched(root)，失败是 Watch(Err)
+        Started::Late => {}
     }
 
     let known = session::run(generation, &target, &registry, &cancel, &*emit);
@@ -222,7 +254,80 @@ pub fn serve(
             send(CatalogEvent::RootGone { generation });
         }
     }
-    drop(watcher);
+}
+
+/// 监听器在上限内启动完成（附结果），或没赶上（结果之后经收件口到达）。
+enum Started {
+    InTime(notify_debouncer_full::notify::Result<()>),
+    Late,
+}
+
+/// 在新线程里启动监听器，至多等 [`WATCH_START_GRACE`]。
+///
+/// 返回的发送端是停止信号：调用方丢弃它（serve 返回时）后，监听线程放掉监听器并退出，
+/// 不需要 join，所以 cancel 不会被一个还在启动的监听器拖住。
+/// 没赶上时由监听线程自己把结果投进收件口：成功投一条 `Touched(root)`，让会话线程在扫描之后
+/// 整棵核对一次（比对器只看磁盘、幂等，没变的条目不会再报）；失败投 `Watch(Err)`，
+/// 会话线程照常发 WatchFailed。“赶上没有”在同一把锁下判定，结果只走一条路。
+fn spawn_watcher<W, F>(
+    target: &OpenTarget,
+    tx: Sender<SessionMsg>,
+    start: F,
+) -> (Sender<()>, Started)
+where
+    W: Send + 'static,
+    F: FnOnce(&OpenTarget, Sender<SessionMsg>) -> notify_debouncer_full::notify::Result<W>
+        + Send
+        + 'static,
+{
+    let (stop_tx, stop_rx) = std::sync::mpsc::channel::<()>();
+    let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+    // 会话线程是否还在等结果；放弃等待与投递结果都在这把锁下进行
+    let waiting = Arc::new(Mutex::new(true));
+    let w = Arc::clone(&waiting);
+    let target = target.clone();
+    let spawned = std::thread::Builder::new()
+        .name("glance-watch-start".into())
+        .spawn(move || {
+            let (result, watcher) = match start(&target, tx.clone()) {
+                Ok(watcher) => (Ok(()), Some(watcher)),
+                Err(e) => (Err(e), None),
+            };
+            {
+                let still_waiting = w.lock().unwrap_or_else(|p| p.into_inner());
+                if *still_waiting {
+                    let _ = ready_tx.send(result);
+                } else {
+                    // 会话线程已在扫描或已结束；发送失败（会话已结束）不是错误
+                    let _ = tx.send(match result {
+                        Ok(()) => SessionMsg::Hints(vec![FsHint::Touched(target.root.clone())]),
+                        Err(e) => SessionMsg::Watch(Err(vec![e])),
+                    });
+                }
+            }
+            if watcher.is_some() {
+                // 等到会话结束（发送端被丢弃）再放掉监听器
+                let _ = stop_rx.recv();
+            }
+            drop(watcher);
+        });
+    if let Err(e) = spawned {
+        let err = notify_debouncer_full::notify::Error::io(e);
+        return (stop_tx, Started::InTime(Err(err)));
+    }
+    let started = match ready_rx.recv_timeout(WATCH_START_GRACE) {
+        Ok(result) => Started::InTime(result),
+        Err(_) => {
+            let mut still_waiting = waiting.lock().unwrap_or_else(|p| p.into_inner());
+            *still_waiting = false;
+            // 超时与加锁之间结果可能刚好送到
+            match ready_rx.try_recv() {
+                Ok(result) => Started::InTime(result),
+                Err(_) => Started::Late,
+            }
+        }
+    };
+    (stop_tx, started)
 }
 
 /// 等至多 CANCEL_POLL 取一条消息，再顺带取走已排队的，合成一批处理；超时返回空表。
@@ -671,6 +776,136 @@ mod tests {
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].rel_path, "a.png");
         run.stop();
+    }
+
+    /// 替身监听器：启动要 `delay`，之后不产生任何事件（变化只能靠核对发现）。
+    fn slow_start(
+        delay: Duration,
+        ok: bool,
+    ) -> impl FnOnce(&OpenTarget, Sender<SessionMsg>) -> notify_debouncer_full::notify::Result<()>
+    + Send
+    + 'static {
+        move |_, _| {
+            std::thread::sleep(delay);
+            if ok {
+                Ok(())
+            } else {
+                Err(notify_debouncer_full::notify::Error::generic("替身：启动失败"))
+            }
+        }
+    }
+
+    fn start_with<W, F>(root: PathBuf, start: F) -> Running
+    where
+        W: Send + 'static,
+        F: FnOnce(&OpenTarget, Sender<SessionMsg>) -> notify_debouncer_full::notify::Result<W>
+            + Send
+            + 'static,
+    {
+        let target = OpenTarget {
+            root,
+            recursive: true,
+            focus_file: None,
+        };
+        let (etx, events) = channel();
+        let inbox = channel();
+        let tx = inbox.0.clone();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let c = cancel.clone();
+        let handle = std::thread::spawn(move || {
+            serve_with(
+                1,
+                target,
+                Arc::new(Registry::default()),
+                c,
+                inbox,
+                Box::new(move |e| {
+                    let _ = etx.send(e);
+                }),
+                start,
+            )
+        });
+        Running {
+            events,
+            inbox: tx,
+            cancel,
+            handle,
+        }
+    }
+
+    #[test]
+    fn slow_watcher_start_does_not_delay_the_scan() {
+        let (_tmp, root) = canonical_tempdir();
+        std::fs::write(root.join("a.png"), png(1, 1)).unwrap();
+        let t = Instant::now();
+        let run = start_with(root.clone(), slow_start(Duration::from_millis(1500), true));
+        run.until("Done", |e| {
+            matches!(e, CatalogEvent::Done { .. }).then_some(())
+        });
+        assert!(
+            t.elapsed() < Duration::from_millis(700),
+            "Done 用了 {:?}",
+            t.elapsed()
+        );
+
+        // 监听还没好时出现的文件：监听好了之后整棵核对一次补上
+        std::fs::write(root.join("b.png"), png(1, 1)).unwrap();
+        let (entries, _) = run.until("补上 b.png", |e| match e {
+            CatalogEvent::Batch {
+                generation: 1,
+                entries,
+            } => Some(entries.clone()),
+            _ => None,
+        });
+        assert_eq!(
+            entries
+                .iter()
+                .map(|e| e.rel_path.as_str())
+                .collect::<Vec<_>>(),
+            ["b.png"]
+        );
+        // 没变的 a.png 不会被再报一次（之后只会有 b.png 的 Dims）
+        let rest = run.drain_for(Duration::from_millis(300));
+        assert!(
+            rest.iter().all(|e| matches!(e, CatalogEvent::Dims { .. })),
+            "多余的推送：{rest:?}"
+        );
+        run.stop();
+    }
+
+    #[test]
+    fn slow_watcher_failure_is_still_reported() {
+        let (_tmp, root) = canonical_tempdir();
+        let t = Instant::now();
+        let run = start_with(root, slow_start(Duration::from_millis(800), false));
+        run.until("Done", |e| {
+            matches!(e, CatalogEvent::Done { .. }).then_some(())
+        });
+        assert!(
+            t.elapsed() < Duration::from_millis(500),
+            "Done 用了 {:?}",
+            t.elapsed()
+        );
+        run.until("WatchFailed", |e| {
+            matches!(e, CatalogEvent::WatchFailed { generation: 1 }).then_some(())
+        });
+        run.stop();
+    }
+
+    #[test]
+    fn cancel_while_the_watcher_is_still_starting_returns_promptly() {
+        let (_tmp, root) = canonical_tempdir();
+        let run = start_with(root, slow_start(Duration::from_secs(3), true));
+        run.until("Done", |e| {
+            matches!(e, CatalogEvent::Done { .. }).then_some(())
+        });
+        let t = Instant::now();
+        run.stop();
+        assert!(
+            t.elapsed() < Duration::from_secs(1),
+            "cancel 用了 {:?}",
+            t.elapsed()
+        );
     }
 
     #[test]
