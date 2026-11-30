@@ -38,6 +38,8 @@ export function beginFollow(ids: FileId[], now: number = Date.now()): void {
     }, FOLLOW_MS),
   };
   follow = f;
+  // 后端事件可能先于命令应答到达：新图已在列表里时 GridView 不会再因它们触发一步，这里立刻走一步
+  stepFollow(useCatalog.getState().entries, useGridCtx.getState().list, now);
 }
 
 export function stopFollow(): void {

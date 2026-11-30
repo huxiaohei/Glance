@@ -53,6 +53,17 @@ afterEach(() => {
 });
 
 describe("stepFollow", () => {
+  it("条目先于命令应答到达：beginFollow 当时就选中并 reveal，不等定时器", () => {
+    batch(w(10));
+    useGridCtx.setState({ list: getImageList() });
+    beginFollow([10]);
+    expect([...sel().ids]).toEqual([10]);
+    expect(sel().focus).toBe(10);
+    expect(reveal).toHaveBeenCalledTimes(1);
+    expect(reveal).toHaveBeenCalledWith(10);
+    expect(isFollowing()).toBe(true);
+  });
+
   it("条目没到齐：选中不变，不 reveal", () => {
     beginFollow([10, 11, 12]);
     batch(w(10), w(11));
