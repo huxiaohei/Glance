@@ -4,6 +4,7 @@ import { registerBasketCommands } from "./app/basketCommands";
 import { registerFileCommands } from "./app/fileCommands";
 import { subscribeThumbs } from "./app/openFolder";
 import { startOpenRequests } from "./app/openRequests";
+import { startPasteFollow } from "./app/pasteFollow";
 import { startRecentsSync } from "./app/recentsSync";
 import { startUpdateCheck } from "./app/updateCheck";
 import { useFolderDrop } from "./app/useFolderDrop";
@@ -55,7 +56,10 @@ export default function App() {
     const stopUpdateCheck = startUpdateCheck();
     // 对比篮：启动时恢复上次的，之后变化去抖保存
     const stopBasketPersist = startBasketPersist();
+    // 粘贴成功后选中并跟随新图
+    const stopPasteFollow = startPasteFollow();
     return () => {
+      stopPasteFollow();
       stopBasketPersist();
       stopUpdateCheck();
       stopOpenRequests();

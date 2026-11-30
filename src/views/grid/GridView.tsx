@@ -1,6 +1,7 @@
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { pickAndOpenFolder } from "../../app/openFolder";
+import { stepFollow, stopFollow } from "../../app/pasteFollow";
 import { useImageList } from "../../app/useImageList";
 import { t } from "../../i18n";
 import { dirTree } from "../../lib/deriveList";
@@ -122,7 +123,10 @@ export default function GridView({ hidden = false }: { hidden?: boolean }) {
   // 用户一接手（在滚动区滚轮或按下指针，或选中不再恰好是这张）就停止，本次打开不再跟随。
   useEffect(() => {
     if (!scroller) return;
-    const stop = () => { if (follow) follow.active = false; };
+    const stop = () => {
+      if (follow) follow.active = false;
+      stopFollow(); // 粘贴后的跟随同样在用户接手时停止
+    };
     scroller.addEventListener("wheel", stop, { passive: true });
     scroller.addEventListener("pointerdown", stop);
     return () => {
@@ -152,6 +156,11 @@ export default function GridView({ hidden = false }: { hidden?: boolean }) {
     useGridCtx.getState().reveal(id);
     if (!scanning) f.active = false;
   }, [root, entries, layout, size.height, scanning]);
+  // 粘贴后跟随新图（见 app/pasteFollow）：条目或布局每变一次走一步。普通 effect 晚于上面发布 useGridCtx 的
+  // layoutEffect，stepFollow 里的 reveal 用的是包含新图的布局。单张视图盖在上面时照样跑，回到网格时选中的是新图。
+  useEffect(() => {
+    stepFollow(entries, list);
+  }, [entries, layout]);
   // 排序、筛选、折叠、格子大小变化与刷新（同一路径重新打开）都不回到顶部，只有换根目录才回到顶部
   useLayoutEffect(() => {
     if (scroller) scroller.scrollTop = 0;

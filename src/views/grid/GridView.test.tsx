@@ -2,6 +2,7 @@
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { pickAndOpenFolder } from "../../app/openFolder";
+import { beginFollow, isFollowing, stepFollow, stopFollow } from "../../app/pasteFollow";
 import { t } from "../../i18n";
 import { useCatalog } from "../../stores/catalog";
 import { rowIndexOf } from "../../lib/gridLayout";
@@ -25,6 +26,10 @@ vi.mock("@tanstack/react-virtual", async (importOriginal) => {
       return v;
     }) as typeof m.useVirtualizer,
   };
+});
+vi.mock("../../app/pasteFollow", async (importOriginal) => {
+  const m = await importOriginal<typeof import("../../app/pasteFollow")>();
+  return { ...m, stepFollow: vi.fn(m.stepFollow), stopFollow: vi.fn(m.stopFollow) };
 });
 vi.mock("../../app/openFolder", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../app/openFolder")>()),
@@ -173,5 +178,78 @@ describe("GridView 读完拍摄时间后的自动重排", () => {
     expect(useCatalog.getState().metaReady).toBe(true);
     expect(revealedTo(110)).toBe(1);
     expect(scrollToIndex).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("GridView 粘贴后跟随", () => {
+  let restore: (() => void)[] = [];
+  const stubSize = (prop: "clientWidth" | "clientHeight", value: number) => {
+    const desc = Object.getOwnPropertyDescriptor(Element.prototype, prop)!;
+    Object.defineProperty(Element.prototype, prop, { configurable: true, get: () => value });
+    restore.push(() => Object.defineProperty(Element.prototype, prop, desc));
+  };
+  afterEach(() => {
+    stopFollow();
+    for (const r of restore) r();
+    restore = [];
+  });
+  const entry = (id: number) => ({ id, relPath: `${id}.jpg`, size: 1, mtimeMs: 1 });
+  const setup = () => {
+    stubSize("clientWidth", 600);
+    stubSize("clientHeight", 400);
+    useListView.setState({ sort: "name", fallbackSort: "name", groupBy: "dir" });
+    const c = useCatalog.getState();
+    c.begin({ generation: 1, path: "/p", name: "p", recursive: true, focus: null });
+    c.apply({ type: "batch", generation: 1, entries: Array.from({ length: 30 }, (_, i) => entry(i + 1)) });
+    c.apply({ type: "done", generation: 1, total: 30 });
+    const r = render(<GridView />);
+    scrollToIndex.mockClear();
+    vi.mocked(stepFollow).mockClear();
+    vi.mocked(stopFollow).mockClear();
+    return r;
+  };
+
+  it("滚轮与指针按下调 stopFollow", () => {
+    const { container } = setup();
+    const scroller = container.querySelector(".grid-scroll")!;
+    fireEvent.wheel(scroller);
+    expect(stopFollow).toHaveBeenCalledTimes(1);
+    fireEvent.pointerDown(scroller);
+    expect(stopFollow).toHaveBeenCalledTimes(2);
+  });
+
+  it("条目变化（含只补尺寸）时调 stepFollow，传入当时的条目与列表", () => {
+    setup();
+    act(() => useCatalog.getState().apply({ type: "batch", generation: 1, entries: [entry(40)] }));
+    expect(stepFollow).toHaveBeenCalled();
+    const [entries, list] = vi.mocked(stepFollow).mock.lastCall!;
+    expect(entries.has(40)).toBe(true);
+    expect(list.ids).toContain(40);
+    vi.mocked(stepFollow).mockClear();
+    act(() => useCatalog.getState().apply({ type: "dims", generation: 1, items: [{ id: 40, w: 10, h: 10 }] }));
+    expect(stepFollow).toHaveBeenCalledTimes(1);
+  });
+
+  it("新条目进来后：选中它并滚到它所在的行（reveal 用的是包含新 id 的布局）", () => {
+    setup();
+    beginFollow([0]);
+    expect(isFollowing()).toBe(true);
+    // id 0 名为 "0.jpg"，排在最前面会把其他图往后挤
+    act(() => useCatalog.getState().apply({ type: "batch", generation: 1, entries: [entry(0)] }));
+    const row = rowIndexOf(useGridCtx.getState().layout, 0);
+    expect(row).toBeGreaterThanOrEqual(0);
+    expect([...useSelection.getState().ids]).toEqual([0]);
+    expect(useSelection.getState().focus).toBe(0);
+    expect(scrollToIndex).toHaveBeenCalledWith(row, { align: "auto" });
+  });
+
+  it("排在末尾的新条目：滚到末尾那一行", () => {
+    setup();
+    beginFollow([99]);
+    act(() => useCatalog.getState().apply({ type: "batch", generation: 1, entries: [entry(99)] }));
+    const layout = useGridCtx.getState().layout;
+    const row = rowIndexOf(layout, 99);
+    expect(row).toBe(layout.rows.length - 1);
+    expect(scrollToIndex).toHaveBeenLastCalledWith(row, { align: "auto" });
   });
 });
