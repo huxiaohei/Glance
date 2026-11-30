@@ -1,5 +1,6 @@
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from "react";
+import { showBlankMenu } from "../../app/contextMenu";
 import { pickAndOpenFolder } from "../../app/openFolder";
 import { stepFollow, stopFollow } from "../../app/pasteFollow";
 import { useImageList } from "../../app/useImageList";
@@ -46,6 +47,13 @@ function pinnedHeader(rows: Row[], y: number): number {
  * 按本次打开的 root 对象记：catalog 每次 begin（即每个 generation）给一个新的 root 对象。
  */
 let follow: { root: RootInfo; active: boolean } | null = null;
+
+/** 空白处（含分组标题、空目录提示）右键：只弹“粘贴”。缩略图格子自己处理，这里用 closest 排除。 */
+function onBlankContextMenu(e: MouseEvent<HTMLDivElement>): void {
+  if ((e.target as Element).closest(".thumb-cell")) return;
+  e.preventDefault();
+  showBlankMenu();
+}
 
 /** hidden：单张视图盖在上面。只隐藏（visibility + pointer-events），不卸载，虚拟器与滚动位置保留。 */
 export default function GridView({ hidden = false }: { hidden?: boolean }) {
@@ -229,7 +237,7 @@ export default function GridView({ hidden = false }: { hidden?: boolean }) {
       <div className="grid-progress">{scanning && <div className="grid-progress-bar" />}</div>
       <div className="grid-body">
         <DirTree nodes={tree} total={entries.size} />
-        <div className="grid-main">
+        <div className="grid-main" onContextMenu={onBlankContextMenu}>
           {empty ? (
             <div className="grid-empty">
               <div>{t(rootGone ? "grid.rootGone" : "grid.empty")}</div>

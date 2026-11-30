@@ -15,20 +15,21 @@ vi.mock("./fileOps", () => ({
 vi.mock("../ipc/api", () => ({ fsRecentTargets: vi.fn(async () => ["/a/pics"]) }));
 vi.mock("./nativeMenu", () => ({ popup: vi.fn(async () => {}) }));
 
-import { t } from "../i18n";
+import { setLanguage, t } from "../i18n";
 import type { MessageKey } from "../i18n";
 import { fsRecentTargets } from "../ipc/api";
 import { useCatalog } from "../stores/catalog";
 import { useNav } from "../stores/nav";
 import { registerCompareCommands } from "../views/compare/compareCommands";
 import { registerGridCommands } from "../views/grid/gridCommands";
-import { buildImageMenu, showImageMenu, type MenuNode } from "./contextMenu";
+import { buildBlankMenu, buildImageMenu, showBlankMenu, showImageMenu, type MenuNode } from "./contextMenu";
 import { registerFileCommands } from "./fileCommands";
 import { useEditUi } from "../stores/editUi";
 import { noteAnimated } from "../stores/animated";
 import { registerEditCommands } from "../views/edit/editCommands";
 import { opTargets, pickAndTransfer, transferTo, transferToNewChild } from "./fileOps";
 import { popup } from "./nativeMenu";
+import { canPaste } from "./paste";
 
 let unregister: Array<() => void> = [];
 beforeEach(() => {
@@ -257,5 +258,30 @@ describe("showImageMenu", () => {
       const mixed = buildImageMenu({ view: "grid", count: 2, recent: [], names: ["a.heic", "c.jpg"] });
       expect((find(mixed, T("cmd.grid.batchCompress")) as Item).enabled).toBe(true);
     });
+  });
+});
+
+describe("buildBlankMenu / showBlankMenu", () => {
+  afterEach(() => setLanguage("system"));
+
+  it("恰好一项“粘贴”（中文），enabled 等于 canPaste()", () => {
+    setLanguage("zh-CN");
+    const m = buildBlankMenu();
+    expect(m).toHaveLength(1);
+    expect(m[0].kind).toBe("item");
+    expect((m[0] as Item).label).toBe("粘贴");
+    expect((m[0] as Item).enabled).toBe(canPaste());
+  });
+
+  it("英文界面下是 Paste", () => {
+    setLanguage("en");
+    expect((buildBlankMenu()[0] as Item).label).toBe("Paste");
+  });
+
+  it("showBlankMenu 把这一项交给 popup", () => {
+    setLanguage("zh-CN");
+    showBlankMenu();
+    expect(popup).toHaveBeenCalledTimes(1);
+    expect(labels(vi.mocked(popup).mock.calls[0][0])).toEqual(["粘贴"]);
   });
 });

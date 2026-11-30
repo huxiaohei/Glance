@@ -12,6 +12,7 @@ import { allUnavailable, useThumbs } from "../stores/thumbs";
 import { activeView, allCommands } from "./commands";
 import { opTargets, pickAndTransfer, readTargets, transferTo, transferToNewChild, type TransferKind } from "./fileOps";
 import { popup } from "./nativeMenu";
+import { canPaste } from "./paste";
 import { singleSource } from "./singleSource";
 
 export type MenuNode =
@@ -134,4 +135,18 @@ export async function showImageMenu(): Promise<void> {
   } catch {
     // 原生菜单弹不出来时没有可做的补救
   }
+}
+
+/** 网格空白处的菜单：只有“粘贴”，是否可用与快捷键一致（canPaste）。 */
+export function buildBlankMenu(): MenuNode[] {
+  return commandItem("file.paste", canPaste());
+}
+
+/** 弹出空白处菜单；弹出出错不向外抛。 */
+export function showBlankMenu(): void {
+  const nodes = buildBlankMenu();
+  if (nodes.length === 0) return;
+  void popup(nodes).catch(() => {
+    // 原生菜单弹不出来时没有可做的补救
+  });
 }

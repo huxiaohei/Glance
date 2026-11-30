@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { showBlankMenu, showImageMenu } from "../../app/contextMenu";
 import { pickAndOpenFolder } from "../../app/openFolder";
 import { beginFollow, isFollowing, stepFollow, stopFollow } from "../../app/pasteFollow";
 import { t } from "../../i18n";
@@ -31,6 +32,11 @@ vi.mock("../../app/pasteFollow", async (importOriginal) => {
   const m = await importOriginal<typeof import("../../app/pasteFollow")>();
   return { ...m, stepFollow: vi.fn(m.stepFollow), stopFollow: vi.fn(m.stopFollow) };
 });
+vi.mock("../../app/contextMenu", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../app/contextMenu")>()),
+  showBlankMenu: vi.fn(),
+  showImageMenu: vi.fn(),
+}));
 vi.mock("../../app/openFolder", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../app/openFolder")>()),
   pickAndOpenFolder: vi.fn(),
@@ -251,5 +257,62 @@ describe("GridView 粘贴后跟随", () => {
     const row = rowIndexOf(layout, 99);
     expect(row).toBe(layout.rows.length - 1);
     expect(scrollToIndex).toHaveBeenLastCalledWith(row, { align: "auto" });
+  });
+});
+
+describe("GridView 空白处右键菜单", () => {
+  let restore: (() => void)[] = [];
+  const stubSize = (prop: "clientWidth" | "clientHeight", value: number) => {
+    const desc = Object.getOwnPropertyDescriptor(Element.prototype, prop)!;
+    Object.defineProperty(Element.prototype, prop, { configurable: true, get: () => value });
+    restore.push(() => Object.defineProperty(Element.prototype, prop, desc));
+  };
+  afterEach(() => {
+    for (const r of restore) r();
+    restore = [];
+    vi.mocked(showBlankMenu).mockClear();
+    vi.mocked(showImageMenu).mockClear();
+  });
+  const open = (count: number) => {
+    stubSize("clientWidth", 600);
+    stubSize("clientHeight", 400);
+    const c = useCatalog.getState();
+    c.begin({ generation: 1, path: "/p", name: "p", recursive: true, focus: null });
+    const entries = Array.from({ length: count }, (_, i) => ({ id: i + 1, relPath: `${i + 1}.jpg`, size: 1, mtimeMs: 1 }));
+    c.apply({ type: "batch", generation: 1, entries });
+    c.apply({ type: "done", generation: 1, total: count });
+    return render(<GridView />);
+  };
+
+  it("滚动区空白处：弹空白菜单、阻止系统菜单、选中不变", () => {
+    const { container } = open(3);
+    act(() => useSelection.getState().set(selectOnly(2)));
+    const ok = fireEvent.contextMenu(container.querySelector(".grid-scroll")!);
+    expect(ok).toBe(false); // preventDefault 过
+    expect(showBlankMenu).toHaveBeenCalledTimes(1);
+    expect([...useSelection.getState().ids]).toEqual([2]);
+  });
+
+  it("分组标题上：同样算空白处", () => {
+    const { container } = open(3);
+    fireEvent.contextMenu(container.querySelector(".group-header")!);
+    expect(showBlankMenu).toHaveBeenCalledTimes(1);
+  });
+
+  it("缩略图格子上：不弹空白菜单，仍走图片菜单", () => {
+    const { container } = open(3);
+    const cell = container.querySelector(".thumb-cell")!;
+    expect(cell).not.toBeNull();
+    fireEvent.contextMenu(cell);
+    expect(showBlankMenu).not.toHaveBeenCalled();
+    expect(showImageMenu).toHaveBeenCalledTimes(1);
+  });
+
+  it("空目录（只有 .grid-empty）：弹空白菜单", () => {
+    const { container } = open(0);
+    expect(container.querySelector(".grid-scroll")).toBeNull();
+    const ok = fireEvent.contextMenu(container.querySelector(".grid-empty")!);
+    expect(ok).toBe(false);
+    expect(showBlankMenu).toHaveBeenCalledTimes(1);
   });
 });
