@@ -240,6 +240,26 @@ describe("stepFollow 与折叠组", () => {
   });
 });
 
+describe("stepFollow：用户接手后不再展开组", () => {
+  it("已选中过 → 用户改了选中 → 新图换进折叠着的组：不调 toggleCollapsed，停止跟随", () => {
+    useListView.setState({ groupBy: "day" });
+    useCatalog.getState().apply({ type: "metaProgress", generation: 1, done: 2, total: 2, finished: true });
+    beginFollow([10]);
+    batch(w(10));
+    step();
+    expect([...sel().ids]).toEqual([10]);
+    useSelection.getState().set({ ids: new Set([1]), focus: 1, anchor: 1 });
+    const shot = 400 * DAY + 3600000;
+    useListView.setState({ collapsed: new Set([dayKey(shot)]), collapsedFor: "day" });
+    toggle.mockClear();
+    useCatalog.getState().apply({ type: "dims", generation: 1, items: [{ id: 10, w: 1, h: 1, shot }] });
+    step();
+    expect(toggle).not.toHaveBeenCalled();
+    expect(isFollowing()).toBe(false);
+    expect(useListView.getState().collapsed.has(dayKey(shot))).toBe(true);
+  });
+});
+
 describe("followInSingle", () => {
   const openSingle = (id: number) => useNav.getState().openSingle(id);
   const cur = () => {

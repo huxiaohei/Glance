@@ -65,6 +65,11 @@ function step(entries: ReadonlyMap<FileId, ImageEntry>, list: ImageList, final: 
   if (!f) return;
   const arrived = f.ids.filter((id) => entries.has(id));
   if (!final && arrived.length < f.ids.length) return;
+  // 用户已接手（选中不再是我设的那一组）：先停，不再替他展开任何组
+  if (f.mine && !isMine(f.mine)) {
+    stopFollow();
+    return;
+  }
   if (expandCollapsed(arrived, entries) && !final) return;
   if (!f.mine) {
     const inList = new Set(list.ids);
@@ -73,9 +78,6 @@ function step(entries: ReadonlyMap<FileId, ImageEntry>, list: ImageList, final: 
     const ids = new Set(picked);
     useSelection.getState().set({ ids, focus: picked[0], anchor: picked[0] });
     f.mine = { ids, focus: picked[0] };
-  } else if (!isMine(f.mine)) {
-    stopFollow();
-    return;
   }
   useGridCtx.getState().reveal(f.mine.focus);
 }
