@@ -112,8 +112,6 @@ pub fn transfer(kind: OpKind, paths: &[PathBuf], dest_dir: &Path, conflict: Conf
 /// 把剪贴板里的文件复制进 dest_dir（粘贴）。重名时依次试 "a_2.png" 到 "a_999.png"
 /// （与“复制到”的 "a (2).png" 不同）；源就在目标目录里时自然得到 `_2` 副本。
 /// 一项失败不影响其余；目标目录不存在 → 全部 NotFound。
-// Task 7 接上后去掉
-#[allow(dead_code)]
 pub fn paste_files(paths: &[PathBuf], dest_dir: &Path) -> Outcome {
     let mut out = Outcome::default();
     if !fs::metadata(dest_dir).is_ok_and(|m| m.is_dir()) {

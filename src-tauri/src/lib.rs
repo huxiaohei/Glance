@@ -1,8 +1,6 @@
 pub mod catalog;
 mod basket;
 mod batch;
-// Task 7 接上后去掉
-#[allow(dead_code)]
 mod clip;
 mod commands;
 pub mod decode;
@@ -138,6 +136,8 @@ pub fn run() {
         fileops::commands::fs_copy,
         fileops::commands::fs_undo,
         fileops::commands::fs_recent_targets,
+        fileops::paste::paste,
+        fileops::paste::paste_open,
         system::clipboard_copy_image,
         system::clipboard_copy_paths,
         system::clipboard_copy_coords,
@@ -188,6 +188,8 @@ pub fn run() {
         fileops::commands::fs_copy,
         fileops::commands::fs_undo,
         fileops::commands::fs_recent_targets,
+        fileops::paste::paste,
+        fileops::paste::paste_open,
         system::clipboard_copy_image,
         system::clipboard_copy_paths,
         system::clipboard_copy_coords,

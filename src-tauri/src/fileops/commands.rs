@@ -290,7 +290,10 @@ pub fn run_undo(sessions: &Sessions, undo: &UndoLog) -> UndoReport {
 }
 
 /// 目标目录，以及新建目录时的撤销步骤。
-fn resolve_dest(sessions: &Sessions, dest: &Dest) -> Result<(PathBuf, Option<Step>), FsError> {
+pub(super) fn resolve_dest(
+    sessions: &Sessions,
+    dest: &Dest,
+) -> Result<(PathBuf, Option<Step>), FsError> {
     match dest {
         Dest::Path { path } => {
             let path = PathBuf::from(path);
