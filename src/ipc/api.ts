@@ -25,6 +25,8 @@ import type {
   ImageDetails,
   ImageStatus,
   OpReport,
+  PasteReport,
+  PasteTarget,
   RecentEntry,
   RootInfo,
   Settings,
@@ -116,6 +118,16 @@ export function fsUndo(): Promise<UndoReport> {
 
 export function fsRecentTargets(): Promise<string[]> {
   return invoke<string[]>("fs_recent_targets");
+}
+
+/** 粘贴剪贴板里的图片或文件；失败时以错误码字符串拒绝。 */
+export function paste(target: PasteTarget, stamp: string): Promise<PasteReport> {
+  return invoke<PasteReport>("paste", { target, stamp });
+}
+
+/** 启动页的粘贴：剪贴板里是文件夹则打开它。 */
+export function pasteOpen(): Promise<"opened" | "image" | "none"> {
+  return invoke<"opened" | "image" | "none">("paste_open");
 }
 
 /** 后端失败时以错误码字符串（如 "tooLarge"）拒绝。 */

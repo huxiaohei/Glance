@@ -4,6 +4,8 @@ import { fileCommands, registerFileCommands } from "./fileCommands";
 import { startRename } from "../stores/rename";
 import { useCatalog } from "../stores/catalog";
 import { useNav } from "../stores/nav";
+import { pasteClipboard } from "./paste";
+import { useEditUi } from "../stores/editUi";
 import { copyImage, copyPaths, pickAndTransfer, revealFirst, transferToNewChild, trashTargets, undoLast } from "./fileOps";
 
 vi.mock("./fileOps", () => ({
@@ -15,6 +17,7 @@ vi.mock("./fileOps", () => ({
   copyPaths: vi.fn(),
   revealFirst: vi.fn(),
 }));
+vi.mock("./paste", async (orig) => ({ ...(await orig<typeof import("./paste")>()), pasteClipboard: vi.fn() }));
 vi.mock("../stores/rename", () => ({ startRename: vi.fn() }));
 
 const key = (k: string, mods: Partial<KeyboardEvent> = {}) =>
@@ -152,5 +155,55 @@ describe("file commands", () => {
     expect(findCommand(key("z", { metaKey: true }), "compare", false, true)).toBeNull();
     useNav.getState().back();
     expect(findCommand(key("z", { metaKey: true }), "grid", false, true)?.id).toBe("file.undo");
+  });
+
+  describe("file.paste", () => {
+    const openRoot = () => {
+      const c = useCatalog.getState();
+      c.begin({ generation: 1, path: "/r", name: "r", recursive: true, focus: null });
+      c.apply({ type: "batch", generation: 1, entries: [{ id: 42, relPath: "x.png", size: 1, mtimeMs: 1 }] });
+    };
+    const find = (view: "start" | "grid" | "single" | "compare" | "edit", inInput = false) =>
+      findCommand(key("v", { metaKey: true }), view, inInput, true);
+
+    it("绑定 Mod+V，不标 allowInInput，视图为 start / grid / single", () => {
+      const c = fileCommands(true).find((x) => x.id === "file.paste")!;
+      expect(c.keys).toEqual(["Mod+V"]);
+      expect(c.views).toEqual(["start", "grid", "single"]);
+      expect(c.allowInInput).toBeUndefined();
+    });
+    it("启动页、网格、folder 来源的单张里命中，调用 pasteClipboard，忽略自动重复", () => {
+      off = registerFileCommands(true);
+      expect(find("start")?.id).toBe("file.paste");
+      openRoot();
+      expect(find("grid")?.id).toBe("file.paste");
+      useNav.getState().openSingle(42, "folder");
+      const cmd = find("single")!;
+      expect(cmd.id).toBe("file.paste");
+      cmd.run({ shift: false, repeat: true });
+      expect(pasteClipboard).not.toHaveBeenCalled();
+      cmd.run({ shift: false, repeat: false });
+      expect(pasteClipboard).toHaveBeenCalledTimes(1);
+    });
+    it("basket / selection 来源的单张里不命中", () => {
+      off = registerFileCommands(true);
+      openRoot();
+      useNav.getState().openSingle(42, "basket");
+      expect(find("single")).toBeNull();
+      useNav.getState().openSingle(42, "selection");
+      expect(find("single")).toBeNull();
+    });
+    it("对比与编辑视图里不命中", () => {
+      off = registerFileCommands(true);
+      openRoot();
+      expect(find("compare")).toBeNull();
+      expect(find("edit")).toBeNull();
+    });
+    it("输入控件聚焦时不命中", () => {
+      off = registerFileCommands(true);
+      openRoot();
+      expect(find("grid", true)).toBeNull();
+    });
+    afterEach(() => useEditUi.setState({ status: "idle", batch: null }));
   });
 });

@@ -1,5 +1,6 @@
 import { activeView, registerCommands, type Command } from "./commands";
 import { singleSource } from "./singleSource";
+import { canPaste, pasteClipboard } from "./paste";
 import { copyImage, copyPaths, pickAndTransfer, revealFirst, transferToNewChild, trashTargets, undoLast } from "./fileOps";
 import { startRename } from "../stores/rename";
 import { IS_MAC } from "./keys";
@@ -98,6 +99,18 @@ export function fileCommands(isMac: boolean): Command[] {
       views: ["grid", "single", "compare"],
       run: (ctx) => {
         if (!ctx.repeat) void revealFirst();
+      },
+    },
+    {
+      id: "file.paste",
+      title: "cmd.file.paste",
+      category: "cmd.cat.file",
+      keys: ["Mod+V"],
+      // 不标 allowInInput：输入框聚焦时是系统的文字粘贴
+      views: ["start", "grid", "single"],
+      when: canPaste,
+      run: (ctx) => {
+        if (!ctx.repeat) void pasteClipboard();
       },
     },
     {

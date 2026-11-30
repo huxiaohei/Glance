@@ -121,6 +121,7 @@ const TEXTS: Partial<Record<OpKind, KindTexts>> = {
 /** 撤销全部成功时的提示；没有专门文案的用通用的“已撤销”。 */
 const UNDONE_TEXTS: Partial<Record<OpKind, MessageKey>> = {
   batch: "fs.undo.batch",
+  paste: "fs.undo.paste",
 };
 
 export interface ReportOpts {
@@ -166,7 +167,7 @@ export function isBusy(): boolean {
 
 /** 带加载提示调用后端；已有操作在进行时什么都不做，返回 null。调用本身出错（不是操作结果里的失败项）时
  *  提示“操作失败”并返回 null。 */
-async function call<T>(busyText: string, work: () => Promise<T>): Promise<T | null> {
+export async function call<T>(busyText: string, work: () => Promise<T>): Promise<T | null> {
   if (inFlight > 0) return null;
   inFlight++;
   try {
@@ -176,6 +177,21 @@ async function call<T>(busyText: string, work: () => Promise<T>): Promise<T | nu
     return null;
   } finally {
     inFlight--;
+  }
+}
+
+/** 弹系统的选目录对话框（只选目录）；取消、已有对话框或操作在途、对话框出错都返回 null（出错时提示）。 */
+export async function pickDirectory(): Promise<string | null> {
+  if (prompting || isBusy()) return null;
+  prompting = true;
+  try {
+    const picked = await openDialog({ directory: true, multiple: false, defaultPath: useCatalog.getState().root?.path });
+    return typeof picked === "string" ? picked : null;
+  } catch {
+    showToast({ text: errorText("other") });
+    return null;
+  } finally {
+    prompting = false;
   }
 }
 
