@@ -8,6 +8,7 @@ mod exifblob;
 pub mod heif;
 pub mod psd;
 mod quantize;
+pub mod raster;
 mod removebg;
 pub mod svg;
 pub mod tga;
