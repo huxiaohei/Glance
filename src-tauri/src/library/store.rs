@@ -10,6 +10,8 @@ pub const FORMAT: u32 = 1;
 pub const FILE: &str = "annotations.json";
 const TMP: &str = "annotations.json.tmp";
 const BACKUPS: u8 = 3;
+/// 超过这个大小的标注文件（主文件、备份、冲突副本）一律不读。
+const MAX_FILE: u64 = 64 * 1024 * 1024;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Doc {
@@ -140,6 +142,10 @@ enum Read {
 }
 
 fn read_one(path: &Path) -> Read {
+    match fs::metadata(path) {
+        Ok(m) if m.len() > MAX_FILE => return Read::Io,
+        _ => {}
+    }
     let bytes = match fs::read(path) {
         Ok(b) => b,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Read::Missing,
@@ -160,8 +166,9 @@ fn read_one(path: &Path) -> Read {
 
 pub fn load(dir: &Path) -> Loaded {
     let main = dir.join(FILE);
+    let mut main_missing = false;
     match read_one(&main) {
-        Read::Missing => return Loaded::Fresh,
+        Read::Missing => main_missing = true,
         Read::Doc(d, st, false) => return Loaded::Ok(d, st),
         Read::Doc(d, st, true) => return Loaded::ReadOnly(d, st),
         Read::Bad => {
@@ -171,6 +178,7 @@ pub fn load(dir: &Path) -> Loaded {
         }
         Read::Io => {}
     }
+    let mut any_backup = false;
     for n in 1..=BACKUPS {
         match read_one(&backup_path(dir, n)) {
             Read::Doc(doc, stamp, false) => {
@@ -181,10 +189,16 @@ pub fn load(dir: &Path) -> Loaded {
                 }
             }
             Read::Doc(d, st, true) => return Loaded::ReadOnly(d, st),
-            _ => {}
+            Read::Missing => {}
+            _ => any_backup = true,
         }
     }
-    Loaded::Unreadable
+    // 主文件缺失且备份也都不在：全新；否则（含崩溃后只剩备份）读不出就是读不出。
+    if main_missing && !any_backup {
+        Loaded::Fresh
+    } else {
+        Loaded::Unreadable
+    }
 }
 
 fn rename_if_exists(from: &Path, to: &Path) -> io::Result<()> {
@@ -297,7 +311,8 @@ pub fn conflict_copies(dir: &Path) -> Vec<PathBuf> {
                 && n != FILE
                 && !is_numbered_backup(n)
                 && !n.starts_with("annotations.broken-")
-                && !e.path().is_dir()
+                && e.metadata()
+                    .is_ok_and(|m| m.is_file() && m.len() <= MAX_FILE)
         })
         .map(|e| e.path())
         .collect();
@@ -439,6 +454,39 @@ mod tests {
         assert_eq!(broken.len(), 1);
         assert_eq!(fs::read(broken[0].path()).unwrap(), &full[..10]);
         assert!(!main.exists());
+    }
+
+    #[test]
+    fn missing_main_with_backup_is_restored() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join(".glance");
+        let first = doc("u1", Items::new());
+        save(&dir, &first).unwrap();
+        save(&dir, &doc("u2", Items::new())).unwrap();
+        fs::remove_file(dir.join(FILE)).unwrap();
+        match load(&dir) {
+            Loaded::Restored { doc, from, .. } => {
+                assert_eq!(from, 1);
+                assert_eq!(doc, first);
+            }
+            other => panic!("{other:?}"),
+        }
+        fs::write(dir.join("annotations.1.json"), "garbage").unwrap();
+        assert_eq!(load(&dir), Loaded::Unreadable);
+    }
+
+    #[test]
+    fn oversized_files_are_skipped() {
+        let tmp = tempfile::tempdir().unwrap();
+        let big = tmp.path().join("annotations (1).json");
+        let f = fs::File::create(&big).unwrap();
+        f.set_len(MAX_FILE + 1).unwrap();
+        assert!(conflict_copies(tmp.path()).is_empty());
+        let main = tmp.path().join(FILE);
+        let f = fs::File::create(&main).unwrap();
+        f.set_len(MAX_FILE + 1).unwrap();
+        assert_eq!(load(tmp.path()), Loaded::Unreadable);
+        assert!(main.exists());
     }
 
     #[test]
