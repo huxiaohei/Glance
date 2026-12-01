@@ -43,7 +43,9 @@ const SYSTEM_DIRS: &[&str] = &[
     "/usr",
     "/bin",
     "/sbin",
-    "/private",
+    "/private/etc",
+    "/private/var/db",
+    "/private/var/root",
 ];
 #[cfg(windows)]
 const SYSTEM_DIRS: &[&str] = &[
@@ -53,23 +55,34 @@ const SYSTEM_DIRS: &[&str] = &[
     "C:\\ProgramData",
 ];
 
-/// 不能登记的目录：用户主目录、系统目录与应用自己的配置、缓存目录（`extra`）。
-pub fn forbidden(home: &Path, extra: &[PathBuf]) -> Vec<PathBuf> {
-    let mut v = vec![home.to_path_buf()];
-    v.extend(SYSTEM_DIRS.iter().map(PathBuf::from));
-    v.extend(extra.iter().cloned());
-    v
+/// 不能登记的目录。
+#[derive(Clone, Debug, PartialEq)]
+pub struct Forbidden {
+    /// 仅等于它本身时拒绝，其下的子文件夹可以。
+    pub home: PathBuf,
+    /// 在其之内即拒绝。
+    pub system: Vec<PathBuf>,
+    /// 应用配置与缓存目录：在其之内或包含它们都拒绝。
+    pub extra: Vec<PathBuf>,
 }
 
-/// `forbidden` 的排布：第 0 项是主目录，随后是系统目录，其余是 `extra`。
-pub fn check_new(path: &Path, existing: &[PathBuf], forbidden: &[PathBuf]) -> Result<(), LibError> {
-    let n_sys = SYSTEM_DIRS.len();
+pub fn forbidden(home: &Path, extra: &[PathBuf]) -> Forbidden {
+    Forbidden {
+        home: home.to_path_buf(),
+        system: SYSTEM_DIRS.iter().map(PathBuf::from).collect(),
+        extra: extra.to_vec(),
+    }
+}
+
+/// 调用方须传入已经 `norm` 过的 `path`、`existing` 与 `forbidden` 里的路径。
+pub fn check_new(path: &Path, existing: &[PathBuf], forbidden: &Forbidden) -> Result<(), LibError> {
     let bad = path.parent().is_none()
-        || forbidden.iter().enumerate().any(|(i, f)| match i {
-            0 => contains(f, path) && contains(path, f),
-            i if i <= n_sys => contains(f, path),
-            _ => contains(f, path) || contains(path, f),
-        });
+        || (contains(&forbidden.home, path) && contains(path, &forbidden.home))
+        || forbidden.system.iter().any(|f| contains(f, path))
+        || forbidden
+            .extra
+            .iter()
+            .any(|f| contains(f, path) || contains(path, f));
     if bad {
         return Err(LibError::Forbidden);
     }
@@ -94,11 +107,7 @@ pub fn check_new(path: &Path, existing: &[PathBuf], forbidden: &[PathBuf]) -> Re
 
 /// 在素材库根目录下建收集箱；已存在即返回，不记撤销。
 pub fn ensure_inbox(root: &Path, name: &str) -> std::io::Result<PathBuf> {
-    let bad = name.is_empty()
-        || name == "."
-        || name == ".."
-        || name.contains(['/', '\\'])
-        || name.contains("..");
+    let bad = name.is_empty() || name == "." || name == ".." || name.contains(['/', '\\']);
     if bad {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
@@ -108,7 +117,13 @@ pub fn ensure_inbox(root: &Path, name: &str) -> std::io::Result<PathBuf> {
     let dir = root.join(name);
     match std::fs::create_dir(&dir) {
         Ok(()) => Ok(dir),
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(dir),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            if dir.is_dir() {
+                Ok(dir)
+            } else {
+                Err(e)
+            }
+        }
         Err(e) => Err(e),
     }
 }
@@ -134,19 +149,20 @@ mod tests {
     #[test]
     fn check_new_rejects_nesting_both_ways() {
         let ex = [p("/a/lib")];
+        let nf = forbidden(Path::new("/h"), &[]);
         assert_eq!(
-            check_new(&p("/a/lib/sub"), &ex, &[]),
+            check_new(&p("/a/lib/sub"), &ex, &nf),
             Err(LibError::Nested { name: "lib".into() })
         );
         assert_eq!(
-            check_new(&p("/a"), &ex, &[]),
+            check_new(&p("/a"), &ex, &nf),
             Err(LibError::Nested { name: "lib".into() })
         );
         assert_eq!(
-            check_new(&p("/a/lib"), &ex, &[]),
+            check_new(&p("/a/lib"), &ex, &nf),
             Err(LibError::AlreadyAdded)
         );
-        assert_eq!(check_new(&p("/a/other"), &ex, &[]), Ok(()));
+        assert_eq!(check_new(&p("/a/other"), &ex, &nf), Ok(()));
     }
 
     #[test]
@@ -165,6 +181,20 @@ mod tests {
         assert_eq!(check_new(&p("/usr"), &[], &f), Err(LibError::Forbidden));
         assert_eq!(check_new(&p("/Users/me/Pictures"), &[], &f), Ok(()));
         assert_eq!(check_new(&p("/Users"), &[], &f), Ok(()));
+    }
+
+    #[test]
+    #[cfg(not(windows))]
+    fn tempdir_passes_check_new() {
+        let tmp = tempfile::tempdir().unwrap();
+        let real = norm(tmp.path()).unwrap();
+        let f = forbidden(Path::new("/Users/me"), &[]);
+        assert_eq!(check_new(&real, &[], &f), Ok(()));
+        assert_eq!(check_new(Path::new("/tmp/x"), &[], &f), Ok(()));
+        assert_eq!(
+            check_new(Path::new("/private/etc/x"), &[], &f),
+            Err(LibError::Forbidden)
+        );
     }
 
     #[test]
@@ -193,5 +223,8 @@ mod tests {
         assert!(ensure_inbox(tmp.path(), "a/b").is_err());
         assert!(ensure_inbox(tmp.path(), "..").is_err());
         assert!(ensure_inbox(tmp.path(), "").is_err());
+        assert!(ensure_inbox(tmp.path(), "a..b").is_ok());
+        std::fs::write(tmp.path().join("file"), b"x").unwrap();
+        assert!(ensure_inbox(tmp.path(), "file").is_err());
     }
 }
