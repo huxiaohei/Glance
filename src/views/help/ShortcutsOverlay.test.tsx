@@ -90,7 +90,7 @@ describe("ShortcutsOverlay", () => {
     expect(rows).toContainEqual([t("cmd.compare.toggleSync"), "S"]);
   });
 
-  it("help_lists_edit_group：编辑类别列出打开、保存、取消，保存与取消标“编辑中”", async () => {
+  it("help_lists_edit_group：编辑类别列出打开、保存、按住查看原图、取消，后三条标“编辑中”", async () => {
     const { registerEditCommands } = await import("../edit/editCommands");
     off = registerEditCommands();
     useHelp.setState({ open: true });
@@ -100,7 +100,7 @@ describe("ShortcutsOverlay", () => {
     )!;
     expect(g).toBeTruthy();
     expect([...g.querySelectorAll(".help-row > span")].map((r) => r.textContent)).toEqual([
-      t("cmd.edit.open"), t("cmd.edit.save"), t("cmd.edit.cancel"),
+      t("cmd.edit.open"), t("cmd.edit.save"), t("cmd.edit.holdOriginal"), t("cmd.edit.cancel"),
     ]);
     expect([...g.querySelectorAll(".help-view")].map((r) => r.textContent)).toEqual([t("help.view.single"), t("help.view.edit")]);
   });

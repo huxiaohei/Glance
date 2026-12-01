@@ -181,6 +181,7 @@ export const en: Record<MessageKey, string> = {
   "cmd.edit.open": "Edit",
   "cmd.edit.save": "Save",
   "cmd.edit.cancel": "Cancel Editing",
+  "cmd.edit.holdOriginal": "Hold to view original",
   "cmd.grid.edit": "Edit",
   "cmd.grid.batchCompress": "Batch compress…",
   "cmd.grid.batchConvert": "Batch convert…",

@@ -17,6 +17,8 @@ export interface Command {
   /** 返回 false 时这条命令当作不存在：不匹配、不拦默认行为 */
   when?(): boolean;
   run(ctx: CommandCtx): void;
+  /** 按住型命令：松开这个键、按住期间按了别的键、或窗口失焦时调用（由 useKeyboard 负责） */
+  release?(): void;
 }
 
 const registry: Command[] = [];

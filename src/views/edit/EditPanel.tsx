@@ -15,6 +15,7 @@ import SaveBar from "./SaveBar";
 import SizeFooter from "./SizeFooter";
 import { editErrorText } from "./editCommands";
 import "./edit.css";
+import { formatKey, IS_MAC } from "../../app/keys";
 
 const keepFocus = (e: MouseEvent) => e.preventDefault();
 
@@ -66,13 +67,14 @@ function BatchSkipLine() {
   return <p className="edit-note edit-batch-skip">{text}</p>;
 }
 
-/** “按住查看原图”：按住期间画面换回原图，松开、移出或被打断时恢复。 */
+/** “按住查看原图”：按住期间画面换回原图，松开、移出或被打断时恢复。按住 Shift 同效（命令 edit.holdOriginal）。 */
 function HoldOriginal() {
   const set = (b: boolean) => useEditUi.getState().setShowOriginal(b);
   return (
     <button
       type="button"
       className="edit-hold"
+      title={`${t("edit.holdOriginal")} (${formatKey("Shift", IS_MAC)})`}
       onMouseDown={keepFocus}
       onPointerDown={() => set(true)}
       onPointerUp={() => set(false)}

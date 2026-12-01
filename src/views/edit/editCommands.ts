@@ -56,6 +56,13 @@ function inForeignInput(): boolean {
   return /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName) || el.isContentEditable;
 }
 
+/** 焦点在面板里能打字的输入框上（数字、文字）：Shift 是打字的一部分，不当作“按住查看原图”。 */
+function inTextField(): boolean {
+  const el = focusedInPanel();
+  if (el instanceof HTMLTextAreaElement || el?.isContentEditable) return true;
+  return el instanceof HTMLInputElement && !["range", "radio", "checkbox", "button", "color"].includes(el.type);
+}
+
 /** 回车是否当作“保存”：焦点在面板里的按钮上（页签、取消、下拉、菜单项）时交给按钮自己。 */
 function enterSaves(): boolean {
   if (inForeignInput()) return false;
@@ -96,6 +103,22 @@ const editCommands: Command[] = [
       if (batch) void runBatch();
       else void saveEdit();
     },
+  },
+  {
+    // 与面板里的“按住查看原图”按钮相同；裁剪页没有这个按钮，Shift 留给裁剪框锁定比例
+    id: "edit.holdOriginal",
+    title: "cmd.edit.holdOriginal",
+    category: "cmd.cat.edit",
+    keys: ["Shift"],
+    views: ["edit"],
+    // 滑块、单选等面板控件聚焦时也响应（点过控件后焦点常停在上面）
+    allowInInput: true,
+    when: () => {
+      const s = useEditUi.getState();
+      return !inForeignInput() && !inTextField() && s.opened !== null && s.tab !== "crop";
+    },
+    run: () => useEditUi.getState().setShowOriginal(true),
+    release: () => useEditUi.getState().setShowOriginal(false),
   },
   {
     id: "edit.cancel",

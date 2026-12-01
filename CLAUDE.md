@@ -75,7 +75,7 @@ cargo test --release -p glance --test shots_10k -- --ignored --nocapture        
 - **读文件和 CPU 密集任务不上主线程。** 已接受的例外：设置、最近目录、最近目标三份小配置文件在启动时（`setup` 里、窗口显示之前）读一次。
 - **所有写文件的操作先写同目录临时文件，再原子改名。** 任何情况下不静默覆盖用户文件；改名、移动、复制只在 `fileops/fsx.rs` 里做（目标已存在即失败，不“先检查再改名”）。
 - **项目自身以 GPL-3.0-only 发布**（根目录 `LICENSE`，四个 Cargo 包与 `package.json` 的许可字段一致）。**第三方依赖仍只用宽松许可**，以 `deny.toml` 的白名单为准（MIT、Apache-2.0、BSD、ISC、Zlib、IJG、MPL-2.0 等），不引入 GPL / LGPL / AGPL 的依赖：项目是 GPL 不等于依赖可以放宽，这样将来换许可或另行授权时不受依赖牵制。新增依赖时核对许可证；要加白名单以外的许可，先问用户。**不自带 HEVC / AV1 解码库**（HEIC / AVIF 一律用系统自带的解码能力：macOS 的 ImageIO，Windows 的 WIC，缺组件时引导安装）；V1.1-A 新增的依赖只有 `objc2-core-foundation`、`objc2-core-graphics`、`objc2-image-io`（仅 macOS）与 `windows`（仅 Windows），V1.1-B 新增 `resvg` 与 `tiff`；另外 `glance-imaging` 在测试里用到了原已在依赖里的 `kamadak-exif`；V1.1-D 只直接声明了原已在依赖树里的 `arboard`（MIT OR Apache-2.0）。
-- **所有快捷键都登记在 `src/app/commands.ts` 的命令表里**，不要另外加零散的 keydown 监听（已有例外：框选与拖拽进行中的 Esc）。输入控件聚焦时只有标了 `allowInInput` 的命令响应。
+- **所有快捷键都登记在 `src/app/commands.ts` 的命令表里**，不要另外加零散的 keydown 监听（已有例外：框选与拖拽进行中的 Esc）。按住型命令带 `release`，由 `useKeyboard` 在松开同一个键、按住期间按了别的键或窗口失焦时调用（`keys.ts` 支持单按的 `"Shift"`）；现有的一条是编辑中按住 Shift 查看原图（`edit.holdOriginal`，裁剪页与焦点在数字 / 文字输入框时不响应）。输入控件聚焦时只有标了 `allowInInput` 的命令响应。
 - **界面文字一律走 `src/i18n/`**，不在组件里写死中文或英文；`zh-CN.ts` 与 `en.ts` 必须同步。实验面板除外。
 - **单张视图用 `FileId` 记位置，不用下标**；解码好的图只来自预加载器，迟到的解码结果只有 id 和地址仍一致才显示。
 - **画面用直接写进 DOM 的 transform 布局**，热路径上不走 React 状态。

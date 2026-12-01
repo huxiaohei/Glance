@@ -6,7 +6,7 @@ vi.mock("../views/common/NamePrompt", () => ({ isPromptOpen: () => prompt.open }
 
 const { registerCommands } = await import("./commands");
 type Command = import("./commands").Command;
-const { handleKeyDown, useHelp } = await import("./useKeyboard");
+const { handleKeyDown, handleKeyUp, releaseHeld, useHelp } = await import("./useKeyboard");
 const { useSettings } = await import("../stores/settings");
 const { useTip } = await import("../stores/tip");
 const { IS_MAC } = await import("./keys");
@@ -131,5 +131,48 @@ describe("handleKeyDown", () => {
     prompt.open = true;
     handleKeyDown(key(",", mod));
     expect(useSettings.getState().open).toBe(false);
+  });
+});
+
+describe("按住型命令（release）", () => {
+  const hold = vi.fn();
+  const release = vi.fn();
+  let offHold = () => {};
+  const setup = () => {
+    hold.mockClear();
+    release.mockClear();
+    offHold = registerCommands([
+      { id: "t.hold", title: "cmd.app.open", category: "cmd.cat.general", keys: ["Shift"], views: "all", run: hold, release },
+    ]);
+  };
+  afterEach(() => {
+    releaseHeld();
+    offHold();
+  });
+
+  it("按下执行，松开同一个键时 release", () => {
+    setup();
+    handleKeyDown(key("Shift", { shiftKey: true }));
+    expect(hold).toHaveBeenCalledTimes(1);
+    handleKeyDown(key("Shift", { shiftKey: true, repeat: true }));
+    expect(release).not.toHaveBeenCalled();
+    handleKeyUp(key("Shift"));
+    expect(release).toHaveBeenCalledTimes(1);
+    handleKeyUp(key("Shift"));
+    expect(release).toHaveBeenCalledTimes(1);
+  });
+
+  it("按住期间按了别的键（组合键）：先 release", () => {
+    setup();
+    handleKeyDown(key("Shift", { shiftKey: true }));
+    handleKeyDown(key("A", { shiftKey: true }));
+    expect(release).toHaveBeenCalledTimes(1);
+  });
+
+  it("窗口失焦时 release", () => {
+    setup();
+    handleKeyDown(key("Shift", { shiftKey: true }));
+    releaseHeld();
+    expect(release).toHaveBeenCalledTimes(1);
   });
 });

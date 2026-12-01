@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { formatKey, IS_MAC } from "../../app/keys";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { handleKeyDown } from "../../app/useKeyboard";
@@ -392,6 +393,7 @@ describe("编辑面板", () => {
   it("hold_original_button", async () => {
     await editing();
     const btn = screen.getByRole("button", { name: t("edit.holdOriginal") });
+    expect(btn.title).toBe(`${t("edit.holdOriginal")} (${formatKey("Shift", IS_MAC)})`);
     fireEvent.pointerDown(btn);
     expect(useEditUi.getState().showOriginal).toBe(true);
     fireEvent.pointerUp(btn);

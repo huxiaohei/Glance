@@ -26,7 +26,7 @@ function parse(combo: string): { mod: boolean; shift: boolean; alt: boolean; key
   return { mod: mods.has("Mod"), shift: mods.has("Shift"), alt: mods.has("Alt"), key };
 }
 
-/** 组合键写法："Mod+A"、"Shift+ArrowLeft"、"F5"、"?"、"Tab"。Mod 在 macOS 上是 Cmd，其他平台是 Ctrl。
+/** 组合键写法："Mod+A"、"Shift+ArrowLeft"、"F5"、"?"、"Tab"，以及单按的 "Shift"（按住型命令用）。Mod 在 macOS 上是 Cmd，其他平台是 Ctrl。
  *  字母不分大小写。单个非字母数字的可打印字符（如 "?"）按打出的字符匹配，不比较 Shift
  *  （带 Shift 才能打出的符号照打出的字符写，如 "?"，不写 "Shift+/"）。
  *  数字键例外：写了 Shift 的数字（如 "Shift+1"）按 e.code === "Digit1" 且 Shift 按下匹配，
@@ -37,6 +37,8 @@ export function matchKey(e: KeyLike, combo: string, isMac: boolean): boolean {
   const otherDown = isMac ? e.ctrlKey : e.metaKey;
   if (c.mod !== modDown || otherDown) return false;
   if (c.alt !== e.altKey) return false;
+  // 单独的修饰键（"Shift"）：此时 e.shiftKey 恒为真，只比键名
+  if (c.key === "Shift") return e.key === "Shift";
   if (c.shift && /^[0-9]$/.test(c.key)) return e.shiftKey && e.code === `Digit${c.key}`;
   const printableSymbol = c.key.length === 1 && !/[a-z0-9]/i.test(c.key);
   if (!printableSymbol && c.shift !== e.shiftKey) return false;
@@ -48,6 +50,7 @@ const ARROWS: Record<string, string> = { ArrowLeft: "←", ArrowRight: "→", Ar
 /** 显示用的键名：方向键与退格各平台都用符号；向前删除在 macOS 上是 ⌦，其他平台 Del。 */
 function keyLabel(key: string, isMac: boolean): string {
   if (key === " ") return "Space";
+  if (key === "Shift") return isMac ? "⇧" : "Shift";
   if (key === "Backspace") return "⌫";
   if (key === "Delete") return isMac ? "⌦" : "Del";
   return ARROWS[key] ?? (key.length === 1 ? key.toUpperCase() : key);

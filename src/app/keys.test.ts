@@ -88,3 +88,15 @@ describe("空格键", () => {
     expect(formatKey(" ", false)).toBe("Space");
   });
 });
+
+describe("单独的修饰键", () => {
+  it("\"Shift\" 只匹配单按 Shift，按着 Mod 或 Alt 时不匹配；显示为 ⇧ / Shift", () => {
+    expect(matchKey(ev("Shift", { shiftKey: true }), "Shift", true)).toBe(true);
+    expect(matchKey(ev("Shift", { shiftKey: true }), "Shift", false)).toBe(true);
+    expect(matchKey(ev("Shift", { shiftKey: true, metaKey: true }), "Shift", true)).toBe(false);
+    expect(matchKey(ev("Shift", { shiftKey: true, altKey: true }), "Shift", true)).toBe(false);
+    expect(matchKey(ev("A", { shiftKey: true }), "Shift", true)).toBe(false);
+    expect(formatKey("Shift", true)).toBe("⇧");
+    expect(formatKey("Shift", false)).toBe("Shift");
+  });
+});

@@ -1,6 +1,6 @@
 import { useEffect } from "react";
 import { create } from "zustand";
-import { activeView, findCommand } from "./commands";
+import { activeView, findCommand, type Command } from "./commands";
 import { useSettings } from "../stores/settings";
 import { useTip } from "../stores/tip";
 import { isPromptOpen } from "../views/common/NamePrompt";
@@ -15,6 +15,21 @@ function isInInput(target: EventTarget | null): boolean {
   return /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName) || el.isContentEditable === true;
 }
 
+/** 正在按住的按住型命令（有 release 的命令）与按下它的键。 */
+let held: { cmd: Command; key: string } | null = null;
+
+/** 结束按住：调用 release。松开、按了别的键、窗口失焦时都走这里；没有按住时什么也不做。 */
+export function releaseHeld(): void {
+  const h = held;
+  held = null;
+  h?.cmd.release?.();
+}
+
+/** window 上的 keyup：松开的是按住型命令的那个键时结束按住。 */
+export function handleKeyUp(e: KeyboardEvent): void {
+  if (held && e.key === held.key) releaseHeld();
+}
+
 /**
  * window 上的 keydown 处理。优先级：名字对话框 > 覆盖确认 > 打赏面板 > 设置对话框 > 快捷键一览。
  * 设置对话框打开时只响应 Esc 与 app.settings（都是关闭它），其余按键不执行命令、原样放过
@@ -25,6 +40,8 @@ function isInInput(target: EventTarget | null): boolean {
  */
 export function handleKeyDown(e: KeyboardEvent): void {
   if (e.isComposing || e.key === "Process") return;
+  // 按住型命令期间按了别的键：当作组合键的一部分，先结束按住
+  if (held && e.key !== held.key) releaseHeld();
   // 名称输入框打开时不执行任何命令，也不拦默认行为（输入框里照常打字、复制粘贴）
   if (isPromptOpen()) return;
   // 覆盖确认打开时只响应 Esc（关闭它）；回车、空格留给聚焦的按钮，Tab 留给焦点陷阱，其余拦下
@@ -66,11 +83,19 @@ export function handleKeyDown(e: KeyboardEvent): void {
   if (!cmd) return;
   e.preventDefault();
   cmd.run({ shift: e.shiftKey, repeat: e.repeat });
+  if (cmd.release && !e.repeat) held = { cmd, key: e.key };
 }
 
 export function useKeyboard(): void {
   useEffect(() => {
     window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
+    window.addEventListener("keyup", handleKeyUp);
+    window.addEventListener("blur", releaseHeld);
+    return () => {
+      window.removeEventListener("keydown", handleKeyDown);
+      window.removeEventListener("keyup", handleKeyUp);
+      window.removeEventListener("blur", releaseHeld);
+      releaseHeld();
+    };
   }, []);
 }

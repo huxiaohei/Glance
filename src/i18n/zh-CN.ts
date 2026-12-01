@@ -179,6 +179,7 @@ export const zhCN = {
   "cmd.edit.open": "编辑",
   "cmd.edit.save": "保存",
   "cmd.edit.cancel": "取消编辑",
+  "cmd.edit.holdOriginal": "按住查看原图",
   "cmd.grid.edit": "编辑",
   "cmd.grid.batchCompress": "批量压缩…",
   "cmd.grid.batchConvert": "批量转格式…",
