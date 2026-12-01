@@ -6,9 +6,35 @@ import type { SortKey } from "../../lib/deriveList";
 import { updateSettings, useSettings } from "../../stores/settings";
 import { useTip } from "../../stores/tip";
 import { useModalFocus } from "../common/useModalFocus";
+import { useDefaultAppStatus } from "../../app/useDefaultAppStatus";
+import { makeDefault, useDefaultApp } from "../../stores/defaultApp";
 import "./settings.css";
 
 const close = () => useSettings.setState({ open: false });
+
+/** “默认看图工具”一组：当前状态、不是默认时的“设为默认”、启动页提醒开关；平台不支持时整组不显示。 */
+function DefaultAppGroup() {
+  useDefaultAppStatus();
+  const status = useDefaultApp((s) => s.status);
+  const busy = useDefaultApp((s) => s.busy);
+  if (!status?.supported) return null;
+  return (
+    <section className="settings-group">
+      <h3 className="settings-cat">{t("settings.group.defaultApp")}</h3>
+      <div className="settings-row settings-default-app">
+        <span className={status.isDefault ? "settings-default-ok" : undefined}>
+          {t(status.isDefault ? "settings.defaultApp.is" : "settings.defaultApp.not")}
+        </span>
+        {!status.isDefault && (
+          <button type="button" disabled={busy} onClick={() => void makeDefault()}>
+            {t("defaultApp.set")}
+          </button>
+        )}
+      </div>
+      <Check id="settings-default-app-tip" label="settings.defaultAppTip" field="defaultAppTip" />
+    </section>
+  );
+}
 
 function Row({ id, label, children }: { id: string; label: MessageKey; children: ReactNode }) {
   return (
@@ -19,7 +45,7 @@ function Row({ id, label, children }: { id: string; label: MessageKey; children:
   );
 }
 
-function Check({ id, label, field }: { id: string; label: MessageKey; field: "includeSubdirs" | "loopAtEnd" | "checkUpdates" | "compareSyncOnEnter" | "showKeyHints" }) {
+function Check({ id, label, field }: { id: string; label: MessageKey; field: "includeSubdirs" | "loopAtEnd" | "checkUpdates" | "compareSyncOnEnter" | "showKeyHints" | "defaultAppTip" }) {
   const checked = useSettings((s) => s.settings[field]);
   return (
     <div className="settings-row settings-check">
@@ -208,6 +234,7 @@ export default function SettingsDialog() {
           <EditSaveMode />
           <BatchDirInput />
         </section>
+        <DefaultAppGroup />
         <section className="settings-group">
           <h3 className="settings-cat">{t("settings.group.update")}</h3>
           <Check id="settings-updates" label="settings.checkUpdates" field="checkUpdates" />

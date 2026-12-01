@@ -1,5 +1,5 @@
 ﻿; Glance 安装器钩子：注册“打开方式”与目录右键菜单。
-; 只写 OpenWithProgids，不写扩展名键的默认值，不碰用户已选的默认程序。
+; 只写 OpenWithProgids 与“应用能力”登记，不写扩展名键的默认值，不碰用户已选的默认程序。
 ; 根键一律 SHCTX：当前用户安装写 HKCU，所有用户安装写 HKLM。
 
 !macro NSIS_HOOK_POSTINSTALL
@@ -30,6 +30,25 @@
   WriteRegStr SHCTX "Software\Classes\.tiff\OpenWithProgids" "Glance.Image" ""
   WriteRegStr SHCTX "Software\Classes\.psd\OpenWithProgids" "Glance.Image" ""
 
+  ; 登记“应用能力”：Glance 出现在“设置 → 默认应用”里，应用内“设为默认”能直接跳到 Glance 这一页
+  WriteRegStr SHCTX "Software\Glance\Capabilities" "ApplicationName" "Glance"
+  WriteRegStr SHCTX "Software\Glance\Capabilities" "ApplicationDescription" "Glance"
+  WriteRegStr SHCTX "Software\Glance\Capabilities\FileAssociations" ".png" "Glance.Image"
+  WriteRegStr SHCTX "Software\Glance\Capabilities\FileAssociations" ".jpg" "Glance.Image"
+  WriteRegStr SHCTX "Software\Glance\Capabilities\FileAssociations" ".jpeg" "Glance.Image"
+  WriteRegStr SHCTX "Software\Glance\Capabilities\FileAssociations" ".webp" "Glance.Image"
+  WriteRegStr SHCTX "Software\Glance\Capabilities\FileAssociations" ".gif" "Glance.Image"
+  WriteRegStr SHCTX "Software\Glance\Capabilities\FileAssociations" ".bmp" "Glance.Image"
+  WriteRegStr SHCTX "Software\Glance\Capabilities\FileAssociations" ".heic" "Glance.Image"
+  WriteRegStr SHCTX "Software\Glance\Capabilities\FileAssociations" ".heif" "Glance.Image"
+  WriteRegStr SHCTX "Software\Glance\Capabilities\FileAssociations" ".avif" "Glance.Image"
+  WriteRegStr SHCTX "Software\Glance\Capabilities\FileAssociations" ".svg" "Glance.Image"
+  WriteRegStr SHCTX "Software\Glance\Capabilities\FileAssociations" ".tga" "Glance.Image"
+  WriteRegStr SHCTX "Software\Glance\Capabilities\FileAssociations" ".tif" "Glance.Image"
+  WriteRegStr SHCTX "Software\Glance\Capabilities\FileAssociations" ".tiff" "Glance.Image"
+  WriteRegStr SHCTX "Software\Glance\Capabilities\FileAssociations" ".psd" "Glance.Image"
+  WriteRegStr SHCTX "Software\RegisteredApplications" "Glance" "Software\Glance\Capabilities"
+
   WriteRegStr SHCTX "Software\Classes\Directory\shell\Glance" "" $0
   WriteRegStr SHCTX "Software\Classes\Directory\shell\Glance" "Icon" '$INSTDIR\${MAINBINARYNAME}.exe,0'
   WriteRegStr SHCTX "Software\Classes\Directory\shell\Glance\command" "" '"$INSTDIR\${MAINBINARYNAME}.exe" "%1"'
@@ -44,6 +63,9 @@
 
 !macro NSIS_HOOK_PREUNINSTALL
   DeleteRegKey SHCTX "Software\Classes\Glance.Image"
+  DeleteRegValue SHCTX "Software\RegisteredApplications" "Glance"
+  DeleteRegKey SHCTX "Software\Glance\Capabilities"
+  DeleteRegKey /ifempty SHCTX "Software\Glance"
   DeleteRegKey SHCTX "Software\Classes\Directory\shell\Glance"
   DeleteRegKey SHCTX "Software\Classes\Directory\Background\shell\Glance"
   DeleteRegValue SHCTX "Software\Classes\.png\OpenWithProgids" "Glance.Image"

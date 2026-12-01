@@ -16,6 +16,8 @@ vi.mock("../../ipc/api", () => ({
   recentsList: vi.fn(),
   recentsPin: vi.fn(),
   recentsRemove: vi.fn(),
+  defaultAppStatus: vi.fn(() => Promise.resolve({ supported: true, isDefault: true })),
+  defaultAppSet: vi.fn(),
 }));
 vi.mock("../../app/openFolder", () => ({
   openRecent: vi.fn(() => Promise.resolve()),

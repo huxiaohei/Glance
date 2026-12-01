@@ -243,3 +243,77 @@
   cursor: pointer;
 }
 .start-help:hover { color: var(--text); text-decoration: underline; }
+
+/* 设为默认看图工具：插图在左，文字与按钮在右；淡淡的强调色渐变底，右上角关闭 */
+.default-tip {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: calc(2.5 * var(--gap));
+  padding: calc(2 * var(--gap)) calc(3 * var(--gap)) calc(2 * var(--gap)) calc(2 * var(--gap));
+  border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--line));
+  border-radius: 14px;
+  background:
+    radial-gradient(120% 140% at 0% 50%, color-mix(in srgb, var(--basket) 16%, transparent) 0%, transparent 55%),
+    linear-gradient(135deg, color-mix(in srgb, var(--accent) 14%, var(--panel)) 0%, var(--panel) 70%);
+  box-shadow: var(--shadow);
+  animation: default-tip-in 320ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+.default-tip-art {
+  flex: none;
+  width: 132px;
+  height: auto;
+  animation: default-tip-bob 4s ease-in-out infinite;
+}
+.default-tip-text { min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+.default-tip-title { margin: 0; font-size: 17px; font-weight: 600; color: var(--text); }
+.default-tip-body { margin: 0; color: var(--text-dim); line-height: 1.5; }
+.default-tip-actions { display: flex; align-items: center; gap: var(--gap); margin-top: 6px; }
+.default-tip-set {
+  padding: 6px 16px;
+  font-weight: 600;
+  color: var(--on-accent);
+  background: var(--accent);
+  border: 1px solid var(--accent);
+  border-radius: 999px;
+}
+.default-tip-set:hover:not(:disabled) { filter: brightness(1.08); }
+.default-tip-set:disabled { opacity: 0.6; cursor: default; }
+.default-tip-never {
+  padding: 6px 10px;
+  color: var(--text-dim);
+  background: none;
+  border: none;
+}
+.default-tip-never:hover { color: var(--text); }
+.default-tip-close {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  width: 24px;
+  height: 24px;
+  padding: 4px;
+  display: grid;
+  place-items: center;
+  color: var(--text-dim);
+  background: none;
+  border: none;
+  border-radius: 50%;
+}
+.default-tip-close:hover { color: var(--text); background: color-mix(in srgb, var(--text) 10%, transparent); }
+.default-tip-close svg { width: 12px; height: 12px; }
+@keyframes default-tip-in {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes default-tip-bob {
+  0%, 100% { transform: translateY(0) rotate(0deg); }
+  50% { transform: translateY(-3px) rotate(-1.5deg); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .default-tip, .default-tip-art { animation: none; }
+}
+@media (max-width: 520px) {
+  .default-tip { flex-direction: column; text-align: center; }
+  .default-tip-actions { justify-content: center; }
+}

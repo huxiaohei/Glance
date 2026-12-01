@@ -71,3 +71,5 @@
 }
 .settings-row input[aria-invalid="true"] { border-color: var(--danger); }
 .settings-error { margin: 2px 0 var(--gap); font-size: 12px; color: var(--danger); }
+.settings-default-app { justify-content: space-between; gap: var(--gap); }
+.settings-default-ok { color: var(--accent); }

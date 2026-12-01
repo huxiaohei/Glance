@@ -3,6 +3,7 @@ mod basket;
 mod batch;
 mod clip;
 mod commands;
+mod default_app;
 pub mod decode;
 mod dragout;
 pub mod edit;
@@ -112,6 +113,8 @@ pub fn run() {
     #[cfg(debug_assertions)]
     let builder = builder.invoke_handler(tauri::generate_handler![
         commands::open_path,
+        default_app::default_app_status,
+        default_app::default_app_set,
         commands::thumbs_subscribe,
         commands::thumbs_want,
         commands::image_details,
@@ -164,6 +167,8 @@ pub fn run() {
     #[cfg(not(debug_assertions))]
     let builder = builder.invoke_handler(tauri::generate_handler![
         commands::open_path,
+        default_app::default_app_status,
+        default_app::default_app_set,
         commands::thumbs_subscribe,
         commands::thumbs_want,
         commands::image_details,

@@ -8,6 +8,7 @@ import { loadRecents } from "../../stores/recents";
 import { useTip } from "../../stores/tip";
 import tigerPeek from "../../assets/tip/tiger_peek.webp";
 import tigerBlink from "../../assets/tip/tiger_peek_blink.webp";
+import DefaultAppTip from "./DefaultAppTip";
 import RecentList from "./RecentList";
 import "./start.css";
 
@@ -34,6 +35,7 @@ export default function StartView() {
             <kbd aria-hidden="true">{formatKey("Mod+O", IS_MAC)}</kbd>
           </button>
         </div>
+        <DefaultAppTip />
         <RecentList />
       </div>
       <div className="start-footer">

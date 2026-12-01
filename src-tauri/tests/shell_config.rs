@@ -114,3 +114,15 @@ fn windows_钩子覆盖全部扩展名且装卸对称() {
     assert!(!win.contains("fileAssociations"));
     assert!(!base.contains("fileAssociations"));
 }
+
+#[test]
+fn windows_钩子登记应用能力且卸载时删除() {
+    let hooks = 读钩子();
+    for ext in IMAGE_EXTS {
+        let line = format!("\"Software\\Glance\\Capabilities\\FileAssociations\" \".{ext}\" \"Glance.Image\"");
+        assert_eq!(hooks.matches(&line).count(), 1, "{ext} 的能力登记应恰好一次");
+    }
+    assert!(hooks.contains("WriteRegStr SHCTX \"Software\\RegisteredApplications\" \"Glance\" \"Software\\Glance\\Capabilities\""));
+    assert!(hooks.contains("DeleteRegValue SHCTX \"Software\\RegisteredApplications\" \"Glance\""));
+    assert!(hooks.contains("DeleteRegKey SHCTX \"Software\\Glance\\Capabilities\""));
+}

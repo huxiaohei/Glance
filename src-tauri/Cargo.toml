@@ -44,10 +44,11 @@ libc = "0.2"
 objc2 = "0.6"
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSFileManager", "NSURL", "NSError", "NSString", "NSArray", "NSDictionary", "NSValue"] }
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSResponder", "NSPasteboard"] }
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFString"] }
 
 [target.'cfg(windows)'.dependencies]
 trash = "5"
-windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem", "Win32_Foundation"] }
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem", "Win32_Foundation", "Win32_System_Registry", "Win32_UI_Shell"] }
 
 [dev-dependencies]
 glance-imaging = { path = "../crates/glance-imaging", features = ["testkit"] }

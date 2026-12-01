@@ -33,6 +33,8 @@ import type {
   ThumbEvent,
   Tier,
   UndoReport,
+  DefaultAppOutcome,
+  DefaultAppStatus,
 } from "./types";
 
 function channel<T>(onEvent: (e: T) => void): Channel<T> {
@@ -159,6 +161,16 @@ export function reveal(id: FileId): Promise<void> {
 }
 
 /** 打开系统商店里缺少的解码组件的页面；只收种类，地址写死在后端。仅 Windows 有效，其他平台被拒绝。 */
+/** Glance 是不是系统里图片的默认打开方式。 */
+export function defaultAppStatus(): Promise<DefaultAppStatus> {
+  return invoke<DefaultAppStatus>("default_app_status");
+}
+
+/** 设为默认：macOS 直接设好（done），Windows 打开系统设置（settings），或失败（failed）。 */
+export function defaultAppSet(): Promise<DefaultAppOutcome> {
+  return invoke<DefaultAppOutcome>("default_app_set");
+}
+
 export function openCodecHelp(kind: CodecKind): Promise<void> {
   return invoke<void>("open_codec_help", { kind });
 }

@@ -1,8 +1,14 @@
 // @vitest-environment jsdom
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-vi.mock("../../ipc/api", () => ({ settingsGet: vi.fn(), settingsSet: vi.fn(() => Promise.resolve()) }));
+const dapi = vi.hoisted(() => ({ status: { supported: true, isDefault: false } }));
+vi.mock("../../ipc/api", () => ({
+  settingsGet: vi.fn(),
+  settingsSet: vi.fn(() => Promise.resolve()),
+  defaultAppStatus: vi.fn(() => Promise.resolve(dapi.status)),
+  defaultAppSet: vi.fn(() => Promise.resolve("done")),
+}));
 const updateSettings = vi.fn();
 vi.mock("../../stores/settings", async (importOriginal) => {
   const real = await importOriginal<typeof import("../../stores/settings")>();
@@ -13,6 +19,8 @@ const { default: SettingsDialog } = await import("./SettingsDialog");
 const { DEFAULT_SETTINGS, useSettings } = await import("../../stores/settings");
 const { useTip } = await import("../../stores/tip");
 const { t } = await import("../../i18n");
+const { useDefaultApp } = await import("../../stores/defaultApp");
+const { defaultAppSet } = await import("../../ipc/api");
 
 beforeEach(() => {
   useSettings.setState({ settings: DEFAULT_SETTINGS, open: true });
@@ -23,6 +31,34 @@ afterEach(() => {
 });
 
 const control = (key: Parameters<typeof t>[0]) => screen.getByLabelText(t(key)) as HTMLSelectElement & HTMLInputElement;
+
+describe("SettingsDialog：默认看图工具", () => {
+  beforeEach(() => useDefaultApp.setState({ status: null, busy: false, closed: false, waitingForSettings: false }));
+
+  it("不是默认时显示状态与“设为默认”，点击调用后端；勾掉提醒保存 defaultAppTip: false", async () => {
+    dapi.status = { supported: true, isDefault: false };
+    render(<SettingsDialog />);
+    expect(await screen.findByText(t("settings.defaultApp.not"))).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: t("defaultApp.set") }));
+    await waitFor(() => expect(defaultAppSet).toHaveBeenCalled());
+    fireEvent.click(control("settings.defaultAppTip"));
+    expect(updateSettings).toHaveBeenCalledWith({ defaultAppTip: false });
+  });
+
+  it("已是默认时只显示状态，没有按钮", async () => {
+    dapi.status = { supported: true, isDefault: true };
+    render(<SettingsDialog />);
+    expect(await screen.findByText(t("settings.defaultApp.is"))).toBeTruthy();
+    expect(screen.queryByRole("button", { name: t("defaultApp.set") })).toBeNull();
+  });
+
+  it("平台不支持时整组不显示", async () => {
+    dapi.status = { supported: false, isDefault: false };
+    render(<SettingsDialog />);
+    await act(async () => {});
+    expect(screen.queryByText(t("settings.group.defaultApp"))).toBeNull();
+  });
+});
 
 describe("SettingsDialog", () => {
   it("点“打赏”按钮：设置关闭，打赏面板打开", () => {
@@ -84,7 +120,7 @@ describe("SettingsDialog", () => {
 
   it("各控件显示当前设置的值", () => {
     useSettings.setState({
-      settings: { theme: "light", language: "en", includeSubdirs: false, defaultSort: "size", loopAtEnd: true, wheel: "switch", checkUpdates: true, compareColumns: 3, compareSyncOnEnter: false, compareBackground: "dark", showKeyHints: false, editSaveMode: "copy", batchOutputDir: "_glance_output" },
+      settings: { theme: "light", language: "en", includeSubdirs: false, defaultSort: "size", loopAtEnd: true, wheel: "switch", checkUpdates: true, compareColumns: 3, compareSyncOnEnter: false, compareBackground: "dark", showKeyHints: false, editSaveMode: "copy", batchOutputDir: "_glance_output", defaultAppTip: true },
     });
     render(<SettingsDialog />);
     expect(control("settings.theme").value).toBe("light");

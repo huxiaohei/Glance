@@ -121,6 +121,8 @@ export interface Settings {
   editSaveMode: "copy" | "overwrite";
   /** 批量压缩 / 转格式的输出子目录名 */
   batchOutputDir: string;
+  /** 不是默认看图工具时在启动页提示设为默认 */
+  defaultAppTip: boolean;
 }
 
 /** 最近目录的一项。path 只用于显示和原样传回 open_path / recents_pin / recents_remove（“前端只见 FileId”的明确例外）。
@@ -216,3 +218,7 @@ export type BatchEvent =
   | ({ kind: "finished" } & BatchSummary);
 
 export type BatchError = "busy" | "invalid" | "noRoot";
+
+/** 默认看图工具的状态；supported 为假时界面上不显示任何相关入口。 */
+export interface DefaultAppStatus { supported: boolean; isDefault: boolean }
+export type DefaultAppOutcome = "done" | "settings" | "failed";

@@ -63,6 +63,7 @@ describe("settings store", () => {
       showKeyHints: true,
       editSaveMode: "copy",
       batchOutputDir: "_glance_output",
+      defaultAppTip: true,
     });
   });
 
