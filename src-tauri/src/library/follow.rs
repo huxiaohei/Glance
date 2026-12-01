@@ -77,6 +77,29 @@ fn locate_writable(libs: &[Lib], path: &Path) -> Option<(usize, String)> {
     locate(libs, path).filter(|(i, _)| libs[*i].writable)
 }
 
+/// 目标键上若是带内容与指纹的离开项，先原样改存到别名键
+/// `<键>~gone-<gone_ms>`（被占用则加 `-2`、`-3`…），免得写入把它覆盖掉。
+fn preserve_gone(libs: &mut [Lib], lib: usize, key: &str, out: &mut Touched) {
+    let Some(r) = libs[lib].items.get(key) else {
+        return;
+    };
+    let Some(g) = r.gone else { return };
+    if !r.has_content() || r.fp.is_none() {
+        return;
+    }
+    let base = format!("{key}~gone-{g}");
+    let mut alt = base.clone();
+    let mut n = 2;
+    while libs[lib].items.contains_key(&alt) {
+        alt = format!("{base}-{n}");
+        n += 1;
+    }
+    if let Some(rec) = libs[lib].items.remove(key) {
+        libs[lib].items.insert(alt.clone(), rec);
+        touch(out, libs, lib, &alt);
+    }
+}
+
 fn attach_inner(
     libs: &mut [Lib],
     lib: usize,
@@ -123,8 +146,9 @@ fn attach_inner(
     if let (Some(fp), Some((_, mtime))) = (rec.fp.as_mut(), disk.stat(path)) {
         fp.mtime_ms = mtime;
     }
-    libs[lib].items.insert(key.to_string(), rec);
     let mut out = Touched::new();
+    preserve_gone(libs, lib, key, &mut out);
+    libs[lib].items.insert(key.to_string(), rec);
     touch(&mut out, libs, si, &sk);
     touch(&mut out, libs, lib, key);
     Some(out)
@@ -185,6 +209,7 @@ pub fn apply(
                             }
                             let mut rec = libs[fi].items[&fk].clone();
                             rec.t = now_ms;
+                            preserve_gone(libs, *ti, tk, &mut out);
                             libs[*ti].items.insert(tk.clone(), rec);
                             if (fi, &fk) != (*ti, tk) {
                                 libs[fi].items.insert(
@@ -243,6 +268,7 @@ pub fn apply(
                 if !rec.has_content() {
                     continue;
                 }
+                preserve_gone(libs, ti, &tk, &mut out);
                 libs[ti].items.insert(tk.clone(), rec);
                 touch(&mut out, libs, ti, &tk);
             }
@@ -666,5 +692,175 @@ mod tests {
         ));
         assert_eq!(libs[0].items["old.png"].gone, Some(10));
         assert!(!libs[0].items.contains_key("n.png"));
+    }
+
+    fn gone_rec(tags: &[&str], h: u8, size: u64, at: i64) -> Record {
+        Record {
+            t: 3,
+            tags: tags.iter().map(|s| s.to_string()).collect(),
+            fp: Some(Fingerprint {
+                size,
+                mtime_ms: 1,
+                b3: [h; 16],
+            }),
+            gone: Some(at),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn move_onto_gone_key_keeps_gone_record_findable() {
+        let mut libs = [lib(
+            1,
+            "/X",
+            &[
+                ("a.png", tagged(1, &["甲"])),
+                ("b.png", gone_rec(&["乙"], 9, 20, 77)),
+            ],
+        )];
+        let touched = apply(
+            &mut libs,
+            &[mv("/X/a.png", "/X/b.png")],
+            NOW,
+            &FakeDisk::default(),
+        );
+        let it = &libs[0].items;
+        assert_eq!(it["b.png"].tags, vec!["甲"]);
+        assert!(it["b.png"].gone.is_none());
+        assert_eq!(it["b.png~gone-77"].tags, vec!["乙"]);
+        assert_eq!(it["b.png~gone-77"].gone, Some(77));
+        assert_eq!(it["b.png~gone-77"].t, 3);
+        assert!(touched.contains(&(LibraryId(1), "b.png~gone-77".into())));
+        // 之后从库外带着 b 的内容进来，能认回
+        let disk = FakeDisk::default().with("/X/c.png", 20, 9);
+        apply(&mut libs, &[mv("/o/x.png", "/X/c.png")], NOW + 1, &disk);
+        assert_eq!(libs[0].items["c.png"].tags, vec!["乙"]);
+    }
+
+    #[test]
+    fn alt_key_gets_numeric_suffix_when_taken() {
+        let mut libs = [lib(
+            1,
+            "/X",
+            &[
+                ("a.png", tagged(1, &["甲"])),
+                ("b.png", gone_rec(&["乙"], 9, 20, 77)),
+                ("b.png~gone-77", gone_rec(&["丙"], 8, 20, 77)),
+            ],
+        )];
+        apply(
+            &mut libs,
+            &[mv("/X/a.png", "/X/b.png")],
+            NOW,
+            &FakeDisk::default(),
+        );
+        assert_eq!(libs[0].items["b.png~gone-77-2"].tags, vec!["乙"]);
+        assert_eq!(libs[0].items["b.png~gone-77"].tags, vec!["丙"]);
+    }
+
+    #[test]
+    fn gone_without_fp_may_be_overwritten() {
+        let mut g = tagged(3, &["乙"]);
+        g.gone = Some(77);
+        let mut libs = [lib(1, "/X", &[("a.png", tagged(1, &["甲"])), ("b.png", g)])];
+        apply(
+            &mut libs,
+            &[mv("/X/a.png", "/X/b.png")],
+            NOW,
+            &FakeDisk::default(),
+        );
+        assert_eq!(libs[0].items.len(), 2);
+        assert_eq!(libs[0].items["b.png"].tags, vec!["甲"]);
+    }
+
+    #[test]
+    fn copy_onto_gone_key_keeps_gone_record() {
+        let mut libs = [lib(
+            1,
+            "/X",
+            &[("a.png", full()), ("b.png", gone_rec(&["乙"], 9, 20, 77))],
+        )];
+        let d = FakeDisk::default();
+        let cp = Change::Copied {
+            from: "/X/a.png".into(),
+            to: "/X/b.png".into(),
+        };
+        apply(&mut libs, &[cp.clone()], NOW, &d);
+        assert_eq!(libs[0].items["b.png"].tags, vec!["a"]);
+        assert_eq!(libs[0].items["b.png~gone-77"].tags, vec!["乙"]);
+        let snap = libs[0].items.clone();
+        assert!(apply(&mut libs, &[cp], NOW + 1, &d).is_empty());
+        assert_eq!(libs[0].items, snap);
+    }
+
+    #[test]
+    fn appeared_unmatched_size_on_gone_key_keeps_it_and_attaches_other() {
+        // b.png 上的离开项大小对不上；另有离开项 old.png 内容吻合 -> 挂到 b.png，b 的旧项改存别名
+        let mut libs = [lib(
+            1,
+            "/X",
+            &[
+                ("b.png", gone_rec(&["乙"], 9, 20, 77)),
+                ("old.png", gone_rec(&["丁"], 5, 10, 66)),
+            ],
+        )];
+        let disk = FakeDisk::default().with("/X/b.png", 10, 5);
+        let ap = Change::Appeared {
+            path: "/X/b.png".into(),
+            restored: false,
+        };
+        apply(&mut libs, &[ap.clone()], NOW, &disk);
+        let it = &libs[0].items;
+        assert_eq!(it["b.png"].tags, vec!["丁"]);
+        assert_eq!(it["b.png~gone-77"].tags, vec!["乙"]);
+        assert!(it["old.png"].is_clear());
+        let snap = it.clone();
+        assert!(apply(&mut libs, &[ap], NOW + 1, &disk).is_empty());
+        assert_eq!(libs[0].items, snap);
+        // 没有可挂的候选时，b.png 上的离开项原样保留
+        let mut libs = [lib(1, "/X", &[("b.png", gone_rec(&["乙"], 9, 20, 77))])];
+        let disk = FakeDisk::default().with("/X/b.png", 10, 5);
+        let ap = Change::Appeared {
+            path: "/X/b.png".into(),
+            restored: false,
+        };
+        assert!(apply(&mut libs, &[ap], NOW, &disk).is_empty());
+        assert_eq!(libs[0].items["b.png"].gone, Some(77));
+    }
+
+    #[test]
+    fn idempotent_replaced_appeared_derived_and_move_in() {
+        let d = FakeDisk::default()
+            .with("/Y/new.png", 10, 7)
+            .with("/X/r.png", 10, 7);
+        let mut g = full();
+        g.gone = Some(10);
+        let mut libs = [
+            lib(
+                1,
+                "/X",
+                &[("a.png", full()), ("r.png", g.clone()), ("old.png", g)],
+            ),
+            lib(2, "/Y", &[]),
+        ];
+        let changes = [
+            Change::Replaced {
+                path: "/X/a.png".into(),
+            },
+            Change::Derived {
+                from: "/X/a.png".into(),
+                to: "/Y/d.png".into(),
+            },
+            Change::Appeared {
+                path: "/X/r.png".into(),
+                restored: true,
+            },
+            mv("/o/x.png", "/Y/new.png"),
+        ];
+        assert!(!apply(&mut libs, &changes, NOW, &d).is_empty());
+        let snap: Vec<_> = libs.iter().map(|l| l.items.clone()).collect();
+        assert!(apply(&mut libs, &changes, NOW + 9, &d).is_empty());
+        let after: Vec<_> = libs.iter().map(|l| l.items.clone()).collect();
+        assert_eq!(snap, after);
     }
 }
