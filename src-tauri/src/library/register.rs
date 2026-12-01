@@ -139,8 +139,15 @@ impl Worker {
 
     pub fn remove(&mut self, id: LibraryId) -> Option<u64> {
         let i = self.idx(id)?;
-        if self.meta[i].dirty && self.meta[i].state == LibState::Ready {
+        // 有没写出的改动：先写；写不出（离线、只读或写失败）就不移除，免得改动静默丢掉。
+        if self.meta[i].dirty {
+            if self.meta[i].state != LibState::Ready {
+                return None;
+            }
             self.write_one(i);
+            if self.meta[i].dirty {
+                return None;
+            }
         }
         let live: Vec<(LibraryId, String)> = self.libs[i]
             .items
@@ -202,9 +209,13 @@ impl Worker {
         };
         let (entry, was_default) = (entry.clone(), *was_default);
         let root = PathBuf::from(&entry.path);
-        if self.meta.iter().any(|m| m.uid == entry.uid) || self.libs.iter().any(|l| l.root == root)
+        // 移除之后又登记了与它重叠的库（或同一个库）：不能再登记回来，算撤销失败。
+        let existing: Vec<PathBuf> = self.libs.iter().map(|l| l.root.clone()).collect();
+        let forbidden = self.forbidden().clone();
+        if paths::check_new(&root, &existing, &forbidden).is_err()
+            || self.meta.iter().any(|m| m.uid == entry.uid)
         {
-            return true;
+            return false;
         }
         let i = self.push_lib(root, entry.uid.clone(), entry.count, Items::new());
         if was_default {

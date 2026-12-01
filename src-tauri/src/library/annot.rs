@@ -274,10 +274,11 @@ impl Worker {
             .collect()
     }
 
-    /// 原样写回快照里的键（`t` 取现在）；快照已不在返回 `Err(())`。
+    /// 原样写回快照里的键（`t` 取现在）；快照已不在、或一个键也还原不了时返回 `Err(())`。
     pub fn undo_annot(&mut self, n: u64) -> Result<usize, ()> {
         let snap = self.snaps.iter().find(|s| s.n == n).ok_or(())?;
         let records = snap.records.clone();
+        let wanted = records.len();
         let now = now_ms();
         let mut keys = Vec::new();
         for (id, key, old) in records {
@@ -299,6 +300,10 @@ impl Worker {
             keys.push((id, key));
         }
         let count = keys.len();
+        // 快照里有键却一个也还原不了（库离线、只读或已移除）：算失败，别让撤销看起来成功了。
+        if wanted > 0 && count == 0 {
+            return Err(());
+        }
         self.touched(&keys, true);
         Ok(count)
     }

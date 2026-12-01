@@ -397,6 +397,7 @@ mod tests {
     use crate::library::model::{Items, Record};
     use crate::library::store::{self, Doc};
     use std::fs;
+    use std::time::Instant;
 
     const SEC2: Duration = Duration::from_secs(2);
 
@@ -807,6 +808,87 @@ mod tests {
             ids: vec![id.0],
         }));
         assert!(fx.events().contains(&LibraryEvent::Tags));
+    }
+
+    #[test]
+    fn flush_writes_edits_before_slow_background_work() {
+        use crate::library::state::Worker;
+        let fx = Fx::new();
+        let lib = fx.dir("lib");
+        let id = fx.img("lib/a.png", b"a");
+        let mut w = Worker::new(
+            fx.base.join("config2"),
+            fx.base.join("home"),
+            Vec::new(),
+            fx.registry.clone(),
+            true,
+            Box::new(|_| {}),
+        );
+        w.load_all();
+        w.add(lib.clone()).unwrap();
+        w.edit(
+            &[id],
+            &EditOp::Tags {
+                add: vec!["角色".into()],
+                remove: vec![],
+            },
+        );
+        assert!(w.has_fp_work());
+        // 一个永远不回来的后台计数：旧实现要等到 3 秒期限才写盘。
+        w.counting += 1;
+        let t = std::thread::spawn(move || w.flush(Instant::now() + Duration::from_secs(3)));
+        let main = lib.join(".glance").join(store::FILE);
+        let start = Instant::now();
+        let mut written = false;
+        while start.elapsed() < Duration::from_secs(1) {
+            if fs::read_to_string(&main).is_ok_and(|s| s.contains("角色")) {
+                written = true;
+                break;
+            }
+            std::thread::yield_now();
+        }
+        assert!(written, "标注应在等后台工作之前写出");
+        t.join().unwrap();
+    }
+
+    #[test]
+    fn undo_on_offline_library_is_an_error() {
+        let fx = Fx::new();
+        let lib = fx.dir("lib");
+        let id = fx.img("lib/a.png", b"a");
+        fx.h.add(AddPath::Abs(lib.clone())).unwrap();
+        let n = fx.tag(&[id], &["x"]).snapshot.unwrap();
+        fx.h.flush(SEC2);
+        fs::rename(&lib, fx.base.join("away")).unwrap();
+        fx.h.poke();
+        assert_eq!(fx.h.undo_annot(n), Err(()));
+    }
+
+    #[test]
+    fn readd_refuses_when_it_would_nest() {
+        let fx = Fx::new();
+        let lib = fx.dir("lib");
+        fx.h.add(AddPath::Abs(lib.clone())).unwrap();
+        let n = fx.h.remove(LibraryId(fx.h.list()[0].id)).unwrap();
+        fx.h.add(AddPath::Abs(fx.dir("lib/sub"))).unwrap();
+        assert!(!fx.h.re_add(n));
+        let infos = fx.h.list();
+        assert_eq!(infos.len(), 1);
+        assert_eq!(infos[0].name, "sub");
+    }
+
+    #[test]
+    fn remove_refuses_when_unsaved_edits_cannot_be_written() {
+        let fx = Fx::new();
+        let lib = fx.dir("lib");
+        let id = fx.img("lib/a.png", b"a");
+        fx.h.add(AddPath::Abs(lib.clone())).unwrap();
+        fx.tag(&[id], &["x"]);
+        // 防抖还没到就把根目录挪走：改动写不出去。
+        fs::rename(&lib, fx.base.join("away")).unwrap();
+        let lid = LibraryId(fx.h.list()[0].id);
+        assert_eq!(fx.h.remove(lid), None);
+        assert_eq!(fx.h.list().len(), 1);
     }
 
     #[test]

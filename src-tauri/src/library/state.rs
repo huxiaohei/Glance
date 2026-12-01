@@ -579,6 +579,8 @@ impl Worker {
                     }
                 }
                 Loaded::ReadOnly(doc, _) => {
+                    // 已知限制：写盘前别的机器先写出了更新的格式，这里未写出的改动只能丢掉，
+                    // 不能把新格式的字段写丢（记在后续事项）。
                     self.libs[i].items = doc.items;
                     self.set_state(i, LibState::ReadOnly);
                     self.meta[i].dirty = false;
@@ -687,6 +689,7 @@ impl Worker {
                 }
             }
             Loaded::ReadOnly(doc, st) => {
+                // 已知限制：同上，内存里还没写出的改动随之作废。
                 self.libs[i].items = doc.items;
                 self.meta[i].stamp = Some(st);
                 self.set_state(i, LibState::ReadOnly);
@@ -698,13 +701,18 @@ impl Worker {
 
     /// 处理完待补指纹（至多用一半时间）与后台计数，再把脏库全部写出。
     pub fn flush(&mut self, deadline: Instant) {
+        // 用户的改动先写出：补指纹（一个大文件就可能很久）与后台计数都排在后面，
+        // 退出时主线程到期就不等了。
+        self.write_dirty(true);
         let now = Instant::now();
-        let half = now + deadline.saturating_duration_since(now) / 2;
-        while self.has_fp_work() && Instant::now() < half {
+        let span = deadline.saturating_duration_since(now);
+        let fp_until = now + span / 2;
+        while self.has_fp_work() && Instant::now() < fp_until {
             self.fill_fps(1);
         }
+        let count_until = now + span * 3 / 4;
         while self.counting > 0 {
-            let left = deadline.saturating_duration_since(Instant::now());
+            let left = count_until.saturating_duration_since(Instant::now());
             if left.is_zero() {
                 break;
             }
@@ -713,6 +721,7 @@ impl Worker {
                 Err(_) => break,
             }
         }
+        // 补出来的指纹与计数再写一次（剩下的时间够就写完）。
         self.write_dirty(true);
     }
 

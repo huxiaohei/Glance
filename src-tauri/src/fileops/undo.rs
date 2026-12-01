@@ -69,6 +69,24 @@ impl UndoLog {
         }
     }
 
+    /// 同 `extend`，但只在当前记录的种类也是 `kind` 时追加。
+    pub fn extend_kind(&self, token: u64, kind: OpKind, steps: Vec<Step>) -> bool {
+        match self.lock().as_mut() {
+            Some(entry) if entry.token == token && entry.kind == kind => {
+                entry.steps.extend(steps);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// 当前记录是不是这个 token、这种操作。
+    pub fn is_current(&self, token: u64, kind: OpKind) -> bool {
+        self.lock()
+            .as_ref()
+            .is_some_and(|e| e.token == token && e.kind == kind)
+    }
+
     pub fn take(&self) -> Option<UndoEntry> {
         self.lock().take()
     }

@@ -46,11 +46,14 @@ fn resolve_target(sessions: &Sessions, target: AddTarget) -> Result<PathBuf, Lib
     }
 }
 
-/// 把快照记进撤销日志；`extend` 仍是当前记录时追加到那一条。
+/// 把快照记进撤销日志。`extend` 仍是当前的标注记录时追加到那一条；
+/// 这次没有改动而 `extend` 仍是当前的标注记录时沿用它（加标签弹层合成一步撤销靠它）。
 pub(crate) fn remember(undo: &UndoLog, snapshot: Option<u64>, extend: Option<u64>) -> Option<u64> {
-    let n = snapshot?;
+    let Some(n) = snapshot else {
+        return extend.filter(|t| undo.is_current(*t, OpKind::Annotate));
+    };
     if let Some(token) = extend
-        && undo.extend(token, vec![Step::Annot(n)])
+        && undo.extend_kind(token, OpKind::Annotate, vec![Step::Annot(n)])
     {
         return Some(token);
     }
@@ -254,6 +257,23 @@ mod tests {
         });
         assert!(r.is_ok());
         assert_eq!(called, vec!["https://example.com/p"]);
+    }
+
+    #[test]
+    fn remember_keeps_current_token_for_noop_and_only_extends_annotate() {
+        let undo = UndoLog::default();
+        let t1 = remember(&undo, Some(1), None).unwrap();
+        // 没有改动、extend 仍是当前记录：沿用它。
+        assert_eq!(remember(&undo, None, Some(t1)), Some(t1));
+        // 当前记录不是标注：不追加，另记一条。
+        let fs_token = undo
+            .record(OpKind::Move, vec![Step::Trash("a".into())])
+            .unwrap();
+        assert_eq!(remember(&undo, None, Some(fs_token)), None);
+        let t2 = remember(&undo, Some(2), Some(fs_token)).unwrap();
+        assert_ne!(t2, fs_token);
+        let e = undo.take().unwrap();
+        assert_eq!((e.kind, e.steps), (OpKind::Annotate, vec![Step::Annot(2)]));
     }
 
     #[test]
