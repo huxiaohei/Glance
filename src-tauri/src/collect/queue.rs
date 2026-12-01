@@ -44,10 +44,11 @@ pub struct Heartbeat {
     pub browser: String,
 }
 
-/// 写一条记录，文件名 `<ms>-<pid>-<进程内序号>.json`；先写临时文件再改名。
+/// 写一条记录，文件名 `<ms>-<pid>-<进程内序号>.json`（序号补足 6 位，同一毫秒内按名字排序即按
+/// 写入先后）；先写临时文件再改名。
 pub fn write_record(config_dir: &Path, rec: &QueueRecord) -> io::Result<PathBuf> {
     let name = format!(
-        "{}-{}-{}.json",
+        "{}-{}-{:06}.json",
         rec.ms,
         std::process::id(),
         SEQ.fetch_add(1, Ordering::Relaxed)
@@ -57,7 +58,8 @@ pub fn write_record(config_dir: &Path, rec: &QueueRecord) -> io::Result<PathBuf>
     Ok(path)
 }
 
-/// 按文件名排序读出全部记录；解析失败的改名为 `<名>.bad`（已有则原样留着），目录缺失返回空。
+/// 按文件名排序读出全部记录；解析失败的改名为 `<名>.bad`（已有则改为 `<名>.bad-<毫秒>`），
+/// 目录缺失返回空。
 pub fn read_all(config_dir: &Path) -> Vec<(PathBuf, QueueRecord)> {
     let dir = config_dir.join(QUEUE_DIR);
     let Ok(rd) = std::fs::read_dir(&dir) else {
@@ -85,10 +87,18 @@ pub fn read_all(config_dir: &Path) -> Vec<(PathBuf, QueueRecord)> {
 fn retire(p: &Path) {
     let mut bad = p.as_os_str().to_owned();
     bad.push(".bad");
-    let bad = PathBuf::from(bad);
-    if !bad.exists() {
-        let _ = std::fs::rename(p, &bad);
+    let mut to = PathBuf::from(&bad);
+    if to.exists() {
+        let ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis());
+        bad.push(format!("-{ms}"));
+        to = PathBuf::from(bad);
+        if to.exists() {
+            return;
+        }
     }
+    let _ = std::fs::rename(p, &to);
 }
 
 fn http_only(s: &str) -> String {
@@ -201,6 +211,23 @@ mod tests {
         std::fs::write(q.join("g.json.bad"), b"old").unwrap();
         assert!(read_all(d.path()).is_empty());
         assert_eq!(std::fs::read(q.join("g.json.bad")).unwrap(), b"old");
+        assert!(!q.join("g.json").exists());
+        let retired: Vec<_> = std::fs::read_dir(&q)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().starts_with("g.json.bad-"))
+            .collect();
+        assert_eq!(retired.len(), 1);
+        assert_eq!(std::fs::read(retired[0].path()).unwrap(), b"new");
+    }
+
+    #[test]
+    fn record_name_seq_is_zero_padded() {
+        let d = tempfile::tempdir().unwrap();
+        let p = write_record(d.path(), &rec(7)).unwrap();
+        let name = p.file_name().unwrap().to_string_lossy().into_owned();
+        let seq = name.trim_end_matches(".json").rsplit('-').next().unwrap();
+        assert_eq!(seq.len(), 6, "{name}");
     }
 
     #[test]
