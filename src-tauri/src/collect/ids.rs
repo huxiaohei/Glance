@@ -1,0 +1,39 @@
+//! 允许连接收件进程的扩展 ID。
+
+/// 开发用固定 ID：由 `extension/dev-key.txt` 里的公钥推出（SHA-256 前 16 字节，每 4 位换成 a–p）。
+/// 公钥是公开的，任何人都能加载出同一 ID，所以只在调试构建里放行。
+pub const DEV_ID: &str = "gflllkoipfpmgcadjhjbpaelniglpamm";
+/// Chrome 应用商店 ID（上架后填）。
+pub const CHROME_STORE_ID: Option<&str> = None;
+/// Edge 加载项商店 ID（上架后填）。
+pub const EDGE_STORE_ID: Option<&str> = None;
+
+pub fn allowed_origins() -> Vec<String> {
+    #[cfg_attr(not(debug_assertions), allow(unused_mut))]
+    let mut ids: Vec<&str> = [CHROME_STORE_ID, EDGE_STORE_ID]
+        .into_iter()
+        .flatten()
+        .collect();
+    #[cfg(debug_assertions)]
+    ids.push(DEV_ID);
+    ids.into_iter()
+        .map(|id| format!("chrome-extension://{id}/"))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dev_id_shape() {
+        assert_eq!(DEV_ID.len(), 32);
+        assert!(DEV_ID.bytes().all(|b| (b'a'..=b'p').contains(&b)));
+    }
+
+    #[test]
+    fn dev_id_only_in_debug() {
+        let dev = format!("chrome-extension://{DEV_ID}/");
+        assert_eq!(allowed_origins().contains(&dev), cfg!(debug_assertions));
+    }
+}

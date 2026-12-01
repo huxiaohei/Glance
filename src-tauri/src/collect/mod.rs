@@ -5,3 +5,6 @@ pub mod target;
 pub mod env;
 pub mod dedup;
 pub mod queue;
+pub mod b64;
+pub mod ids;
+pub mod host;
