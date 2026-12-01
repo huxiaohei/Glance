@@ -1,6 +1,6 @@
 //! 打开素材库时的核对与按内容认回（设计 7.3 的 1 到 4 步）。
 
-use super::follow::{Disk, Lib, attach_by_content_touched};
+use super::follow::{attach_by_content_touched, Disk, Lib};
 use super::model::{Fingerprint, LibraryId};
 use super::store::purge;
 use std::io::Read;
@@ -36,9 +36,20 @@ pub fn hash_file(path: &Path) -> Option<[u8; 16]> {
         }
         h.update(&buf[..n]);
     }
+    Some(short(&h))
+}
+
+/// 内存字节的指纹，算法与 `hash_file` 相同。
+pub fn hash_bytes(b: &[u8]) -> [u8; 16] {
+    let mut h = blake3::Hasher::new();
+    h.update(b);
+    short(&h)
+}
+
+fn short(h: &blake3::Hasher) -> [u8; 16] {
     let mut out = [0u8; 16];
     out.copy_from_slice(&h.finalize().as_bytes()[..16]);
-    Some(out)
+    out
 }
 
 pub struct RealDisk;
@@ -165,7 +176,7 @@ pub fn check(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::library::model::{LibraryId, RETENTION_MS, Record};
+    use crate::library::model::{LibraryId, Record, RETENTION_MS};
     use std::cell::Cell;
     use std::collections::HashMap;
     use std::path::PathBuf;

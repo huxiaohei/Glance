@@ -3,3 +3,4 @@ pub mod naming;
 pub mod content;
 pub mod target;
 pub mod env;
+pub mod dedup;
