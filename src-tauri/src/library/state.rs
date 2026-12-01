@@ -111,7 +111,8 @@ pub struct Worker {
     pub(super) undo: UndoLog,
     /// `session.json` 的唯一写入方：收集箱计数存在这里。
     pub(super) session_store: Arc<SessionStore>,
-    /// 本次启动的时刻：定时重扫队列时，`ms` 不早于它的记录算运行中新到的。
+    /// 本次启动的时刻（由 `Handle::start` 给，与收件监听用同一个值）：
+    /// 定时重扫队列时，`ms` 不早于它的记录算运行中新到的。
     pub(super) started_ms: i64,
     /// 这次运行里已经记过撤销的队列文件：同一份再应用时不再记。
     pub(super) undo_recorded: HashSet<PathBuf>,
@@ -216,7 +217,8 @@ impl Worker {
             warned: HashSet::new(),
             undo: UndoLog::default(),
             session_store: Arc::new(SessionStore::memory()),
-            started_ms: now_ms(),
+            // 没给启动时刻时（只在测试里直接构造）全部算积压。
+            started_ms: i64::MAX,
             undo_recorded: HashSet::new(),
             pending_new: HashMap::new(),
         }

@@ -52,6 +52,7 @@ impl World {
             Box::new(move |ev| sink.lock().unwrap().push(ev)),
             undo.clone(),
             Arc::new(SessionStore::memory()),
+            0,
         );
         library.add(AddPath::Abs(lib.clone())).unwrap();
         World {

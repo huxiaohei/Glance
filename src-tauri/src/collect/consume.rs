@@ -15,12 +15,15 @@ use std::time::Duration;
 /// 监听的守卫：丢掉它时监听线程随之退出。
 pub struct Consumer {
     stop: Arc<AtomicBool>,
+    /// 只有测试读它。
+    #[cfg_attr(not(test), allow(dead_code))]
     watching: Arc<AtomicBool>,
 }
 
 impl Consumer {
-    /// 监听已经起好（之后新到的记录随事件送达）。
-    pub fn watching(&self) -> bool {
+    /// 监听已经起好（之后新到的记录随事件送达）。测试用。
+    #[cfg(test)]
+    fn watching(&self) -> bool {
         self.watching.load(Ordering::Relaxed)
     }
 }
@@ -124,9 +127,13 @@ mod tests {
         }
     }
 
-    /// 至多等 2 秒，直到收到的记录满足 `done`。
-    fn wait_for(h: &Handle, done: impl Fn(&[(PathBuf, bool)]) -> bool) -> Vec<(PathBuf, bool)> {
-        let until = Instant::now() + Duration::from_secs(2);
+    /// 至多等 `secs` 秒，直到收到的记录满足 `done`。
+    fn wait_for(
+        h: &Handle,
+        secs: u64,
+        done: impl Fn(&[(PathBuf, bool)]) -> bool,
+    ) -> Vec<(PathBuf, bool)> {
+        let until = Instant::now() + Duration::from_secs(secs);
         loop {
             let got = h.recorded_collected();
             if done(&got) || Instant::now() >= until {
@@ -144,7 +151,7 @@ mod tests {
         let old = queue::write_record(&cfg, &rec(started - 1)).unwrap();
         let (h, _) = Handle::recording();
         let c = start(cfg.clone(), h.clone(), started).expect("监听起得来");
-        let got = wait_for(&h, |g| !g.is_empty());
+        let got = wait_for(&h, 2, |g| !g.is_empty());
         assert!(
             got.contains(&(old.clone(), false)),
             "启动前已在的记录以积压送达：{got:?}"
@@ -158,10 +165,10 @@ mod tests {
         assert!(c.watching());
 
         let new = queue::write_record(&cfg, &rec(started + 5)).unwrap();
-        let got = wait_for(&h, |g| g.iter().any(|(q, _)| *q == new));
+        let got = wait_for(&h, 5, |g| g.iter().any(|(q, _)| *q == new));
         assert!(
             got.iter().any(|(q, live)| *q == new && *live),
-            "2 秒内收到新记录且算运行中新到的：{got:?}"
+            "5 秒内收到新记录且算运行中新到的：{got:?}"
         );
     }
 

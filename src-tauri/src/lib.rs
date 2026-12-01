@@ -108,6 +108,7 @@ pub fn run() {
                 }),
                 undo,
                 session_store.clone(),
+                started_ms,
             );
             // 收件进程写下的待登记记录：启动时扫一遍，之后监听。起不来时由工作线程的定时检查兜底。
             if let Some(consumer) = collect::consume::start(config_dir, library.clone(), started_ms)

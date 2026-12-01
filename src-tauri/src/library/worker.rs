@@ -79,6 +79,7 @@ impl Handle {
         emit: Emit,
         undo: UndoLog,
         session: Arc<SessionStore>,
+        started_ms: i64,
     ) -> Handle {
         let (tx, rx) = mpsc::channel();
         let spawned = std::thread::Builder::new()
@@ -94,6 +95,7 @@ impl Handle {
                 );
                 w.undo = undo;
                 w.session_store = session;
+                w.started_ms = started_ms;
                 run(w, rx);
             });
         if spawned.is_err() {
@@ -119,7 +121,8 @@ impl Handle {
     }
 
     /// 记录型入口收到过的待登记记录（队列文件、是否运行中新到的），测试用。
-    pub fn recorded_collected(&self) -> Vec<(PathBuf, bool)> {
+    #[cfg(test)]
+    pub(crate) fn recorded_collected(&self) -> Vec<(PathBuf, bool)> {
         match &self.inner {
             Inner::Rec { collected, .. } => collected.lock().unwrap().clone(),
             Inner::Chan(_) => Vec::new(),
@@ -425,6 +428,8 @@ pub(crate) mod testkit {
         pub events: Arc<Mutex<Vec<LibraryEvent>>>,
         pub undo: UndoLog,
         pub session: Arc<SessionStore>,
+        /// 本次启动的时刻（交给工作线程）。
+        pub started_ms: i64,
         pub h: Handle,
     }
 
@@ -448,6 +453,10 @@ pub(crate) mod testkit {
                 events,
                 undo,
                 session,
+                started_ms: std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_millis() as i64,
                 h: Handle::recording().0,
             };
             fx.h = fx.start(zh);
@@ -465,6 +474,7 @@ pub(crate) mod testkit {
                 Box::new(move |ev| sink.lock().unwrap().push(ev)),
                 self.undo.clone(),
                 self.session.clone(),
+                self.started_ms,
             )
         }
 

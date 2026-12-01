@@ -18,6 +18,8 @@ pub struct CollectedNew {
     pub path: PathBuf,
     pub group: String,
     pub live: bool,
+    /// 记录写下的时刻。
+    pub ms: i64,
     pub lib: LibraryId,
 }
 
@@ -25,6 +27,10 @@ pub struct CollectedNew {
 pub fn is_live(rec: &QueueRecord, started_ms: i64) -> bool {
     rec.ms >= started_ms
 }
+
+/// 运行中收到的图只在写下后这么久之内登记时记撤销；更晚才登记的（库离线、漏了监听）
+/// 不记，免得顶掉用户在这期间做的最近一步。
+pub const UNDO_WINDOW_MS: i64 = 30_000;
 
 /// 记录文件已处理完：删掉。已经不在算成功（另一次送来时删过了）；
 /// 其余失败记一行日志并返回 `false`。
@@ -147,6 +153,7 @@ impl Worker {
                     path: rec.path.clone(),
                     group: rec.group.clone(),
                     live: is_live(&rec, started_ms),
+                    ms: rec.ms,
                     lib: id,
                 });
             }
@@ -204,8 +211,9 @@ impl Worker {
     /// 撤销日志里最新一步仍是同一批时并进去；同一份记录文件这次运行里只记一次
     /// （改动作废后再送来、再应用时不再记）。启动前的积压不记。
     pub fn collected(&mut self, items: Vec<(PathBuf, QueueRecord)>, started_ms: i64) {
+        let now = now_ms();
         for c in self.apply_collected(items, started_ms) {
-            if c.live && self.undo_recorded.insert(c.queue) {
+            if c.live && now - c.ms <= UNDO_WINDOW_MS && self.undo_recorded.insert(c.queue) {
                 self.undo
                     .record_collect(&c.group, vec![Step::Trash(c.path)]);
             }
@@ -928,7 +936,7 @@ mod tests {
             fs::write(lib.join(n), n.as_bytes()).unwrap();
         }
         let cfg = base.join("config");
-        let started = 5_000;
+        let started = now_ms() - 1_000;
         let recs = [
             grouped(RecordKind::New, &lib.join("a.png"), "g", started - 1),
             grouped(RecordKind::New, &lib.join("b.png"), "g", started),
@@ -944,6 +952,28 @@ mod tests {
         w.release_collected(0);
         w.collected(items, started);
         let e = log.take().unwrap();
+        assert_eq!(e.steps, vec![Step::Trash(lib.join("b.png"))]);
+    }
+
+    #[test]
+    fn late_application_records_no_undo() {
+        let (_tmp, base, mut w) = sync_worker();
+        let log = UndoLog::default();
+        w.undo = log.clone();
+        let lib = base.join("lib");
+        fs::write(lib.join("b.png"), b"b").unwrap();
+        let cfg = base.join("config");
+        // 运行中写下、31 秒后才登记（库离线、漏了监听）：不记撤销。
+        let late = grouped(RecordKind::New, &lib.join("a.png"), "g", now_ms() - 31_000);
+        let q = queue::write_record(&cfg, &late).unwrap();
+        w.collected(vec![(q, late)], LIVE);
+        assert!(log.take().is_none());
+        // 5 秒前写下的：照常记一步。
+        let fresh = grouped(RecordKind::New, &lib.join("b.png"), "g", now_ms() - 5_000);
+        let q = queue::write_record(&cfg, &fresh).unwrap();
+        w.collected(vec![(q, fresh)], LIVE);
+        let e = log.take().unwrap();
+        assert_eq!(e.kind, OpKind::Collect);
         assert_eq!(e.steps, vec![Step::Trash(lib.join("b.png"))]);
     }
 
@@ -1088,6 +1118,23 @@ mod tests {
         fs::remove_dir(lib.join("收集箱")).unwrap();
         assert_eq!(fx.h.inbox_path(), Some(lib.join("收集箱")));
         assert!(lib.join("收集箱").is_dir());
+    }
+
+    #[test]
+    fn rescan_uses_started_ms_given_at_start() {
+        let mut fx = Fx::new();
+        // 启动时刻由调用方给（与收件监听同一个值），不是工作线程自己取的。
+        fx.started_ms = now_ms() - 10_000;
+        fx.restart();
+        let lib = fx.dir("lib");
+        fx.h.add(AddPath::Abs(lib.clone())).unwrap();
+        let id = fx.img("lib/a.png", b"a");
+        let r = grouped(RecordKind::New, &lib.join("a.png"), "g", now_ms() - 5_000);
+        queue::write_record(&config(&fx), &r).unwrap();
+        fx.h.poke();
+        assert!(fx.h.get(id).unwrap().source.is_some());
+        let e = fx.undo.take().expect("启动之后写下的记录算运行中新到的");
+        assert_eq!(e.kind, OpKind::Collect);
     }
 
     #[test]
