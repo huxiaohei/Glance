@@ -9,7 +9,7 @@ const MEANINGLESS: [&str; 11] = [
     "original", "large",
 ];
 
-const MAX_BYTES: usize = 200;
+const MAX_BYTES: usize = 240;
 
 /// 能用来伪装文件名的不可见格式字符（方向控制、零宽等）。
 fn is_spoofing(c: char) -> bool {
@@ -173,7 +173,7 @@ mod tests {
             ),
             ("data:image/png;base64,AAAA".into(), "页", "页".into()),
             ("https://x.com/a:b*c?.jpg".into(), "T", "abc".into()),
-            (long, "T", "名".repeat(66)),
+            (long, "T", "名".repeat(80)),
             ("https://x.com/CON.jpg".into(), "T", "CON_".into()),
             ("https://x.com/nul.tar.gz".into(), "T", "nul.tar_".into()),
             ("https://x.com/...hidden.png".into(), "T", "hidden".into()),
@@ -208,7 +208,7 @@ mod tests {
         assert_eq!(clean("CON .x", 10), "CON .x_");
         assert!(!clean("a\u{202E}gpj.exe", 20).contains('\u{202E}'));
         let e = clean(&"😀".repeat(80), 80);
-        assert!(!e.is_empty() && e.len() <= 200);
+        assert!(!e.is_empty() && e.len() <= 240);
         assert_eq!(
             stem_from_url("HTTP://x.com/abc_photo.jpg"),
             Some("abc_photo".to_string())
