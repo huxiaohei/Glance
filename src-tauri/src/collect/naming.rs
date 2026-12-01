@@ -9,8 +9,21 @@ const MEANINGLESS: [&str; 11] = [
     "original", "large",
 ];
 
+const MAX_BYTES: usize = 200;
+
+/// 能用来伪装文件名的不可见格式字符（方向控制、零宽等）。
+fn is_spoofing(c: char) -> bool {
+    matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2064}'
+        | '\u{2066}'..='\u{2069}' | '\u{FEFF}' | '\u{2028}' | '\u{2029}')
+}
+
 fn is_reserved(stem: &str) -> bool {
-    let first = stem.split('.').next().unwrap_or("").to_ascii_uppercase();
+    let first = stem
+        .split('.')
+        .next()
+        .unwrap_or("")
+        .trim_end()
+        .to_ascii_uppercase();
     if RESERVED.contains(&first.as_str()) {
         return true;
     }
@@ -28,10 +41,13 @@ fn trim_edges(s: &str) -> &str {
 pub fn clean(raw: &str, max_chars: usize) -> String {
     let filtered: String = raw
         .chars()
-        .filter(|c| !c.is_control() && !"\\/:*?\"<>|".contains(*c))
+        .filter(|c| !c.is_control() && !is_spoofing(*c) && !"\\/:*?\"<>|".contains(*c))
         .collect();
     let trimmed = trim_edges(&filtered);
-    let cut: String = trimmed.chars().take(max_chars).collect();
+    let mut cut: String = trimmed.chars().take(max_chars).collect();
+    while cut.len() > MAX_BYTES {
+        cut.pop();
+    }
     let mut out = trim_edges(&cut).to_string();
     if is_reserved(&out) {
         out.push('_');
@@ -66,13 +82,15 @@ fn percent_decode(s: &str) -> String {
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;
     while i < b.len() {
-        if b[i] == b'%' && i + 2 < b.len() {
-            let hex = std::str::from_utf8(&b[i + 1..i + 3]).ok();
-            if let Some(v) = hex.and_then(|h| u8::from_str_radix(h, 16).ok()) {
-                out.push(v);
-                i += 3;
-                continue;
-            }
+        if b[i] == b'%'
+            && i + 2 < b.len()
+            && b[i + 1].is_ascii_hexdigit()
+            && b[i + 2].is_ascii_hexdigit()
+        {
+            let h = std::str::from_utf8(&b[i + 1..i + 3]).unwrap_or("00");
+            out.push(u8::from_str_radix(h, 16).unwrap_or(0));
+            i += 3;
+            continue;
         }
         out.push(b[i]);
         i += 1;
@@ -155,7 +173,7 @@ mod tests {
             ),
             ("data:image/png;base64,AAAA".into(), "页", "页".into()),
             ("https://x.com/a:b*c?.jpg".into(), "T", "abc".into()),
-            (long, "T", "名".repeat(80)),
+            (long, "T", "名".repeat(66)),
             ("https://x.com/CON.jpg".into(), "T", "CON_".into()),
             ("https://x.com/nul.tar.gz".into(), "T", "nul.tar_".into()),
             ("https://x.com/...hidden.png".into(), "T", "hidden".into()),
@@ -186,6 +204,15 @@ mod tests {
         assert_eq!(clean("com0", 10), "com0");
         assert_eq!(clean(" .a. ", 10), "a");
         assert_eq!(clean("abc.def", 4), "abc");
+        assert_eq!(clean("***", 10), "");
+        assert_eq!(clean("CON .x", 10), "CON .x_");
+        assert!(!clean("a\u{202E}gpj.exe", 20).contains('\u{202E}'));
+        let e = clean(&"😀".repeat(80), 80);
+        assert!(!e.is_empty() && e.len() <= 200);
+        assert_eq!(
+            stem_from_url("HTTP://x.com/abc_photo.jpg"),
+            Some("abc_photo".to_string())
+        );
     }
 
     #[test]
@@ -194,5 +221,6 @@ mod tests {
         assert_eq!(percent_decode("a%2"), "a%2");
         assert_eq!(percent_decode("%zz"), "%zz");
         assert_eq!(percent_decode("a%20b"), "a b");
+        assert_eq!(percent_decode("%+f"), "%+f");
     }
 }
