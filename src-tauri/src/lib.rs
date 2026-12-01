@@ -8,6 +8,7 @@ pub mod decode;
 mod dragout;
 pub mod edit;
 pub mod fileops;
+pub mod library;
 #[cfg(debug_assertions)]
 mod lab;
 #[cfg(target_os = "macos")]
