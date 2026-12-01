@@ -93,12 +93,14 @@ export function installDropZone(
 
   doc.addEventListener("dragstart", onStart, true);
   doc.addEventListener("dragend", hide, true);
+  doc.addEventListener("drop", hide); // 拖动源被页面移除时收不到 dragend
   doc.addEventListener("dragleave", onLeave, true);
   doc.addEventListener("keydown", onKey, true);
   return () => {
     hide();
     doc.removeEventListener("dragstart", onStart, true);
     doc.removeEventListener("dragend", hide, true);
+    doc.removeEventListener("drop", hide);
     doc.removeEventListener("dragleave", onLeave, true);
     doc.removeEventListener("keydown", onKey, true);
   };

@@ -1,5 +1,7 @@
 // 页面脚本：单文件 IIFE。子框架只响应取图（blob: 图片只有它自己的框架取得到）；界面只在顶层框架挂。
+import { MAX_BYTES, readCapped } from "../background/fetchImage";
 import { toBase64 } from "../shared/base64";
+import { newGroupId } from "../shared/groupId";
 import type { CollectMsg, DirsMsg, FetchMsg, FetchReply, PickMsg, StateMsg, StateReply, ToastMsg } from "../shared/messages";
 import { targetLabel, type Target } from "../shared/targets";
 import { installDropZone } from "./dropZone";
@@ -12,9 +14,12 @@ const isTop = window === window.top;
 
 async function fetchHere(url: string): Promise<FetchReply> {
   try {
-    const res = await fetch(url);
+    // 页面自己的 fetch：同源带 cookie，跨源受 CORS 限制，显式写上 same-origin 以免误会
+    const res = await fetch(url, { credentials: "same-origin" });
     if (!res.ok) return { ok: false };
-    return { ok: true, data: toBase64(new Uint8Array(await res.arrayBuffer())) };
+    const len = Number(res.headers.get("content-length"));
+    if (Number.isFinite(len) && len > MAX_BYTES) return { ok: false };
+    return { ok: true, data: toBase64(await readCapped(res, MAX_BYTES)) };
   } catch {
     return { ok: false };
   }
@@ -27,7 +32,7 @@ function collect(src: string, target: Target) {
     type: "glance:collect",
     items: [{ src }],
     target,
-    group: crypto.randomUUID(),
+    group: newGroupId(),
     pageUrl: location.href,
     title: document.title,
   };
@@ -52,7 +57,10 @@ chrome.runtime.onMessage.addListener((m: FetchMsg | ToastMsg | PickMsg, _sender,
       void (async () => {
         try {
           const s = await ask<StateReply>({ type: "glance:state" });
-          if (!s?.hello) return;
+          if (!s?.hello) {
+            showToast(mountHost(), msg("err_noHost"), undefined, "error");
+            return;
+          }
           const dirs = async (lib: string, rel: string) => {
             const r = await ask<{ ok: boolean; dirs?: string[] }>({ type: "glance:dirs", lib, rel });
             return r?.ok && r.dirs ? r.dirs : [];

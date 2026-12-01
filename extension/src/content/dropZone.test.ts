@@ -27,7 +27,9 @@ describe("installDropZone", () => {
     document.getElementById("i")!.dispatchEvent(new Event("dragstart", { bubbles: true }));
     await flush();
     expect(items()).toHaveLength(3);
-    items()[1].dispatchEvent(new Event("drop", { bubbles: true, cancelable: true }));
+    const ev = new Event("drop", { bubbles: true, cancelable: true });
+    items()[1].dispatchEvent(ev);
+    expect(ev.defaultPrevented).toBe(true);
     expect(onDrop).toHaveBeenCalledWith("https://x.test/a.png", targets[1]);
     expect(items()).toHaveLength(0);
   });
@@ -60,5 +62,25 @@ describe("installDropZone", () => {
     document.getElementById("p")!.dispatchEvent(new Event("dragstart", { bubbles: true }));
     await flush();
     expect(items()).toHaveLength(0);
+  });
+
+  it("collapses when the pointer leaves the window", async () => {
+    document.getElementById("i")!.dispatchEvent(new Event("dragstart", { bubbles: true }));
+    await flush();
+    const ev = new Event("dragleave", { bubbles: true }) as any;
+    ev.relatedTarget = null;
+    ev.clientX = -1;
+    ev.clientY = 50;
+    document.body.dispatchEvent(ev);
+    expect(items()).toHaveLength(0);
+    expect(onDrop).not.toHaveBeenCalled();
+  });
+
+  it("collapses on a drop elsewhere in the page", async () => {
+    document.getElementById("i")!.dispatchEvent(new Event("dragstart", { bubbles: true }));
+    await flush();
+    document.getElementById("p")!.dispatchEvent(new Event("drop", { bubbles: true }));
+    expect(items()).toHaveLength(0);
+    expect(onDrop).not.toHaveBeenCalled();
   });
 });

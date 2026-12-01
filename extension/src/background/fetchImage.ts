@@ -49,7 +49,7 @@ async function viaPage(src: string, tabId: number, frameId: number, max: number)
 }
 
 /** 按流读取，累计超过上限立刻取消并报 tooLarge，不先把整个响应读进内存。 */
-async function readCapped(res: Response, max: number): Promise<Uint8Array> {
+export async function readCapped(res: Response, max: number): Promise<Uint8Array> {
   if (!res.body) return checked(new Uint8Array(await res.arrayBuffer()), max);
   const reader = res.body.getReader();
   const parts: Uint8Array[] = [];

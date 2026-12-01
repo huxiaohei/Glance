@@ -1,6 +1,7 @@
 import type { Hello } from "../shared/proto";
 import type { Target } from "../shared/targets";
 
+const open = new WeakMap<ShadowRoot, () => void>();
 const msg = (k: string) => chrome.i18n.getMessage(k);
 
 /** 目录选择框：素材库列表 → 逐层进入子目录 → “收进这里”。Esc 或点外面返回 `null`。 */
@@ -9,6 +10,7 @@ export function openPicker(
   hello: Hello,
   listDirs: (lib: string, rel: string) => Promise<string[]>,
 ): Promise<Target | null> {
+  open.get(root)?.(); // 已有一个在开着：先关掉（它返回 null），不叠加
   return new Promise((resolve) => {
     const backdrop = document.createElement("div");
     backdrop.className = "backdrop";
@@ -25,6 +27,7 @@ export function openPicker(
     const finish = (t: Target | null) => {
       if (done) return;
       done = true;
+      if (open.get(root) === cancelSelf) open.delete(root);
       document.removeEventListener("keydown", onKey, true);
       backdrop.remove();
       resolve(t);
@@ -35,6 +38,8 @@ export function openPicker(
         finish(null);
       }
     };
+    const cancelSelf = () => finish(null);
+    open.set(root, cancelSelf);
     document.addEventListener("keydown", onKey, true);
     backdrop.addEventListener("mousedown", (e) => {
       if (e.target === backdrop) finish(null);
