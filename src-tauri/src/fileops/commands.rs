@@ -156,8 +156,12 @@ pub fn fs_copy(
 }
 
 #[tauri::command(async)]
-pub fn fs_undo(sessions: State<'_, Sessions>, undo: State<'_, UndoLog>) -> UndoReport {
-    run_undo(&sessions, &undo)
+pub fn fs_undo(
+    sessions: State<'_, Sessions>,
+    undo: State<'_, UndoLog>,
+    library: State<'_, crate::library::Handle>,
+) -> UndoReport {
+    run_undo(&sessions, &undo, &library)
 }
 
 #[tauri::command(async)]
@@ -262,7 +266,11 @@ pub fn run_transfer(
     )
 }
 
-pub fn run_undo(sessions: &Sessions, undo: &UndoLog) -> UndoReport {
+pub fn run_undo(
+    sessions: &Sessions,
+    undo: &UndoLog,
+    library: &crate::library::Handle,
+) -> UndoReport {
     let Some(entry) = undo.take() else {
         return UndoReport {
             kind: None,
@@ -270,22 +278,42 @@ pub fn run_undo(sessions: &Sessions, undo: &UndoLog) -> UndoReport {
             failed: Vec::new(),
         };
     };
-    let outcome = ops::undo(&entry.steps);
+    let is_annot = |s: &Step| matches!(s, Step::Annot(_) | Step::LibraryReAdd(_));
+    let (annot, files): (Vec<Step>, Vec<Step>) = entry.steps.into_iter().partition(is_annot);
+    let outcome = ops::undo(&files);
     send_hints(sessions, outcome.hints);
+    let mut done = outcome.done;
+    let mut failed: Vec<UndoFailure> = outcome
+        .failed
+        .into_iter()
+        .map(|(path, code)| UndoFailure {
+            name: path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            code,
+        })
+        .collect();
+    // 与 ops::undo 一样倒序：“移除素材库”先登记回来，再还原快照。
+    for step in annot.iter().rev() {
+        let ok = match step {
+            Step::Annot(n) => library.undo_annot(*n).is_ok(),
+            Step::LibraryReAdd(n) => library.re_add(*n),
+            _ => continue,
+        };
+        if ok {
+            done += 1;
+        } else {
+            failed.push(UndoFailure {
+                name: String::new(),
+                code: FsError::Other,
+            });
+        }
+    }
     UndoReport {
         kind: Some(entry.kind),
-        done: outcome.done,
-        failed: outcome
-            .failed
-            .into_iter()
-            .map(|(path, code)| UndoFailure {
-                name: path
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_default(),
-                code,
-            })
-            .collect(),
+        done,
+        failed,
     }
 }
 
@@ -317,7 +345,7 @@ pub(super) fn resolve_dest(
 
 /// 根目录下已存在的相对目录。每一段必须恰好是一个普通名字（空段、`.`、`..`、带根或盘符的都不行）；
 /// 不新建目录，也不做规范化（根目录本身已是规范路径）。
-fn resolve_rel_dir(root: &Path, dir: &str) -> Result<PathBuf, FsError> {
+pub(crate) fn resolve_rel_dir(root: &Path, dir: &str) -> Result<PathBuf, FsError> {
     if dir.is_empty() {
         return Ok(root.to_path_buf());
     }
@@ -465,6 +493,7 @@ mod tests {
         sessions: Sessions,
         undo: UndoLog,
         recents: RecentTargets,
+        library: crate::library::Handle,
         rx: Option<Receiver<SessionMsg>>,
     }
 
@@ -489,6 +518,7 @@ mod tests {
                 sessions: Sessions::default(),
                 undo: UndoLog::default(),
                 recents: RecentTargets::new(Arc::new(SessionStore::memory())),
+                library: crate::library::Handle::recording().0,
                 rx: None,
             }
         }
@@ -545,6 +575,27 @@ mod tests {
 
     fn fail(id: u32, code: FsError) -> Failure {
         Failure { id, code }
+    }
+
+    #[test]
+    fn undo_annot_step_calls_library() {
+        let w = World::new();
+        w.undo.record(OpKind::Annotate, vec![Step::Annot(7)]);
+        let undone = run_undo(&w.sessions, &w.undo, &w.library);
+        assert_eq!(w.library.recorded_undos(), vec![7]);
+        // 记录型入口不保存快照，还原算失败：名字为空、错误码 Other。
+        assert_eq!(
+            undone,
+            UndoReport {
+                kind: Some(OpKind::Annotate),
+                done: 0,
+                failed: vec![UndoFailure {
+                    name: String::new(),
+                    code: FsError::Other
+                }]
+            }
+        );
+        assert!(w.hints().is_empty());
     }
 
     #[test]
@@ -663,7 +714,7 @@ mod tests {
         assert_eq!(second.token, Some(token));
         assert_eq!(fs::read(dest.join("b (2).png")).unwrap(), b"b");
 
-        let undone = run_undo(&w.sessions, &w.undo);
+        let undone = run_undo(&w.sessions, &w.undo, &w.library);
         assert_eq!(
             undone,
             UndoReport {
@@ -698,7 +749,7 @@ mod tests {
         assert_ne!(fresh, stale);
 
         // 只撤回第二批。
-        let undone = run_undo(&w.sessions, &w.undo);
+        let undone = run_undo(&w.sessions, &w.undo, &w.library);
         assert_eq!(
             undone,
             UndoReport {
@@ -731,7 +782,7 @@ mod tests {
         assert_eq!(fs::read(made.join("a.png")).unwrap(), b"a");
         assert_eq!(w.recents.list(), vec![made_str]);
 
-        let undone = run_undo(&w.sessions, &w.undo);
+        let undone = run_undo(&w.sessions, &w.undo, &w.library);
         assert_eq!(
             undone,
             UndoReport {
@@ -804,7 +855,7 @@ mod tests {
             }]]
         );
 
-        let undone = run_undo(&w.sessions, &w.undo);
+        let undone = run_undo(&w.sessions, &w.undo, &w.library);
         assert_eq!(undone.done, 1);
         assert!(undone.failed.is_empty());
         assert_eq!(fs::read(w.root().join("a.png")).unwrap(), b"a");
@@ -926,7 +977,7 @@ mod tests {
         let a = w.file("sub/a.png", b"a");
         w.mv(&[a], rel(""), Conflict::Skip, None);
 
-        let undone = run_undo(&w.sessions, &w.undo);
+        let undone = run_undo(&w.sessions, &w.undo, &w.library);
         assert_eq!(undone.kind, Some(OpKind::Move));
         assert_eq!(undone.failed, vec![]);
         assert_eq!(fs::read(w.root().join("sub/a.png")).unwrap(), b"a");
@@ -999,7 +1050,7 @@ mod tests {
     fn undo_with_nothing_to_undo_reports_no_kind() {
         let w = World::new();
         assert_eq!(
-            run_undo(&w.sessions, &w.undo),
+            run_undo(&w.sessions, &w.undo, &w.library),
             UndoReport {
                 kind: None,
                 done: 0,
@@ -1017,7 +1068,7 @@ mod tests {
         w.hints();
         fs::remove_file(w.root().join("b.png")).unwrap();
 
-        let undone = run_undo(&w.sessions, &w.undo);
+        let undone = run_undo(&w.sessions, &w.undo, &w.library);
         assert_eq!(
             undone,
             UndoReport {
@@ -1030,7 +1081,7 @@ mod tests {
             }
         );
         assert!(w.hints().is_empty());
-        assert_eq!(run_undo(&w.sessions, &w.undo).kind, None);
+        assert_eq!(run_undo(&w.sessions, &w.undo, &w.library).kind, None);
     }
 
     #[test]
@@ -1039,7 +1090,7 @@ mod tests {
         let a = w.file("a.png", b"a");
         run_rename(&w.registry, &w.sessions, &w.undo, a, "b.png");
         w.hints();
-        run_undo(&w.sessions, &w.undo);
+        run_undo(&w.sessions, &w.undo, &w.library);
         assert_eq!(
             w.hints(),
             vec![vec![FsHint::Renamed {

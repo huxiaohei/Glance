@@ -1,0 +1,827 @@
+//! 唯一的标注工作线程 `glance-library`（设计 6.1）与对外的 `Handle`。
+
+use super::follow::Change;
+use super::model::LibraryId;
+use super::paths::LibError;
+use super::types::*;
+use crate::catalog::reconcile::FsHint;
+use crate::catalog::registry::{FileId, Registry};
+use std::path::PathBuf;
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+pub type Emit = Box<dyn Fn(LibraryEvent) + Send>;
+
+pub(super) enum Msg {
+    Notify(Vec<Change>),
+    Hints(Vec<FsHint>),
+    SessionOpened {
+        generation: u32,
+        root: PathBuf,
+        known: Vec<(u32, PathBuf)>,
+    },
+    UndoAnnot(u64, Sender<Result<usize, ()>>),
+    ReAdd(u64, Sender<bool>),
+    Flush(Instant, Sender<()>),
+    List(Sender<Vec<LibraryInfo>>),
+    Add(AddPath, Sender<Result<LibraryInfo, LibError>>),
+    Remove(LibraryId, Sender<Option<u64>>),
+    SetDefault(LibraryId, Sender<()>),
+    Get(FileId, Sender<Option<AnnotFull>>),
+    Edit(Vec<FileId>, EditOp, Sender<EditResult>),
+    Tags(Option<LibraryId>, Sender<Vec<TagInfo>>),
+    TagRename(String, String, Sender<TagOpResult>),
+    TagDelete(String, Sender<TagOpResult>),
+    Poke,
+}
+
+#[derive(Clone)]
+enum Inner {
+    Chan(Sender<Msg>),
+    Rec {
+        changes: Arc<Mutex<Vec<Change>>>,
+        undos: Arc<Mutex<Vec<u64>>>,
+    },
+}
+
+/// 工作线程的入口；Tauri 托管它。测试可用 `recording()` 得到只记录不处理的版本。
+#[derive(Clone)]
+pub struct Handle {
+    inner: Inner,
+}
+
+impl Handle {
+    pub fn start(
+        config_dir: PathBuf,
+        home: PathBuf,
+        extra_forbidden: Vec<PathBuf>,
+        registry: Arc<Registry>,
+        lang_is_zh: bool,
+        emit: Emit,
+    ) -> Handle {
+        let (tx, rx) = mpsc::channel();
+        let spawned = std::thread::Builder::new()
+            .name("glance-library".into())
+            .spawn(move || {
+                let w = super::state::Worker::new(
+                    config_dir,
+                    home,
+                    extra_forbidden,
+                    registry,
+                    lang_is_zh,
+                    emit,
+                );
+                run(w, rx);
+            });
+        if spawned.is_err() {
+            // 线程起不来：返回一个什么也不做的入口，命令一律得到中性的结果。
+            return Self::recording().0;
+        }
+        Handle {
+            inner: Inner::Chan(tx),
+        }
+    }
+
+    /// 只记录 `notify` 的内容（与 `undo_annot` 的编号），其余请求立刻返回中性的值。
+    pub fn recording() -> (Handle, Arc<Mutex<Vec<Change>>>) {
+        let changes = Arc::new(Mutex::new(Vec::new()));
+        let h = Handle {
+            inner: Inner::Rec {
+                changes: changes.clone(),
+                undos: Arc::new(Mutex::new(Vec::new())),
+            },
+        };
+        (h, changes)
+    }
+
+    /// 记录型入口收到过的 `undo_annot` 编号（测试用）。
+    #[cfg(test)]
+    pub(crate) fn recorded_undos(&self) -> Vec<u64> {
+        match &self.inner {
+            Inner::Rec { undos, .. } => undos.lock().unwrap().clone(),
+            Inner::Chan(_) => Vec::new(),
+        }
+    }
+
+    fn send(&self, msg: Msg) {
+        if let Inner::Chan(tx) = &self.inner {
+            let _ = tx.send(msg);
+        }
+    }
+
+    /// 发消息并等回信；记录型入口或线程已退出时返回 `fallback`。
+    fn ask<T>(&self, make: impl FnOnce(Sender<T>) -> Msg, fallback: T) -> T {
+        let Inner::Chan(tx) = &self.inner else {
+            return fallback;
+        };
+        let (rtx, rrx) = mpsc::channel();
+        if tx.send(make(rtx)).is_err() {
+            return fallback;
+        }
+        rrx.recv().unwrap_or(fallback)
+    }
+
+    /// 不等回信。
+    pub fn notify(&self, changes: Vec<Change>) {
+        if changes.is_empty() {
+            return;
+        }
+        match &self.inner {
+            Inner::Rec { changes: rec, .. } => rec.lock().unwrap().extend(changes),
+            Inner::Chan(_) => self.send(Msg::Notify(changes)),
+        }
+    }
+
+    /// 监听器转来的路径提示（任务 8 在工作线程里把它们换成 `Change`）。
+    pub fn hints(&self, hints: Vec<FsHint>) {
+        if !hints.is_empty() {
+            self.send(Msg::Hints(hints));
+        }
+    }
+
+    /// 打开目录后记下当前会话（任务 8 补上全量的 `annots` 与 `rootLibs`）。
+    pub fn session_opened(&self, generation: u32, root: PathBuf, known: Vec<(u32, PathBuf)>) {
+        self.send(Msg::SessionOpened {
+            generation,
+            root,
+            known,
+        });
+    }
+
+    /// 还原快照；返回还原的键数，快照已不在时 `Err(())`。
+    #[allow(clippy::result_unit_err)] // 接口按计划定：调用方只关心成没成。
+    pub fn undo_annot(&self, snapshot: u64) -> Result<usize, ()> {
+        if let Inner::Rec { undos, .. } = &self.inner {
+            undos.lock().unwrap().push(snapshot);
+            return Err(());
+        }
+        self.ask(|r| Msg::UndoAnnot(snapshot, r), Err(()))
+    }
+
+    /// 把“移除素材库”快照里的库重新登记。
+    pub fn re_add(&self, snapshot: u64) -> bool {
+        self.ask(|r| Msg::ReAdd(snapshot, r), false)
+    }
+
+    /// 把待补的指纹、后台计数与未写出的改动处理完，最多等 `timeout`。
+    pub fn flush(&self, timeout: Duration) {
+        let Inner::Chan(tx) = &self.inner else {
+            return;
+        };
+        let (rtx, rrx) = mpsc::channel();
+        if tx.send(Msg::Flush(Instant::now() + timeout, rtx)).is_ok() {
+            let _ = rrx.recv_timeout(timeout + Duration::from_millis(200));
+        }
+    }
+
+    pub fn list(&self) -> Vec<LibraryInfo> {
+        self.ask(Msg::List, Vec::new())
+    }
+
+    pub fn add(&self, target: AddPath) -> Result<LibraryInfo, LibError> {
+        self.ask(|r| Msg::Add(target, r), Err(LibError::Unavailable))
+    }
+
+    /// 返回快照号（供 `Step::Annot` 与 `Step::LibraryReAdd`）。
+    pub fn remove(&self, id: LibraryId) -> Option<u64> {
+        self.ask(|r| Msg::Remove(id, r), None)
+    }
+
+    pub fn set_default(&self, id: LibraryId) {
+        self.ask(|r| Msg::SetDefault(id, r), ())
+    }
+
+    pub fn get(&self, id: FileId) -> Option<AnnotFull> {
+        self.ask(|r| Msg::Get(id, r), None)
+    }
+
+    pub fn edit(&self, ids: Vec<FileId>, op: EditOp) -> EditResult {
+        self.ask(|r| Msg::Edit(ids, op, r), EditResult::default())
+    }
+
+    pub fn tags(&self, lib: Option<LibraryId>) -> Vec<TagInfo> {
+        self.ask(|r| Msg::Tags(lib, r), Vec::new())
+    }
+
+    pub fn tag_rename(&self, from: String, to: String) -> TagOpResult {
+        self.ask(|r| Msg::TagRename(from, to, r), TagOpResult::default())
+    }
+
+    pub fn tag_delete(&self, name: String) -> TagOpResult {
+        self.ask(|r| Msg::TagDelete(name, r), TagOpResult::default())
+    }
+
+    pub fn poke(&self) {
+        self.send(Msg::Poke);
+    }
+}
+
+/// 收件口轮询周期：驱动写盘防抖与定时外部检查。
+const TICK: Duration = Duration::from_millis(250);
+
+fn run(mut w: super::state::Worker, rx: Receiver<Msg>) {
+    w.load_all();
+    loop {
+        let wait = if w.has_fp_work() {
+            Duration::ZERO
+        } else {
+            TICK
+        };
+        match rx.recv_timeout(wait) {
+            Ok(msg) => handle(&mut w, msg),
+            Err(RecvTimeoutError::Timeout) => w.fill_fps(super::state::FP_BATCH),
+            Err(RecvTimeoutError::Disconnected) => {
+                w.write_dirty(true);
+                return;
+            }
+        }
+        w.tick();
+    }
+}
+
+fn handle(w: &mut super::state::Worker, msg: Msg) {
+    match msg {
+        Msg::Notify(changes) => w.notify(&changes),
+        Msg::Hints(hints) => w.hints(hints),
+        Msg::SessionOpened {
+            generation,
+            root,
+            known,
+        } => w.session_opened(generation, root, known),
+        Msg::UndoAnnot(n, r) => {
+            let _ = r.send(w.undo_annot(n));
+        }
+        Msg::ReAdd(n, r) => {
+            let _ = r.send(w.re_add(n));
+        }
+        Msg::Flush(deadline, r) => {
+            w.flush(deadline);
+            let _ = r.send(());
+        }
+        Msg::List(r) => {
+            let _ = r.send(w.infos());
+        }
+        Msg::Add(AddPath::Abs(p), r) => {
+            let _ = r.send(w.add(p));
+        }
+        Msg::Remove(id, r) => {
+            let _ = r.send(w.remove(id));
+        }
+        Msg::SetDefault(id, r) => {
+            w.set_default(id);
+            let _ = r.send(());
+        }
+        Msg::Get(id, r) => {
+            let _ = r.send(w.get(id));
+        }
+        Msg::Edit(ids, op, r) => {
+            let _ = r.send(w.edit(&ids, &op));
+        }
+        Msg::Tags(lib, r) => {
+            let _ = r.send(w.tags(lib));
+        }
+        Msg::TagRename(from, to, r) => {
+            let _ = r.send(w.tag_rename(&from, &to));
+        }
+        Msg::TagDelete(name, r) => {
+            let _ = r.send(w.tag_delete(&name));
+        }
+        Msg::Poke => w.external_check(),
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod testkit {
+    use super::*;
+    use crate::library::model::Items;
+    use crate::library::store;
+    use std::fs;
+    use std::path::Path;
+
+    /// 临时目录里的一个工作线程：`base` 是规范化后的根，配置目录与“主目录”都在它下面。
+    pub(crate) struct Fx {
+        pub _tmp: tempfile::TempDir,
+        pub base: PathBuf,
+        pub registry: Arc<Registry>,
+        pub events: Arc<Mutex<Vec<LibraryEvent>>>,
+        pub h: Handle,
+    }
+
+    impl Fx {
+        pub fn new() -> Self {
+            Self::with_lang(true)
+        }
+
+        pub fn with_lang(zh: bool) -> Self {
+            let tmp = tempfile::tempdir().unwrap();
+            let base = fs::canonicalize(tmp.path()).unwrap();
+            fs::create_dir_all(base.join("home")).unwrap();
+            let registry = Arc::new(Registry::default());
+            let events = Arc::new(Mutex::new(Vec::new()));
+            let h = Self::start(&base, &registry, &events, zh);
+            Fx {
+                _tmp: tmp,
+                base,
+                registry,
+                events,
+                h,
+            }
+        }
+
+        fn start(
+            base: &Path,
+            registry: &Arc<Registry>,
+            events: &Arc<Mutex<Vec<LibraryEvent>>>,
+            zh: bool,
+        ) -> Handle {
+            let sink = events.clone();
+            Handle::start(
+                base.join("config"),
+                base.join("home"),
+                vec![base.join("config")],
+                registry.clone(),
+                zh,
+                Box::new(move |ev| sink.lock().unwrap().push(ev)),
+            )
+        }
+
+        /// 新起一个读同一配置目录的工作线程（模拟重启）。
+        pub fn restart(&mut self) {
+            self.h.flush(Duration::from_secs(2));
+            self.h = Self::start(&self.base, &self.registry, &self.events, true);
+        }
+
+        pub fn dir(&self, rel: &str) -> PathBuf {
+            let p = self.base.join(rel);
+            fs::create_dir_all(&p).unwrap();
+            p
+        }
+
+        pub fn img(&self, rel: &str, bytes: &[u8]) -> FileId {
+            let p = self.base.join(rel);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(&p, bytes).unwrap();
+            self.registry.register(&p)
+        }
+
+        pub fn items(&self, lib: &Path) -> Items {
+            let bytes = fs::read(lib.join(".glance").join(store::FILE)).unwrap();
+            store::parse(&bytes).unwrap().items
+        }
+
+        pub fn events(&self) -> Vec<LibraryEvent> {
+            self.events.lock().unwrap().clone()
+        }
+
+        pub fn tag(&self, ids: &[FileId], add: &[&str]) -> EditResult {
+            self.h.edit(
+                ids.to_vec(),
+                EditOp::Tags {
+                    add: add.iter().map(|s| s.to_string()).collect(),
+                    remove: Vec::new(),
+                },
+            )
+        }
+
+        pub fn tags_of(&self, id: FileId) -> Vec<String> {
+            self.h.get(id).map(|a| a.tags).unwrap_or_default()
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::testkit::Fx;
+    use super::*;
+    use crate::library::model::{Items, Record};
+    use crate::library::store::{self, Doc};
+    use std::fs;
+
+    const SEC2: Duration = Duration::from_secs(2);
+
+    fn now_ms() -> i64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as i64
+    }
+
+    #[test]
+    fn add_tag_writes_after_debounce() {
+        let fx = Fx::new();
+        let lib = fx.dir("lib");
+        let id = fx.img("lib/a.png", b"aaa");
+        fx.h.add(AddPath::Abs(lib.clone())).unwrap();
+        let r = fx.tag(&[id], &["角色"]);
+        assert_eq!(r.done, 1);
+        assert!(r.snapshot.is_some());
+        let main = lib.join(".glance").join(store::FILE);
+        assert!(fs::read_to_string(&main).map_or(true, |s| !s.contains("角色")));
+        fx.h.flush(SEC2);
+        assert_eq!(fx.items(&lib)["a.png"].tags, vec!["角色"]);
+    }
+
+    #[test]
+    fn undo_snapshot_restores_previous() {
+        let fx = Fx::new();
+        let lib = fx.dir("lib");
+        let id = fx.img("lib/a.png", b"a");
+        fx.h.add(AddPath::Abs(lib.clone())).unwrap();
+        let n = fx.tag(&[id], &["x"]).snapshot.unwrap();
+        assert_eq!(fx.tags_of(id), vec!["x"]);
+        assert_eq!(fx.h.undo_annot(n), Ok(1));
+        assert!(fx.tags_of(id).is_empty());
+        fx.h.flush(SEC2);
+        let items = fx.items(&lib);
+        assert!(items.get("a.png").is_none_or(|r| !r.has_content()));
+    }
+
+    #[test]
+    fn only_last_four_snapshots_kept() {
+        let fx = Fx::new();
+        let lib = fx.dir("lib");
+        let id = fx.img("lib/a.png", b"a");
+        fx.h.add(AddPath::Abs(lib)).unwrap();
+        let snaps: Vec<u64> = (0..5)
+            .map(|i| fx.tag(&[id], &[&format!("t{i}")]).snapshot.unwrap())
+            .collect();
+        assert_eq!(fx.h.undo_annot(snaps[0]), Err(()));
+        assert_eq!(fx.h.undo_annot(snaps[4]), Ok(1));
+        assert_eq!(fx.tags_of(id), vec!["t0", "t1", "t2", "t3"]);
+    }
+
+    #[test]
+    fn external_change_is_merged_before_write() {
+        let fx = Fx::new();
+        let lib = fx.dir("lib");
+        let a = fx.img("lib/a.png", b"a");
+        let b = fx.img("lib/b.png", b"bb");
+        fx.h.add(AddPath::Abs(lib.clone())).unwrap();
+        fx.tag(&[a], &["甲"]);
+        fx.h.flush(SEC2);
+
+        let main = lib.join(".glance").join(store::FILE);
+        let mut doc = store::parse(&fs::read(&main).unwrap()).unwrap();
+        doc.items.insert(
+            "x.png".into(),
+            Record {
+                t: now_ms() + 100_000,
+                tags: vec!["外部".into()],
+                ..Default::default()
+            },
+        );
+        fs::write(&main, store::to_json(&doc)).unwrap();
+
+        fx.tag(&[b], &["乙"]);
+        fx.h.flush(SEC2);
+        let items = fx.items(&lib);
+        assert_eq!(items["a.png"].tags, vec!["甲"]);
+        assert_eq!(items["b.png"].tags, vec!["乙"]);
+        assert_eq!(items["x.png"].tags, vec!["外部"]);
+    }
+
+    #[test]
+    fn conflict_copy_is_merged_and_retired() {
+        let fx = Fx::new();
+        let lib = fx.dir("lib");
+        let c = fx.img("lib/c.png", b"c");
+        let info = fx.h.add(AddPath::Abs(lib.clone())).unwrap();
+        let glance = lib.join(".glance");
+        let mut items = Items::new();
+        items.insert(
+            "c.png".into(),
+            Record {
+                t: now_ms(),
+                tags: vec!["冲突".into()],
+                ..Default::default()
+            },
+        );
+        let doc = Doc {
+            format: store::FORMAT,
+            uid: "other".into(),
+            items,
+        };
+        fs::write(glance.join("annotations (1).json"), store::to_json(&doc)).unwrap();
+
+        fx.h.poke();
+        fx.h.flush(SEC2);
+        assert_eq!(fx.tags_of(c), vec!["冲突"]);
+        assert!(!glance.join("annotations (1).json").exists());
+        assert!(glance.join("merged-annotations (1).json").exists());
+        assert_eq!(fx.items(&lib)["c.png"].tags, vec!["冲突"]);
+        assert!(fx.events().contains(&LibraryEvent::Notice {
+            code: NoticeCode::Merged,
+            library: info.id
+        }));
+    }
+
+    #[test]
+    fn annot_tags_on_offline_library_counts_as_not_in_library() {
+        let fx = Fx::new();
+        let lib = fx.dir("lib");
+        let id = fx.img("lib/a.png", b"a");
+        fx.h.add(AddPath::Abs(lib.clone())).unwrap();
+        fs::rename(&lib, fx.base.join("moved")).unwrap();
+        fx.h.poke();
+        assert_eq!(fx.h.list()[0].state, LibStateWire::Offline);
+        let r = fx.tag(&[id], &["x"]);
+        assert_eq!(r.not_in_library, 1);
+        assert_eq!(r.done, 0);
+        assert_eq!(r.snapshot, None);
+        fx.h.flush(SEC2);
+        assert!(!lib.exists());
+    }
+
+    #[test]
+    fn offline_library_keeps_live_records_after_poke() {
+        let fx = Fx::new();
+        let lib = fx.dir("lib");
+        let id = fx.img("lib/a.png", b"a");
+        fx.h.add(AddPath::Abs(lib.clone())).unwrap();
+        fx.tag(&[id], &["x"]);
+        fx.h.flush(SEC2);
+        let away = fx.base.join("away");
+        fs::rename(&lib, &away).unwrap();
+        fx.h.poke();
+        assert_eq!(fx.h.list()[0].state, LibStateWire::Offline);
+        fs::rename(&away, &lib).unwrap();
+        fx.h.poke();
+        assert_eq!(fx.h.list()[0].state, LibStateWire::Ready);
+        assert_eq!(fx.tags_of(id), vec!["x"]);
+        fx.h.flush(SEC2);
+        let r = &fx.items(&lib)["a.png"];
+        assert_eq!(r.tags, vec!["x"]);
+        assert_eq!(r.gone, None);
+    }
+
+    #[test]
+    fn read_only_library_rejects_edits() {
+        let fx = Fx::new();
+        let lib = fx.dir("lib");
+        let id = fx.img("lib/a.png", b"a");
+        let glance = fx.dir("lib/.glance");
+        let newer = r#"{"format":2,"uid":"u","items":{"a.png":{"t":1,"tags":["旧"]}},"extra":1}"#;
+        fs::write(glance.join(store::FILE), newer).unwrap();
+        let info = fx.h.add(AddPath::Abs(lib.clone())).unwrap();
+        assert_eq!(info.state, LibStateWire::ReadOnly);
+        let r = fx.tag(&[id], &["新"]);
+        assert_eq!((r.done, r.read_only, r.snapshot), (0, 1, None));
+        assert_eq!(fx.tags_of(id), vec!["旧"]);
+        fx.h.flush(SEC2);
+        assert_eq!(fs::read_to_string(glance.join(store::FILE)).unwrap(), newer);
+    }
+
+    #[test]
+    fn tag_rename_merges_and_renames_children() {
+        let fx = Fx::new();
+        let lib = fx.dir("lib");
+        let a = fx.img("lib/a.png", b"a");
+        let b = fx.img("lib/b.png", b"b");
+        fx.h.add(AddPath::Abs(lib)).unwrap();
+        fx.tag(&[a], &["角色", "角色/女性"]);
+        fx.tag(&[b], &["人物"]);
+        let r = fx.h.tag_rename("角色".into(), "人物".into());
+        assert_eq!(r.done, 1);
+        assert!(r.skipped.is_empty());
+        assert!(r.snapshot.is_some());
+        assert_eq!(fx.tags_of(a), vec!["人物", "人物/女性"]);
+        assert_eq!(fx.tags_of(b), vec!["人物"]);
+        let names: Vec<String> = fx.h.tags(None).into_iter().map(|t| t.name).collect();
+        assert!(!names.iter().any(|n| n.starts_with("角色")), "{names:?}");
+        let tags = fx.h.tags(None);
+        let parent = tags.iter().find(|t| t.name == "人物").unwrap();
+        assert_eq!((parent.count, parent.depth), (2, 0));
+        let child = tags.iter().find(|t| t.name == "人物/女性").unwrap();
+        assert_eq!((child.count, child.depth), (1, 1));
+
+        assert_eq!(fx.h.undo_annot(r.snapshot.unwrap()), Ok(1));
+        assert_eq!(fx.tags_of(a), vec!["角色", "角色/女性"]);
+    }
+
+    #[test]
+    fn tag_delete_removes_children() {
+        let fx = Fx::new();
+        let lib = fx.dir("lib");
+        let a = fx.img("lib/a.png", b"a");
+        fx.h.add(AddPath::Abs(lib)).unwrap();
+        fx.tag(&[a], &["角色", "角色/女性", "角色设计"]);
+        let r = fx.h.tag_delete("角色".into());
+        assert_eq!(r.done, 1);
+        assert_eq!(fx.tags_of(a), vec!["角色设计"]);
+    }
+
+    #[test]
+    fn tag_rename_skips_offline_libraries() {
+        let fx = Fx::new();
+        let l1 = fx.dir("lib1");
+        let l2 = fx.dir("lib2");
+        let a = fx.img("lib1/a.png", b"a");
+        let b = fx.img("lib2/b.png", b"b");
+        fx.h.add(AddPath::Abs(l1)).unwrap();
+        fx.h.add(AddPath::Abs(l2.clone())).unwrap();
+        fx.tag(&[a, b], &["角色"]);
+        fx.h.flush(SEC2);
+        fs::rename(&l2, fx.base.join("away")).unwrap();
+        fx.h.poke();
+        let r = fx.h.tag_rename("角色".into(), "人物".into());
+        assert_eq!(r.done, 1);
+        assert_eq!(r.skipped, vec!["lib2".to_string()]);
+        assert_eq!(fx.tags_of(a), vec!["人物"]);
+    }
+
+    #[test]
+    fn add_first_library_creates_inbox_and_becomes_default() {
+        let fx = Fx::new();
+        let l1 = fx.dir("lib1");
+        let l2 = fx.dir("lib2");
+        let i1 = fx.h.add(AddPath::Abs(l1.clone())).unwrap();
+        assert!(i1.is_default);
+        assert!(l1.join("收集箱").is_dir());
+        let i2 = fx.h.add(AddPath::Abs(l2.clone())).unwrap();
+        assert!(!i2.is_default);
+        assert!(!l2.join("收集箱").exists());
+        let list = crate::library::list::load(&fx.base.join("config"));
+        assert_eq!(list.inbox, "收集箱");
+        assert_eq!(list.libraries.len(), 2);
+
+        fx.h.set_default(LibraryId(i2.id));
+        assert!(l2.join("收集箱").is_dir());
+        let infos = fx.h.list();
+        assert!(!infos[0].is_default && infos[1].is_default);
+    }
+
+    #[test]
+    fn inbox_name_follows_language_when_unset() {
+        let fx = Fx::with_lang(false);
+        let l1 = fx.dir("lib1");
+        fx.h.add(AddPath::Abs(l1.clone())).unwrap();
+        assert!(l1.join("Inbox").is_dir());
+    }
+
+    #[test]
+    fn add_rejects_nested_forbidden_and_duplicate() {
+        let fx = Fx::new();
+        let l1 = fx.dir("lib1");
+        fx.h.add(AddPath::Abs(l1.clone())).unwrap();
+        assert_eq!(
+            fx.h.add(AddPath::Abs(l1.clone())),
+            Err(LibError::AlreadyAdded)
+        );
+        assert!(matches!(
+            fx.h.add(AddPath::Abs(fx.dir("lib1/sub"))),
+            Err(LibError::Nested { .. })
+        ));
+        assert_eq!(
+            fx.h.add(AddPath::Abs(fx.base.join("home"))),
+            Err(LibError::Forbidden)
+        );
+        assert_eq!(
+            fx.h.add(AddPath::Abs(fx.base.join("config"))),
+            Err(LibError::Forbidden)
+        );
+        assert_eq!(
+            fx.h.add(AddPath::Abs(fx.base.join("missing"))),
+            Err(LibError::NotFound)
+        );
+    }
+
+    #[test]
+    fn remove_keeps_glance_dir_and_readd_via_snapshot() {
+        let fx = Fx::new();
+        let lib = fx.dir("lib");
+        let id = fx.img("lib/a.png", b"a");
+        fx.h.add(AddPath::Abs(lib.clone())).unwrap();
+        fx.tag(&[id], &["x"]);
+        let lid = LibraryId(fx.h.list()[0].id);
+        let n = fx.h.remove(lid).unwrap();
+        assert!(fx.h.list().is_empty());
+        assert!(fx.h.get(id).is_none());
+        assert!(lib.join(".glance").join(store::FILE).is_file());
+        assert_eq!(fx.items(&lib)["a.png"].tags, vec!["x"]);
+        assert!(
+            crate::library::list::load(&fx.base.join("config"))
+                .libraries
+                .is_empty()
+        );
+
+        assert!(fx.h.re_add(n));
+        let infos = fx.h.list();
+        assert_eq!(infos.len(), 1);
+        assert!(infos[0].is_default);
+        assert_eq!(fx.tags_of(id), vec!["x"]);
+    }
+
+    #[test]
+    fn add_counts_images_in_background() {
+        let fx = Fx::new();
+        let lib = fx.dir("lib");
+        fx.img("lib/a.png", b"a");
+        fx.img("lib/b.jpg", b"b");
+        fx.img("lib/sub/c.webp", b"c");
+        fx.img("lib/notes.txt", b"t");
+        fx.h.add(AddPath::Abs(lib)).unwrap();
+        fx.h.flush(SEC2);
+        assert_eq!(fx.h.list()[0].count, Some(3));
+        let list = crate::library::list::load(&fx.base.join("config"));
+        assert_eq!(list.libraries[0].count, Some(3));
+    }
+
+    #[test]
+    fn fingerprints_are_filled_in_background() {
+        let fx = Fx::new();
+        let lib = fx.dir("lib");
+        let id = fx.img("lib/a.png", b"content");
+        fx.h.add(AddPath::Abs(lib.clone())).unwrap();
+        fx.tag(&[id], &["x"]);
+        fx.h.flush(SEC2);
+        let fp = fx.items(&lib)["a.png"].fp.expect("fp");
+        assert_eq!(fp.size, 7);
+        assert_eq!(
+            Some(fp.b3),
+            crate::library::recover::hash_file(&lib.join("a.png"))
+        );
+    }
+
+    #[test]
+    fn libraries_reload_after_restart() {
+        let mut fx = Fx::new();
+        let lib = fx.dir("lib");
+        let id = fx.img("lib/a.png", b"a");
+        fx.h.add(AddPath::Abs(lib)).unwrap();
+        fx.tag(&[id], &["x"]);
+        fx.restart();
+        let infos = fx.h.list();
+        assert_eq!(infos.len(), 1);
+        assert_eq!(infos[0].state, LibStateWire::Ready);
+        assert_eq!(fx.tags_of(id), vec!["x"]);
+    }
+
+    #[test]
+    fn rating_and_note_edits() {
+        let fx = Fx::new();
+        let lib = fx.dir("lib");
+        let id = fx.img("lib/a.png", b"a");
+        let outside = fx.img("other/b.png", b"b");
+        fx.h.add(AddPath::Abs(lib)).unwrap();
+        let r = fx.h.edit(vec![id, outside], EditOp::Rating(Some(4)));
+        assert_eq!((r.done, r.not_in_library), (1, 1));
+        assert_eq!(fx.h.edit(vec![id], EditOp::Rating(Some(9))).snapshot, None);
+        fx.h.edit(vec![id], EditOp::Note("  冷蓝主光  ".into()));
+        let a = fx.h.get(id).unwrap();
+        assert_eq!(a.rating, Some(4));
+        assert_eq!(a.note.as_deref(), Some("冷蓝主光"));
+        assert!(fx.h.get(outside).is_none());
+        fx.h.edit(vec![id], EditOp::Note("   ".into()));
+        assert_eq!(fx.h.get(id).unwrap().note, None);
+    }
+
+    #[test]
+    fn edits_in_session_emit_annots() {
+        let fx = Fx::new();
+        let lib = fx.dir("lib");
+        let id = fx.img("lib/a.png", b"a");
+        fx.h.add(AddPath::Abs(lib.clone())).unwrap();
+        fx.h.session_opened(5, lib, Vec::new());
+        fx.tag(&[id], &["x"]);
+        assert!(fx.events().contains(&LibraryEvent::Annots {
+            generation: 5,
+            items: vec![AnnotBrief {
+                id: id.0,
+                tags: vec!["x".into()],
+                rating: None,
+                has_note: false,
+                has_source: false,
+            }],
+        }));
+        let n = fx.h.edit(
+            vec![id],
+            EditOp::Tags {
+                add: vec![],
+                remove: vec!["X".into()],
+            },
+        );
+        assert_eq!(n.done, 1);
+        assert!(fx.events().contains(&LibraryEvent::AnnotsCleared {
+            generation: 5,
+            ids: vec![id.0],
+        }));
+        assert!(fx.events().contains(&LibraryEvent::Tags));
+    }
+
+    #[test]
+    fn notify_moves_annotation() {
+        let fx = Fx::new();
+        let lib = fx.dir("lib");
+        let a = fx.img("lib/a.png", b"a");
+        fx.h.add(AddPath::Abs(lib.clone())).unwrap();
+        fx.tag(&[a], &["x"]);
+        fs::rename(lib.join("a.png"), lib.join("b.png")).unwrap();
+        fx.h.notify(vec![Change::Moved {
+            from: lib.join("a.png"),
+            to: lib.join("b.png"),
+        }]);
+        let b = fx.registry.register(&lib.join("b.png"));
+        assert_eq!(fx.tags_of(b), vec!["x"]);
+    }
+}

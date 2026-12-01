@@ -26,7 +26,7 @@ use fileops::commands::RecentTargets;
 use fileops::undo::UndoLog;
 use std::path::Path;
 use std::sync::Arc;
-use tauri::Manager;
+use tauri::{Emitter, Manager};
 use tauri_plugin_window_state::StateFlags;
 use thumbs::{ThumbCache, Thumbs};
 
@@ -81,10 +81,24 @@ pub fn run() {
                         std::time::SystemTime::now(),
                     );
                 });
-            app.manage(Thumbs::start(cache, registry));
+            app.manage(Thumbs::start(cache, registry.clone()));
             let settings = state::settings::SettingsState::load(&app.path().app_config_dir()?);
             let theme = settings.get().theme;
+            let lang_is_zh = library::lang_is_zh(settings.get().language);
             app.manage(settings);
+            // 素材库清单与标注在工作线程里读，不占主线程。
+            let config_dir = app.path().app_config_dir()?;
+            let emitter = app.handle().clone();
+            app.manage(library::Handle::start(
+                config_dir.clone(),
+                app.path().home_dir()?,
+                vec![config_dir, app.path().app_cache_dir()?],
+                registry,
+                lang_is_zh,
+                Box::new(move |ev| {
+                    let _ = emitter.emit("library", ev);
+                }),
+            ));
             let session_store = Arc::new(state::session::SessionStore::load(
                 &app.path().app_config_dir()?,
             ));
@@ -156,6 +170,19 @@ pub fn run() {
         edit::commands::edit_save,
         edit::commands::edit_params_get,
         edit::commands::edit_params_set,
+        library::commands::library_list,
+        library::commands::library_add,
+        library::commands::library_remove,
+        library::commands::library_set_default,
+        library::commands::annot_get,
+        library::commands::annot_tags,
+        library::commands::annot_rating,
+        library::commands::annot_note,
+        library::commands::tags_list,
+        library::commands::tag_rename,
+        library::commands::tag_delete,
+        library::commands::library_poke,
+        library::commands::annot_open_source,
         state::settings::settings_get,
         state::settings::settings_set,
         lab::lab_register_dir,
@@ -210,6 +237,19 @@ pub fn run() {
         edit::commands::edit_save,
         edit::commands::edit_params_get,
         edit::commands::edit_params_set,
+        library::commands::library_list,
+        library::commands::library_add,
+        library::commands::library_remove,
+        library::commands::library_set_default,
+        library::commands::annot_get,
+        library::commands::annot_tags,
+        library::commands::annot_rating,
+        library::commands::annot_note,
+        library::commands::tags_list,
+        library::commands::tag_rename,
+        library::commands::tag_delete,
+        library::commands::library_poke,
+        library::commands::annot_open_source,
         state::settings::settings_get,
         state::settings::settings_set
     ]);
@@ -218,6 +258,12 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
         .run(|_app, _event| {
+            if let tauri::RunEvent::Exit = _event
+                && let Some(library) = _app.try_state::<library::Handle>()
+            {
+                // 未写出的标注改动立刻写出，最多等 2 秒。
+                library.flush(std::time::Duration::from_secs(2));
+            }
             #[cfg(target_os = "macos")]
             {
                 let target = match _event {

@@ -13,6 +13,8 @@ pub enum Step {
     MoveBack { from: PathBuf, to: PathBuf }, // 把 from 移回 to（不覆盖）
     Trash(PathBuf),                          // 把新产生的文件移入废纸篓
     RemoveEmptyDir(PathBuf),                 // 目录为空才删，非空则跳过且不算失败
+    Annot(u64),                              // 还原标注快照（编号由素材库工作线程保存）
+    LibraryReAdd(u64),                       // 把快照里移除的素材库重新登记
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize)]
@@ -28,6 +30,8 @@ pub enum OpKind {
     Batch,
     /// 粘贴剪贴板里的文件或图片，整次一步撤销。
     Paste,
+    /// 标注改动（标签、星级、备注、标签改名与删除、移除素材库）。
+    Annotate,
 }
 
 pub struct UndoEntry {

@@ -1,0 +1,766 @@
+//! 工作线程内部的状态：素材库的加载、写盘、外部检查、登记与事件（设计 6.1、8.2）。
+//! 标注改动与撤销在 `annot.rs`，登记与移除在 `register.rs`。
+
+use super::follow::{self, Change, Disk, Lib};
+use super::list::{self, ListEntry, ListFile};
+use super::model::{Items, LibraryId, Record};
+use super::paths::{self, Forbidden};
+use super::recover::{self, FileInfo, RealDisk};
+use super::store::{self, Doc, FileStamp, Loaded};
+use super::types::*;
+use crate::catalog::registry::{FileId, Registry};
+use std::collections::{HashSet, VecDeque};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::time::{Duration, Instant};
+
+/// 每补算这么多个指纹回到收件口看一眼。
+pub const FP_BATCH: usize = 64;
+const DEBOUNCE: Duration = Duration::from_millis(1000);
+const CHECK_EVERY: Duration = Duration::from_secs(60);
+pub(super) const SNAPSHOTS: usize = 4;
+pub(super) const GLANCE_DIR: &str = ".glance";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum LibState {
+    Loading,
+    Ready,
+    Offline,
+    ReadOnly,
+}
+
+pub(super) struct Meta {
+    pub uid: String,
+    pub state: LibState,
+    /// 上次读到或写出的主文件长度与修改时间。
+    pub stamp: Option<FileStamp>,
+    pub dirty: bool,
+    pub changed_at: Instant,
+    /// 写失败已提示过，成功前不再重复提示。
+    pub write_failed: bool,
+    pub count: Option<u64>,
+}
+
+impl Meta {
+    fn new(uid: String, count: Option<u64>) -> Self {
+        Meta {
+            uid,
+            state: LibState::Loading,
+            stamp: None,
+            dirty: false,
+            changed_at: Instant::now(),
+            write_failed: false,
+            count,
+        }
+    }
+}
+
+pub(super) struct Removed {
+    pub entry: ListEntry,
+    pub was_default: bool,
+}
+
+pub(super) struct Snap {
+    pub n: u64,
+    pub records: Vec<(LibraryId, String, Option<Record>)>,
+    pub removed: Option<Removed>,
+}
+
+pub struct Worker {
+    pub(super) config_dir: PathBuf,
+    pub(super) home: PathBuf,
+    pub(super) extra: Vec<PathBuf>,
+    pub(super) forbidden: Option<Forbidden>,
+    pub(super) registry: Arc<Registry>,
+    pub(super) emit: super::worker::Emit,
+    pub(super) lang_is_zh: bool,
+    pub(super) list: ListFile,
+    pub(super) libs: Vec<Lib>,
+    pub(super) meta: Vec<Meta>,
+    pub(super) next_id: u32,
+    pub(super) snaps: VecDeque<Snap>,
+    pub(super) next_snap: u64,
+    pub(super) session: Option<(u32, PathBuf)>,
+    pub(super) fp_queue: VecDeque<(LibraryId, String)>,
+    pub(super) fp_set: HashSet<(LibraryId, String)>,
+    pub(super) count_tx: Sender<(LibraryId, u64)>,
+    pub(super) count_rx: Receiver<(LibraryId, u64)>,
+    pub(super) counting: usize,
+    pub(super) last_check: Instant,
+}
+
+pub(super) fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as i64)
+}
+
+/// 键按 `/` 拆成路径组件接到根上（Windows 上也得到原生分隔符）。
+pub(super) fn key_path(root: &Path, key: &str) -> PathBuf {
+    let mut p = root.to_path_buf();
+    for seg in key.split('/') {
+        p.push(seg);
+    }
+    p
+}
+
+pub(super) fn lib_name(root: &Path) -> String {
+    root.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| root.to_string_lossy().into_owned())
+}
+
+/// 列出素材库里的图片（只列名字、大小与修改时间）。
+fn list_files(root: &Path) -> Vec<FileInfo> {
+    let mut out = Vec::new();
+    crate::catalog::scan::scan(root, true, &AtomicBool::new(false), &mut |batch| {
+        for e in batch {
+            let Ok(rel) = e.path.strip_prefix(root) else {
+                continue;
+            };
+            let rel: Vec<String> = rel
+                .components()
+                .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                .collect();
+            out.push(FileInfo {
+                rel: rel.join("/"),
+                size: e.size,
+                mtime_ms: e.mtime_ms,
+            });
+        }
+    });
+    out
+}
+
+/// 两份 `items` 里内容不同的键。
+pub(super) fn diff_keys(id: LibraryId, before: &Items, after: &Items) -> Vec<(LibraryId, String)> {
+    let mut keys: Vec<&String> = before.keys().chain(after.keys()).collect();
+    keys.sort();
+    keys.dedup();
+    keys.into_iter()
+        .filter(|k| before.get(*k) != after.get(*k))
+        .map(|k| (id, k.clone()))
+        .collect()
+}
+
+impl Worker {
+    pub fn new(
+        config_dir: PathBuf,
+        home: PathBuf,
+        extra: Vec<PathBuf>,
+        registry: Arc<Registry>,
+        lang_is_zh: bool,
+        emit: super::worker::Emit,
+    ) -> Self {
+        let (count_tx, count_rx) = mpsc::channel();
+        Worker {
+            config_dir,
+            home,
+            extra,
+            forbidden: None,
+            registry,
+            emit,
+            lang_is_zh,
+            list: ListFile::default(),
+            libs: Vec::new(),
+            meta: Vec::new(),
+            next_id: 0,
+            snaps: VecDeque::new(),
+            next_snap: 0,
+            session: None,
+            fp_queue: VecDeque::new(),
+            fp_set: HashSet::new(),
+            count_tx,
+            count_rx,
+            counting: 0,
+            last_check: Instant::now(),
+        }
+    }
+
+    // ---------- 基础 ----------
+
+    pub(super) fn idx(&self, id: LibraryId) -> Option<usize> {
+        self.libs.iter().position(|l| l.id == id)
+    }
+
+    pub(super) fn set_state(&mut self, i: usize, s: LibState) {
+        self.meta[i].state = s;
+        self.libs[i].writable = s == LibState::Ready;
+    }
+
+    pub(super) fn emit(&self, ev: LibraryEvent) {
+        (self.emit)(ev);
+    }
+
+    pub(super) fn notice(&self, code: NoticeCode, i: usize) {
+        self.emit(LibraryEvent::Notice {
+            code,
+            library: self.libs[i].id.0,
+        });
+    }
+
+    pub(super) fn info(&self, i: usize) -> LibraryInfo {
+        let m = &self.meta[i];
+        LibraryInfo {
+            id: self.libs[i].id.0,
+            name: lib_name(&self.libs[i].root),
+            path: self.libs[i].root.to_string_lossy().into_owned(),
+            count: m.count,
+            state: match m.state {
+                LibState::Loading => LibStateWire::Loading,
+                LibState::Ready => LibStateWire::Ready,
+                LibState::Offline => LibStateWire::Offline,
+                LibState::ReadOnly => LibStateWire::ReadOnly,
+            },
+            is_default: self.list.default.as_deref() == Some(m.uid.as_str()),
+        }
+    }
+
+    pub fn infos(&self) -> Vec<LibraryInfo> {
+        (0..self.libs.len()).map(|i| self.info(i)).collect()
+    }
+
+    pub(super) fn emit_libraries(&self) {
+        self.emit(LibraryEvent::Libraries {
+            items: self.infos(),
+        });
+    }
+
+    pub(super) fn save_list(&mut self) {
+        self.list.libraries = self
+            .libs
+            .iter()
+            .zip(&self.meta)
+            .map(|(l, m)| ListEntry {
+                path: l.root.to_string_lossy().into_owned(),
+                uid: m.uid.clone(),
+                count: m.count,
+            })
+            .collect();
+        let _ = list::save(&self.config_dir, &self.list);
+    }
+
+    pub(super) fn forbidden(&mut self) -> &Forbidden {
+        if self.forbidden.is_none() {
+            // 规范化要碰磁盘，所以放到工作线程里第一次用时做。
+            let n = |p: &Path| paths::norm(p).unwrap_or_else(|_| p.to_path_buf());
+            let extra: Vec<PathBuf> = self.extra.iter().map(|p| n(p)).collect();
+            self.forbidden = Some(paths::forbidden(&n(&self.home), &extra));
+        }
+        self.forbidden.as_ref().expect("set above")
+    }
+
+    /// 改动过的键：标脏、通知前端；`tags` 为真时另发 `tags`。
+    pub(super) fn touched(&mut self, keys: &[(LibraryId, String)], tags: bool) {
+        if keys.is_empty() {
+            return;
+        }
+        let now = Instant::now();
+        for (id, _) in keys {
+            if let Some(i) = self.idx(*id) {
+                self.meta[i].dirty = true;
+                self.meta[i].changed_at = now;
+            }
+        }
+        self.queue_fps(keys);
+        self.emit_annots(keys);
+        if tags {
+            self.emit(LibraryEvent::Tags);
+        }
+    }
+
+    /// 只对当前会话里的图发 `annots` / `annotsCleared`。
+    pub(super) fn emit_annots(&self, keys: &[(LibraryId, String)]) {
+        let Some((generation, root)) = &self.session else {
+            return;
+        };
+        let mut items = Vec::new();
+        let mut cleared = Vec::new();
+        for (id, key) in keys {
+            let Some(i) = self.idx(*id) else { continue };
+            let path = key_path(&self.libs[i].root, key);
+            if !paths::contains(root, &path) {
+                continue;
+            }
+            match self.libs[i].items.get(key).filter(|r| r.is_live()) {
+                Some(r) => items.push(AnnotBrief {
+                    id: self.registry.register(&path).0,
+                    tags: r.tags.clone(),
+                    rating: r.rating,
+                    has_note: r.note.is_some(),
+                    has_source: r.source.is_some(),
+                }),
+                // 没有活记录：只为磁盘上还在的文件发，免得为已不存在的路径登记新 id。
+                None if path.exists() => cleared.push(self.registry.register(&path).0),
+                None => {}
+            }
+        }
+        if !items.is_empty() {
+            self.emit(LibraryEvent::Annots {
+                generation: *generation,
+                items,
+            });
+        }
+        if !cleared.is_empty() {
+            self.emit(LibraryEvent::AnnotsCleared {
+                generation: *generation,
+                ids: cleared,
+            });
+        }
+    }
+
+    /// 打开目录后记下当前会话。`known` 的全量 `annots` 与 `rootLibs` 由任务 8 补上。
+    pub fn session_opened(&mut self, generation: u32, root: PathBuf, _known: Vec<(u32, PathBuf)>) {
+        self.session = Some((generation, root));
+    }
+
+    /// 监听器转来的路径提示；换成 `Change` 的规则由任务 8 实现。
+    pub fn hints(&mut self, _hints: Vec<crate::catalog::reconcile::FsHint>) {}
+
+    // ---------- 指纹与计数 ----------
+
+    pub(super) fn queue_fps(&mut self, keys: &[(LibraryId, String)]) {
+        for (id, key) in keys {
+            let Some(i) = self.idx(*id) else { continue };
+            let needs = self.libs[i]
+                .items
+                .get(key)
+                .is_some_and(|r| r.is_live() && r.fp.is_none());
+            if needs {
+                self.queue_fp(*id, key.clone());
+            }
+        }
+    }
+
+    pub(super) fn queue_fp(&mut self, id: LibraryId, key: String) {
+        if self.fp_set.insert((id, key.clone())) {
+            self.fp_queue.push_back((id, key));
+        }
+    }
+
+    pub fn has_fp_work(&self) -> bool {
+        !self.fp_queue.is_empty()
+    }
+
+    /// 补算至多 `n` 个指纹。只改 `fp`，不动 `t`（不是用户的改动，合并时不该盖过别人）。
+    pub fn fill_fps(&mut self, n: usize) {
+        for _ in 0..n {
+            let Some((id, key)) = self.fp_queue.pop_front() else {
+                return;
+            };
+            self.fp_set.remove(&(id, key.clone()));
+            let Some(i) = self.idx(id) else { continue };
+            if self.meta[i].state != LibState::Ready {
+                continue;
+            }
+            let path = key_path(&self.libs[i].root, &key);
+            let Some(rec) = self.libs[i].items.get(&key).filter(|r| r.is_live()) else {
+                continue;
+            };
+            let Some((size, mtime)) = RealDisk.stat(&path) else {
+                continue;
+            };
+            if rec
+                .fp
+                .is_some_and(|f| f.size == size && f.mtime_ms == mtime)
+            {
+                continue;
+            }
+            if let Some(fp) = recover::fingerprint(&RealDisk, &path)
+                && let Some(r) = self.libs[i].items.get_mut(&key)
+            {
+                r.fp = Some(fp);
+                self.meta[i].dirty = true;
+            }
+        }
+    }
+
+    pub(super) fn spawn_count(&mut self, i: usize) {
+        let root = self.libs[i].root.clone();
+        let id = self.libs[i].id;
+        let tx = self.count_tx.clone();
+        let spawned = std::thread::Builder::new()
+            .name("glance-library-count".into())
+            .spawn(move || {
+                let n =
+                    crate::catalog::scan::scan(&root, true, &AtomicBool::new(false), &mut |_| {});
+                let _ = tx.send((id, n as u64));
+            });
+        if spawned.is_ok() {
+            self.counting += 1;
+        }
+    }
+
+    pub(super) fn apply_count(&mut self, id: LibraryId, n: u64) {
+        self.counting = self.counting.saturating_sub(1);
+        if let Some(i) = self.idx(id) {
+            self.meta[i].count = Some(n);
+            self.save_list();
+            self.emit_libraries();
+        }
+    }
+
+    pub(super) fn drain_counts(&mut self) {
+        while let Ok((id, n)) = self.count_rx.try_recv() {
+            self.apply_count(id, n);
+        }
+    }
+
+    // ---------- 加载 ----------
+
+    pub fn load_all(&mut self) {
+        self.list = list::load(&self.config_dir);
+        let entries = std::mem::take(&mut self.list.libraries);
+        for e in entries {
+            let i = self.push_lib(PathBuf::from(&e.path), e.uid, e.count, Items::new());
+            self.open_lib(i);
+        }
+        self.save_list();
+        self.emit_libraries();
+    }
+
+    pub(super) fn push_lib(
+        &mut self,
+        root: PathBuf,
+        uid: String,
+        count: Option<u64>,
+        items: Items,
+    ) -> usize {
+        self.next_id += 1;
+        self.libs.push(Lib {
+            id: LibraryId(self.next_id),
+            root,
+            items,
+            writable: false,
+        });
+        self.meta.push(Meta::new(uid, count));
+        self.libs.len() - 1
+    }
+
+    /// 读入（或重新读入）一个素材库，与内存里已有的逐项合并；就绪时再合并冲突副本并核对。
+    pub(super) fn open_lib(&mut self, i: usize) {
+        let root = self.libs[i].root.clone();
+        if !root.is_dir() {
+            self.set_state(i, LibState::Offline);
+            return;
+        }
+        let dir = root.join(GLANCE_DIR);
+        let (doc, notice, read_only) = match store::load(&dir) {
+            Loaded::Fresh => (None, None, false),
+            Loaded::Ok(doc, _) => (Some(doc), None, false),
+            Loaded::Restored { doc, .. } => (Some(doc), Some(NoticeCode::Restored), false),
+            Loaded::ReadOnly(doc, _) => (Some(doc), Some(NoticeCode::ReadOnly), true),
+            // 主文件与备份都读不出：不写，免得把空结果写回去。
+            Loaded::Unreadable => (None, Some(NoticeCode::ReadOnly), true),
+        };
+        self.meta[i].stamp = store::stamp(&dir);
+        if let Some(doc) = doc {
+            let before = self.libs[i].items.clone();
+            let merged = store::merge(&before, &doc.items);
+            if merged != doc.items {
+                self.meta[i].dirty = true;
+            }
+            self.libs[i].items = merged;
+            if !doc.uid.is_empty() && doc.uid != self.meta[i].uid {
+                self.meta[i].uid = doc.uid;
+            }
+            let keys = diff_keys(self.libs[i].id, &before, &self.libs[i].items);
+            self.emit_annots(&keys);
+        }
+        self.set_state(
+            i,
+            if read_only {
+                LibState::ReadOnly
+            } else {
+                LibState::Ready
+            },
+        );
+        if let Some(code) = notice {
+            self.notice(code, i);
+        }
+        if !read_only {
+            self.merge_conflicts(i);
+            self.check_lib(i);
+        }
+    }
+
+    /// 合并 `.glance` 里的网盘冲突副本，改名为 `merged-…` 留着。
+    pub(super) fn merge_conflicts(&mut self, i: usize) {
+        let dir = self.libs[i].root.join(GLANCE_DIR);
+        let mut merged_any = false;
+        for p in store::conflict_copies(&dir) {
+            let Ok(bytes) = std::fs::read(&p) else {
+                continue;
+            };
+            // 读不出或格式更新的副本不动，留给用户。
+            let Ok(doc) = store::parse(&bytes) else {
+                continue;
+            };
+            let before = self.libs[i].items.clone();
+            self.libs[i].items = store::merge(&before, &doc.items);
+            let keys = diff_keys(self.libs[i].id, &before, &self.libs[i].items);
+            self.touched(&keys, true);
+            let _ = store::retire_conflict(&p);
+            merged_any = true;
+        }
+        if merged_any {
+            self.meta[i].dirty = true;
+            self.notice(NoticeCode::Merged, i);
+        }
+    }
+
+    /// 核对与按内容认回（设计 7.3）。根目录不在时改为离线，不核对（否则全部记录会一次变成离开项）。
+    pub(super) fn check_lib(&mut self, i: usize) {
+        if self.meta[i].state != LibState::Ready {
+            return;
+        }
+        let root = self.libs[i].root.clone();
+        if !root.is_dir() {
+            self.set_state(i, LibState::Offline);
+            self.emit_libraries();
+            return;
+        }
+        let report = recover::check(
+            &mut self.libs,
+            i,
+            now_ms(),
+            &RealDisk,
+            &mut || list_files(&root),
+            &|| false,
+        );
+        let id = self.libs[i].id;
+        self.touched(&report.touched, true);
+        for k in report.need_fp {
+            self.queue_fp(id, k);
+        }
+        if report.count > 0 {
+            self.meta[i].count = Some(report.count);
+        }
+    }
+
+    // ---------- 写盘与外部检查 ----------
+
+    /// 防抖已到（或 `force`）的脏库写盘；写前主文件变了就先读入合并。
+    pub fn write_dirty(&mut self, force: bool) {
+        for i in 0..self.libs.len() {
+            let m = &self.meta[i];
+            if !m.dirty {
+                continue;
+            }
+            match m.state {
+                LibState::Ready if force || m.changed_at.elapsed() >= DEBOUNCE => self.write_one(i),
+                LibState::ReadOnly => self.meta[i].dirty = false,
+                _ => {}
+            }
+        }
+    }
+
+    pub(super) fn write_one(&mut self, i: usize) {
+        let root = self.libs[i].root.clone();
+        if !root.is_dir() {
+            // 不能让 create_dir_all 把已经不在的根目录重新建出来。
+            self.set_state(i, LibState::Offline);
+            self.emit_libraries();
+            return;
+        }
+        let dir = root.join(GLANCE_DIR);
+        let cur = store::stamp(&dir);
+        if cur.is_some() && cur != self.meta[i].stamp {
+            match store::load(&dir) {
+                Loaded::Ok(doc, _) | Loaded::Restored { doc, .. } => {
+                    let before = self.libs[i].items.clone();
+                    self.libs[i].items = store::merge(&before, &doc.items);
+                    let keys = diff_keys(self.libs[i].id, &before, &self.libs[i].items);
+                    self.emit_annots(&keys);
+                    if !keys.is_empty() {
+                        self.emit(LibraryEvent::Tags);
+                    }
+                }
+                Loaded::ReadOnly(doc, _) => {
+                    self.libs[i].items = doc.items;
+                    self.set_state(i, LibState::ReadOnly);
+                    self.meta[i].dirty = false;
+                    self.notice(NoticeCode::ReadOnly, i);
+                    self.emit_libraries();
+                    return;
+                }
+                Loaded::Fresh | Loaded::Unreadable => {}
+            }
+        }
+        let doc = Doc {
+            format: store::FORMAT,
+            uid: self.meta[i].uid.clone(),
+            items: self.libs[i].items.clone(),
+        };
+        match store::save(&dir, &doc) {
+            Ok(st) => {
+                let m = &mut self.meta[i];
+                m.stamp = Some(st);
+                m.dirty = false;
+                m.write_failed = false;
+            }
+            Err(_) => {
+                // 保留脏标记，隔一个防抖周期再试；同一段失败只提示一次。
+                self.meta[i].changed_at = Instant::now();
+                if !self.meta[i].write_failed {
+                    self.meta[i].write_failed = true;
+                    self.notice(NoticeCode::WriteFailed, i);
+                }
+            }
+        }
+    }
+
+    /// 每条消息后：收后台计数、到点做外部检查、写到期的脏库。
+    pub fn tick(&mut self) {
+        self.drain_counts();
+        if self.last_check.elapsed() >= CHECK_EVERY {
+            self.external_check();
+        }
+        self.write_dirty(false);
+    }
+
+    /// 定时与窗口获得焦点时（设计 8.2）：根目录在不在、主文件有没有被别人改过、有没有冲突副本。
+    pub fn external_check(&mut self) {
+        self.last_check = Instant::now();
+        let mut list_changed = false;
+        for i in 0..self.libs.len() {
+            let root = self.libs[i].root.clone();
+            let dir = root.join(GLANCE_DIR);
+            match self.meta[i].state {
+                LibState::Offline | LibState::Loading => {
+                    if root.is_dir() {
+                        self.open_lib(i);
+                        list_changed = true;
+                    }
+                }
+                LibState::Ready => {
+                    if !root.is_dir() {
+                        self.set_state(i, LibState::Offline);
+                        list_changed = true;
+                        continue;
+                    }
+                    let cur = store::stamp(&dir);
+                    if cur.is_some() && cur != self.meta[i].stamp {
+                        self.reload(i, cur);
+                        if self.meta[i].state != LibState::Ready {
+                            list_changed = true;
+                            continue;
+                        }
+                    }
+                    self.merge_conflicts(i);
+                }
+                LibState::ReadOnly => {
+                    if !root.is_dir() {
+                        self.set_state(i, LibState::Offline);
+                        list_changed = true;
+                    } else if store::stamp(&dir) != self.meta[i].stamp {
+                        // 也许已被更新的 Glance 降回能读的格式：重新判断。
+                        self.open_lib(i);
+                        list_changed = self.meta[i].state != LibState::ReadOnly;
+                    }
+                }
+            }
+        }
+        if list_changed {
+            self.emit_libraries();
+        }
+    }
+
+    /// 主文件被别人改过：读入并合并。
+    pub(super) fn reload(&mut self, i: usize, cur: Option<FileStamp>) {
+        let dir = self.libs[i].root.join(GLANCE_DIR);
+        match store::load(&dir) {
+            Loaded::Ok(doc, _) | Loaded::Restored { doc, .. } => {
+                let before = self.libs[i].items.clone();
+                let merged = store::merge(&before, &doc.items);
+                if merged != doc.items {
+                    self.meta[i].dirty = true;
+                }
+                self.libs[i].items = merged;
+                self.meta[i].stamp = cur;
+                let keys = diff_keys(self.libs[i].id, &before, &self.libs[i].items);
+                self.emit_annots(&keys);
+                if !keys.is_empty() {
+                    self.emit(LibraryEvent::Tags);
+                }
+            }
+            Loaded::ReadOnly(doc, st) => {
+                self.libs[i].items = doc.items;
+                self.meta[i].stamp = Some(st);
+                self.set_state(i, LibState::ReadOnly);
+                self.notice(NoticeCode::ReadOnly, i);
+            }
+            Loaded::Fresh | Loaded::Unreadable => {}
+        }
+    }
+
+    /// 处理完待补指纹（至多用一半时间）与后台计数，再把脏库全部写出。
+    pub fn flush(&mut self, deadline: Instant) {
+        let now = Instant::now();
+        let half = now + deadline.saturating_duration_since(now) / 2;
+        while self.has_fp_work() && Instant::now() < half {
+            self.fill_fps(1);
+        }
+        while self.counting > 0 {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                break;
+            }
+            match self.count_rx.recv_timeout(left) {
+                Ok((id, n)) => self.apply_count(id, n),
+                Err(_) => break,
+            }
+        }
+        self.write_dirty(true);
+    }
+
+    // ---------- 文件跟随 ----------
+
+    pub fn notify(&mut self, changes: &[Change]) {
+        let keys = follow::apply(&mut self.libs, changes, now_ms(), &RealDisk);
+        self.touched(&keys, true);
+    }
+
+    // ---------- 查询 ----------
+
+    /// 图所在的、不离线的素材库下标与键。
+    pub(super) fn locate_online(&self, id: FileId) -> Option<(usize, String)> {
+        let path = self.registry.path(id)?;
+        follow::locate(&self.libs, &path)
+            .filter(|(i, _)| matches!(self.meta[*i].state, LibState::Ready | LibState::ReadOnly))
+    }
+
+    pub fn get(&self, id: FileId) -> Option<AnnotFull> {
+        let (i, key) = self.locate_online(id)?;
+        let rec = self.libs[i].items.get(&key).filter(|r| r.is_live());
+        Some(AnnotFull {
+            library: self.libs[i].id.0,
+            tags: rec.map(|r| r.tags.clone()).unwrap_or_default(),
+            rating: rec.and_then(|r| r.rating),
+            note: rec.and_then(|r| r.note.clone()),
+            source: rec.and_then(|r| r.source.clone()),
+        })
+    }
+
+    /// 离线或只读、做不了改名与删除的素材库名。
+    pub(super) fn skipped_names(&self) -> Vec<String> {
+        (0..self.libs.len())
+            .filter(|i| self.meta[*i].state != LibState::Ready)
+            .map(|i| lib_name(&self.libs[i].root))
+            .collect()
+    }
+
+    pub(super) fn is_ready(&self, i: usize) -> bool {
+        self.meta[i].state == LibState::Ready
+    }
+
+    pub(super) fn is_read_only(&self, i: usize) -> bool {
+        self.meta[i].state == LibState::ReadOnly
+    }
+
+    pub(super) fn readable(&self, i: usize) -> bool {
+        matches!(self.meta[i].state, LibState::Ready | LibState::ReadOnly)
+    }
+}

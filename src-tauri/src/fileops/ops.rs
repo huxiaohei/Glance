@@ -248,6 +248,8 @@ fn undo_one(step: &Step) -> Result<Option<FsHint>, FsError> {
             }
             Err(e) => Err(FsError::from(&e)),
         },
+        // 标注步骤由 `commands::run_undo` 交给素材库工作线程，不会传到这里。
+        Step::Annot(_) | Step::LibraryReAdd(_) => Ok(None),
     }
 }
 
@@ -257,6 +259,7 @@ fn step_path(step: &Step) -> &Path {
         Step::Restore(handle) => &handle.original,
         Step::MoveBack { from, .. } => from,
         Step::Trash(path) | Step::RemoveEmptyDir(path) => path,
+        Step::Annot(_) | Step::LibraryReAdd(_) => Path::new(""),
     }
 }
 

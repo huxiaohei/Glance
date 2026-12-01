@@ -67,7 +67,12 @@ fn locate_writable(libs: &[Lib], path: &Path) -> Option<(usize, String)> {
 
 /// 目标键上若是带内容与指纹的离开项，先原样改存到别名键
 /// `<键>~gone-<gone_ms>`（被占用则加 `-2`、`-3`…），免得写入把它覆盖掉。
-fn preserve_gone(libs: &mut [Lib], lib: usize, key: &str, out: &mut Touched) {
+pub(crate) fn preserve_gone(
+    libs: &mut [Lib],
+    lib: usize,
+    key: &str,
+    out: &mut Vec<(LibraryId, String)>,
+) {
     let Some(r) = libs[lib].items.get(key) else {
         return;
     };
