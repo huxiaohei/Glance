@@ -1,7 +1,6 @@
 import { create } from "zustand";
 import type { CatalogEvent, FileId, RootInfo, WireEntry } from "../ipc/types";
 import { useAnnots } from "./annots";
-import { useCollector } from "./collector";
 import { useLibrary } from "./library";
 import { toImageEntry, type ImageEntry } from "../lib/deriveList";
 
@@ -58,7 +57,6 @@ export const useCatalog = create<CatalogState>((set) => ({
     // 标注与素材库归属跟着目录会话的代号走
     useAnnots.getState().begin(root.generation, opts?.keep);
     useLibrary.getState().begin(root.generation, opts?.keep);
-    if (!opts?.keep) useCollector.getState().noteRootChange();
     set((s) => {
       if (opts?.keep) {
         stale = new Set(s.entries.keys());

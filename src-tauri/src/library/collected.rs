@@ -269,6 +269,14 @@ impl Worker {
         if n == 0 {
             return;
         }
+        // 正开着收集箱：用户眼前看得到新图，不计数（与打开时清零同一个判断）。
+        if self
+            .session
+            .as_ref()
+            .is_some_and(|(_, root)| Self::same_dir(root, &inbox))
+        {
+            return;
+        }
         let count = self.inbox_unread().saturating_add(n);
         self.session_store
             .set_inbox_unread(Some(InboxUnread { lib: uid, count }));
@@ -1062,7 +1070,12 @@ mod tests {
         assert_eq!(fx.h.inbox_unread(), 0);
         assert_eq!(inbox_counts(&fx).last(), Some(&0));
         assert_eq!(fx.session.inbox_unread().map_or(0, |u| u.count), 0);
+        // 会话根就是收集箱：新来的不计数。
         put("c.png");
+        assert_eq!(fx.h.inbox_unread(), 0);
+        // 换去别的目录后又会计数。
+        fx.h.session_opened(3, lib.clone(), true, Vec::new());
+        put("d.png");
         assert_eq!(fx.h.inbox_unread(), 1);
         fx.h.inbox_seen();
         assert_eq!(fx.h.inbox_unread(), 0);
