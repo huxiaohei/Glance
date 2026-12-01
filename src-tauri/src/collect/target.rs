@@ -210,6 +210,11 @@ mod tests {
             "a\\b",
             ".glance",
             ".glance/x",
+            ".GLANCE",
+            ".Glance/x",
+            ".glance.",
+            ".glance /x",
+            "a:s",
         ] {
             assert_eq!(
                 collect_target(&l, true, Some("u"), rel).unwrap_err(),
