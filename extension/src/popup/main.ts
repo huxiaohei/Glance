@@ -1,22 +1,15 @@
 // 工具栏弹层（草图 06）：连接状态、收进哪里、同时加标签、四个动作。
 import "./popup.css";
 import type { CountMsg, DirsMsg, HelloMsg, ShotMsg, CollectFromMsg, StateReply } from "../shared/messages";
-import { PROTO, PROTO_MIN, type Hello } from "../shared/proto";
+import { connState, type Conn } from "../shared/conn";
+import type { Hello } from "../shared/proto";
 import { sanitizeTags } from "../shared/tags";
 import { dialogTargets, targetLabel, type Target } from "../shared/targets";
-import { setTags } from "../background/state";
+import { setTags } from "../shared/storage";
 
 const msg = (k: string, s?: string | string[]) => chrome.i18n.getMessage(k, s);
 
-export type Conn = "checking" | "ok" | "noHost" | "hostOld" | "extOld";
-
-/** 按 `hello` 判断连接状态：对方 `v` 低于我们的最低版本是 Glance 过旧；我们的版本低于对方 `min` 是扩展过旧。 */
-export function connState(hello: Hello | null): Conn {
-  if (!hello) return "noHost";
-  if (hello.v < PROTO_MIN) return "hostOld";
-  if (PROTO < hello.min) return "extOld";
-  return "ok";
-}
+export { connState };
 
 const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls = "", text = "") => {
   const e = document.createElement(tag);
@@ -37,6 +30,9 @@ const CONN_KEY: Record<Conn, string> = {
 
 export async function initPopup(root: HTMLElement): Promise<void> {
   let hello: Hello | null = null;
+  let helloErr: string | null = null;
+  let resolved = false;
+  let draft = ""; // 标签输入框里还没回车的文字：重绘时保留
   let recent: Target[] = [];
   let tags: string[] = [];
   let target: Target = { lib: null, rel: "" };
@@ -44,9 +40,10 @@ export async function initPopup(root: HTMLElement): Promise<void> {
   let browsing = false;
 
   const render = () => {
+    const hadFocus = root.contains(document.activeElement) && (document.activeElement as HTMLElement)?.dataset?.field === "tag";
     root.replaceChildren();
-    const conn = connState(hello);
-    const usable = conn === "ok" && !!hello && hello.libs.length > 0;
+    const conn: Conn = resolved ? connState(hello, helloErr) : "checking";
+    const usable = resolved && conn === "ok" && !!hello && hello.libs.length > 0;
     const live = conn === "ok" && !!hello;
 
     // 头
@@ -106,6 +103,8 @@ export async function initPopup(root: HTMLElement): Promise<void> {
     const input = el("input", "taginput");
     input.dataset.field = "tag";
     input.placeholder = msg("popup_tagHint");
+    input.value = draft;
+    input.addEventListener("input", () => (draft = input.value));
     const drawTags = () => {
       tagBox.replaceChildren(
         ...tags.map((t) => {
@@ -130,6 +129,7 @@ export async function initPopup(root: HTMLElement): Promise<void> {
       e.preventDefault();
       const next = sanitizeTags([...tags, input.value]);
       input.value = "";
+      draft = "";
       if (next.length !== tags.length) {
         tags = next;
         void setTags(tags).catch(() => undefined);
@@ -138,6 +138,7 @@ export async function initPopup(root: HTMLElement): Promise<void> {
       input.focus();
     });
     drawTags();
+    if (hadFocus) input.focus();
     body.append(tagBox);
 
     // 动作
@@ -256,11 +257,13 @@ export async function initPopup(root: HTMLElement): Promise<void> {
   try {
     const s = await send<StateReply>({ type: "glance:hello" });
     hello = s?.hello ?? null;
+    helloErr = s?.helloErr ?? null;
     recent = s?.recent ?? [];
     tags = sanitizeTags(s?.tags ?? []);
   } catch {
     hello = null;
   }
+  resolved = true;
   render();
 }
 

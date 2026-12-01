@@ -1,3 +1,4 @@
+import { connState } from "../shared/conn";
 import type { Hello } from "../shared/proto";
 import { targetLabel, type Target } from "../shared/targets";
 
@@ -10,9 +11,12 @@ export const MENU_INFO = "glance:info";
 export const MENU_RECENT = "glance:recent:";
 
 /** 纯函数：按连接状态与最近目标给出右键菜单。 */
-export function buildMenu(hello: Hello | null, recent: Target[], msg: (k: string, s?: string) => string = (k, s) => chrome.i18n.getMessage(k, s)): MenuItem[] {
+export function buildMenu(hello: Hello | null, recent: Target[], msg: (k: string, s?: string) => string = (k, s) => chrome.i18n.getMessage(k, s), helloErr: string | null = null): MenuItem[] {
   const root: MenuItem = { id: MENU_ROOT, title: msg("menu_root"), contexts: ["image"] };
   const child = (i: Partial<MenuItem> & { id: string }): MenuItem => ({ parentId: MENU_ROOT, contexts: ["image"], ...i });
+  const conn = connState(hello, helloErr);
+  if (conn === "extOld") return [root, child({ id: MENU_INFO, title: msg("menu_extOld") })];
+  if (conn === "hostOld") return [root, child({ id: MENU_INFO, title: msg("menu_hostOld") })];
   if (!hello) return [root, child({ id: MENU_INFO, title: msg("menu_noHost") })];
   if (hello.libs.length === 0) return [root, child({ id: MENU_INFO, title: msg("menu_noLibrary") })];
   const items: MenuItem[] = [root, child({ id: MENU_INBOX, title: msg("menu_default", hello.inbox) })];

@@ -7,6 +7,11 @@ const hello = (libs: Hello["libs"]): Hello => ({ v: 1, min: 1, app: "1", libs, i
 const lib = { uid: "u1", name: "Refs", offline: false };
 
 describe("buildMenu", () => {
+  it("version failure: extension-needs-update item; old host: host-old item", () => {
+    expect(buildMenu(null, [], msg, "version")[1].title).toBe("menu_extOld");
+    expect(buildMenu(null, [], msg, "disconnected")[1].title).toBe("menu_noHost");
+    expect(buildMenu({ ...hello([lib]), v: 0 }, [], msg)[1].title).toBe("menu_hostOld");
+  });
   it("not connected: one info child", () => {
     const m = buildMenu(null, [], msg);
     expect(m.map((i) => [i.id, i.title, i.parentId])).toEqual([

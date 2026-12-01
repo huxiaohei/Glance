@@ -304,5 +304,11 @@
   },
   "options_offline": {
     "message": "本扩展不联网"
+  },
+  "menu_extOld": {
+    "message": "扩展需要更新"
+  },
+  "menu_hostOld": {
+    "message": "Glance 版本过旧，请更新"
   }
 }

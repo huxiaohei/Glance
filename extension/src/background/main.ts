@@ -2,6 +2,7 @@ import { HostClient } from "../shared/client";
 import type { CollectMsg, CollectPageMsg, CountReply, DirsMsg, CountMsg, PageToBackground, PickMsg, StateReply } from "../shared/messages";
 import type { Hello, HelloInfo } from "../shared/proto";
 import type { Target } from "../shared/targets";
+import { isCollectFromMsg, isShotMsg, isTarget } from "../shared/popupMsgs";
 import { errorMessageKey } from "../shared/errors";
 import { newGroupId } from "../shared/groupId";
 import { shotStamp } from "../shared/stitch";
@@ -40,15 +41,15 @@ async function sayHello(c: HostClient): Promise<Hello | null> {
     await rebuildMenu();
     return hello as Hello;
   }
-  await setHello(null);
+  await setHello(null, (r as { code?: string }).code);
   await rebuildMenu();
   return null;
 }
 
 /** 按存下的 hello 与最近目标重建菜单（不联系 Glance）。 */
 async function rebuildMenu() {
-  const { hello, recent } = await getState();
-  await applyMenu(buildMenu(hello, recent, msg));
+  const { hello, helloErr, recent } = await getState();
+  await applyMenu(buildMenu(hello, recent, msg, helloErr));
 }
 
 /** 安装、启动、浏览器启动时：连一次 Glance 并重建菜单。 */
@@ -162,8 +163,6 @@ chrome.contextMenus.onClicked.addListener((info, tab) => {
 });
 
 const isStr = (x: unknown): x is string => typeof x === "string";
-const isTarget = (t: any): t is Target =>
-  !!t && (t.lib === null || isStr(t.lib)) && isStr(t.rel);
 const validCollect = (m: any): m is CollectMsg =>
   Array.isArray(m.items) &&
   m.items.every((i: any) => i && isStr(i.src) && (i.shot === undefined || isStr(i.shot))) &&
@@ -186,27 +185,28 @@ chrome.runtime.onMessage.addListener((m: PageToBackground, sender, sendResponse)
   const tabId = s.tab?.id;
   switch (m?.type) {
     case "glance:hello":
+      if (tabId !== undefined || !fromExtensionPage(s)) return;
       void (async () => {
         try {
           const c = await client();
-          if (c.closed || !(await sayHello(c))) await setHello(null);
+          if (c.closed) await setHello(null, "disconnected");
+          else await sayHello(c);
         } catch {
-          await setHello(null);
+          await setHello(null, "disconnected");
         }
         const st = await getState();
-        sendResponse({ hello: st.hello, recent: st.recent, tags: st.tags } satisfies StateReply);
+        sendResponse({ hello: st.hello, helloErr: st.helloErr, recent: st.recent, tags: st.tags } satisfies StateReply);
       })();
       return true;
     case "glance:collectPageFrom":
-      if (tabId !== undefined || !fromExtensionPage(s) || !isTarget((m as any).target)) return;
+      if (tabId !== undefined || !fromExtensionPage(s) || !isCollectFromMsg(m)) return;
       void activeTabId()
-        .then((id) => (id === undefined ? undefined : openCollectPage(id, (m as any).target)))
+        .then((id) => (id === undefined ? undefined : openCollectPage(id, m.target)))
         .catch(() => undefined);
       return;
     case "glance:shot": {
-      const sm = m as any;
-      if (tabId !== undefined || !fromExtensionPage(s) || !isTarget(sm.target)) return;
-      if (sm.mode !== "region" && sm.mode !== "visible" && sm.mode !== "full") return;
+      if (tabId !== undefined || !fromExtensionPage(s) || !isShotMsg(m)) return;
+      const sm = m;
       void activeTabId()
         .then((id) => (id === undefined ? undefined : startShot(id, sm.mode, sm.target)))
         .catch(() => undefined);

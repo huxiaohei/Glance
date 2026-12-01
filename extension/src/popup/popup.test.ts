@@ -7,7 +7,7 @@ import { renderOptions } from "../options/main";
 const hello: Hello = { v: 1, min: 1, app: "1.2.0", inbox: "Inbox", libs: [{ uid: "u1", name: "Refs", offline: false }] };
 let store: Record<string, any>;
 let sent: any[];
-let replies: { hello: Hello | null; count: number | null; dirs: Record<string, string[]> };
+let replies: { helloErr?: string; hello: Hello | null; count: number | null; dirs: Record<string, string[]> };
 let root: HTMLElement;
 const flush = () => new Promise((r) => setTimeout(r, 0));
 const q = (s: string) => root.querySelector(s) as HTMLElement;
@@ -23,7 +23,7 @@ beforeEach(() => {
       getManifest: () => ({ version: "1.2.0" }),
       sendMessage: vi.fn(async (m: any) => {
         sent.push(m);
-        if (m.type === "glance:hello") return { hello: replies.hello, recent: [], tags: [] };
+        if (m.type === "glance:hello") return { hello: replies.hello, helloErr: replies.helloErr ?? null, recent: [], tags: [] };
         if (m.type === "glance:countImages") return { count: replies.count };
         if (m.type === "glance:dirs") return { ok: true, dirs: replies.dirs[`${m.lib}|${m.rel}`] ?? [] };
       }),
@@ -52,8 +52,15 @@ describe("连接状态", () => {
     expect(q("[data-field=dot]").classList.contains("ok")).toBe(false);
     expect((q("[data-action=full]") as HTMLButtonElement).disabled).toBe(true);
   });
+  it("主机回 version 失败：扩展需要更新", async () => {
+    replies.hello = null;
+    replies.helloErr = "version";
+    await open();
+    expect(q("[data-field=status]").textContent).toBe("popup_extOld");
+  });
   it("两种版本过旧", () => {
     expect(connState({ ...hello, v: 0 })).toBe("hostOld");
+    expect(connState(null, "version")).toBe("extOld");
     expect(connState({ ...hello, min: 2 })).toBe("extOld");
     expect(connState(hello)).toBe("ok");
   });
@@ -66,6 +73,16 @@ describe("连接状态", () => {
 });
 
 describe("标签", () => {
+  it("后到的本页张数与 hello 重绘后保留已输入的文字", async () => {
+    replies.count = 3;
+    const done = initPopup(root);
+    const input = q("[data-field=tag]") as HTMLInputElement;
+    input.value = "半截";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    await done;
+    await flush();
+    expect((q("[data-field=tag]") as HTMLInputElement).value).toBe("半截");
+  });
   it("回车成胶囊并立即存储，× 删除", async () => {
     await open();
     const input = q("[data-field=tag]") as HTMLInputElement;

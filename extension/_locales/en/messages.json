@@ -304,5 +304,11 @@
   },
   "options_offline": {
     "message": "This extension does not use the network"
+  },
+  "menu_extOld": {
+    "message": "Extension needs an update"
+  },
+  "menu_hostOld": {
+    "message": "Glance is too old, please update it"
   }
 }

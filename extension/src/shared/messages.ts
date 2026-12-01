@@ -78,6 +78,8 @@ export interface StateMsg {
 }
 export interface StateReply {
   hello: Hello | null;
+  /** hello 失败的错误码；`version` 表示扩展过旧。 */
+  helloErr?: string | null;
   recent: Target[];
   tags: string[];
 }
