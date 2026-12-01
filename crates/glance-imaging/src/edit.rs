@@ -94,7 +94,7 @@ pub fn src_format_of(bytes: &[u8]) -> Option<SrcFormat> {
         Some(SrcFormat::Tiff)
     } else if bytes.starts_with(b"8BPS") {
         // 版本号 1 是 PSD；2 是 PSB，按读不出处理
-        (bytes.get(4..6) == Some(&[0, 1])).then_some(SrcFormat::Psd)
+        crate::psd::is_psd(bytes).then_some(SrcFormat::Psd)
     } else if crate::svg::is_svg_text(bytes) {
         Some(SrcFormat::Svg)
     } else {

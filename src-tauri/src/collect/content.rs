@@ -22,7 +22,12 @@ pub fn prepare(bytes: Vec<u8>) -> Result<(Vec<u8>, &'static str), ErrCode> {
         return Ok((bytes, "svg"));
     }
     if bytes.starts_with(b"8BPS") {
-        return Ok((bytes, "psd"));
+        // 版本 2 是 PSB，不认
+        return if glance_imaging::psd::is_psd(&bytes) {
+            Ok((bytes, "psd"))
+        } else {
+            Err(ErrCode::Unsupported)
+        };
     }
     let ext = match guess_raster(&bytes) {
         Some(RasterKind::Png) => "png",
@@ -150,6 +155,94 @@ mod tests {
         assert_eq!(
             prepare(vec![0, 0, 1, 0, 1, 0, 16, 16, 0, 0]),
             Err(ErrCode::Unsupported)
+        );
+    }
+
+    #[test]
+    fn psb_unsupported() {
+        assert_eq!(
+            prepare(b"8BPS\x00\x02rest".to_vec()),
+            Err(ErrCode::Unsupported)
+        );
+    }
+
+    fn crc32(data: &[u8]) -> u32 {
+        let mut c = !0u32;
+        for &b in data {
+            c ^= u32::from(b);
+            for _ in 0..8 {
+                c = if c & 1 != 0 {
+                    (c >> 1) ^ 0xEDB8_8320
+                } else {
+                    c >> 1
+                };
+            }
+        }
+        !c
+    }
+
+    fn ico_wrap(w: u8, h: u8, bpp: u16, payload: &[u8]) -> Vec<u8> {
+        let mut ico = vec![0, 0, 1, 0, 1, 0, w, h, 0, 0, 1, 0];
+        ico.extend(bpp.to_le_bytes());
+        ico.extend((payload.len() as u32).to_le_bytes());
+        ico.extend(22u32.to_le_bytes());
+        ico.extend(payload);
+        ico
+    }
+
+    #[test]
+    fn ico_with_huge_png_is_too_large() {
+        let d = rgba(2, 2);
+        let mut png = encode_png_fast(view(&d, 2, 2)).unwrap();
+        // IHDR 数据在 16..29：改宽高为 20000，再重算 CRC（签名 8 + 长度 4 + 类型 4）
+        png[16..20].copy_from_slice(&20000u32.to_be_bytes());
+        png[20..24].copy_from_slice(&20000u32.to_be_bytes());
+        let crc = crc32(&png[12..29]);
+        png[29..33].copy_from_slice(&crc.to_be_bytes());
+        assert_eq!(prepare(ico_wrap(0, 0, 32, &png)), Err(ErrCode::TooLarge));
+    }
+
+    #[test]
+    fn bmp_ico_converted_with_alpha() {
+        let mut dib = Vec::new();
+        dib.extend(40u32.to_le_bytes());
+        dib.extend(2i32.to_le_bytes());
+        dib.extend(4i32.to_le_bytes()); // 高度含 AND 掩码，翻倍
+        dib.extend(1u16.to_le_bytes());
+        dib.extend(32u16.to_le_bytes());
+        dib.extend([0u8; 24]);
+        // 自下而上的 BGRA：下行两个不透明，上行第一个全透明
+        dib.extend([1, 2, 3, 255, 4, 5, 6, 255]);
+        dib.extend([7, 8, 9, 0, 10, 11, 12, 255]);
+        dib.extend([0u8; 8]); // AND 掩码，每行补到 4 字节
+        let (out, ext) = prepare(ico_wrap(2, 2, 32, &dib)).unwrap();
+        assert_eq!(ext, "png");
+        let back = glance_imaging::decode_rgba(&out, 1 << 20).unwrap();
+        assert_eq!((back.width, back.height), (2, 2));
+        assert_eq!(back.rgba[3], 0);
+        assert_eq!(back.rgba[7], 255);
+        assert_eq!(&back.rgba[8..11], &[3, 2, 1]);
+    }
+
+    #[test]
+    fn gif_bmp_tif_mapped() {
+        assert_eq!(
+            prepare(b"GIF89a\x01\x00\x01\x00\x00\x00\x00".to_vec())
+                .unwrap()
+                .1,
+            "gif"
+        );
+        assert_eq!(
+            prepare(b"BM\x1e\0\0\0\0\0\0\0\x1a\0\0\0".to_vec())
+                .unwrap()
+                .1,
+            "bmp"
+        );
+        assert_eq!(
+            prepare(glance_imaging::testkit::tiff_rgb16(2, 2, None))
+                .unwrap()
+                .1,
+            "tif"
         );
     }
 }

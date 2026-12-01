@@ -447,6 +447,11 @@ pub fn slim<R: Read + Seek>(r: &mut R, file_len: u64) -> Result<Vec<u8>, Imaging
     Ok(out)
 }
 
+/// 签名 `8BPS` 且版本为 1 才是 PSD；版本 2 是 PSB，按读不出处理。
+pub fn is_psd(bytes: &[u8]) -> bool {
+    bytes.starts_with(b"8BPS") && bytes.get(4..6) == Some(&[0, 1])
+}
+
 /// 只看文件头的宽高（目录扫描用，不读资源段）：签名 `8BPS`、版本 1，宽高须在 1..=30000，
 /// 与解码时的文件头检查一致。`header` 至少 22 字节，否则 None。
 pub fn dims(header: &[u8]) -> Option<(u32, u32)> {
