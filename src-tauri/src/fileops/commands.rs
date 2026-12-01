@@ -340,13 +340,13 @@ fn resolve_rel_dir(root: &Path, dir: &str) -> Result<PathBuf, FsError> {
 /// 写法移进根下的子目录时，提示里的路径落在根外，条目会被删掉再以新 id 加回。
 /// 解析失败（多半是目录不存在）→ NotFound。
 #[cfg(not(windows))]
-fn canonical_dest(path: PathBuf) -> Result<PathBuf, FsError> {
+pub(crate) fn canonical_dest(path: PathBuf) -> Result<PathBuf, FsError> {
     std::fs::canonicalize(&path).map_err(|_| FsError::NotFound)
 }
 
 /// Windows 上会话根不做规范化（规范化会加 `\\?\` 前缀），目标目录也照原样用。（未在本机编译）
 #[cfg(windows)]
-fn canonical_dest(path: PathBuf) -> Result<PathBuf, FsError> {
+pub(crate) fn canonical_dest(path: PathBuf) -> Result<PathBuf, FsError> {
     Ok(path)
 }
 

@@ -28,25 +28,13 @@ pub trait Disk {
 
 type Touched = Vec<(LibraryId, String)>;
 
-fn comp_eq(a: Component, b: Component) -> bool {
-    if cfg!(windows) {
-        a.as_os_str().to_string_lossy().to_lowercase()
-            == b.as_os_str().to_string_lossy().to_lowercase()
-    } else {
-        a == b
-    }
-}
-
-/// 按组件判断前缀并取相对键（任务 5 再换成 `paths::contains`）。
+/// 取相对键：`path` 在 `root` 之内且不是 `root` 自身，其余组件都是普通名字。
 fn strip_root(root: &Path, path: &Path) -> Option<String> {
-    let mut pc = path.components();
-    for r in root.components() {
-        if !comp_eq(r, pc.next()?) {
-            return None;
-        }
+    if !super::paths::contains(root, path) {
+        return None;
     }
     let mut parts = Vec::new();
-    for c in pc {
+    for c in path.components().skip(root.components().count()) {
         match c {
             Component::Normal(s) => parts.push(s.to_string_lossy().into_owned()),
             _ => return None,
