@@ -15,7 +15,7 @@ use super::queue::{
     write_record,
 };
 use super::target::{Target, collect_target, inbox_name, list_dirs, load_list};
-use crate::fileops::edit_save::write_new;
+use crate::fileops::edit_save::{WriteOutcome, write_new};
 use crate::fileops::fsx::FsError;
 use crate::library::list::ListFile;
 use crate::library::recover::hash_bytes;
@@ -106,7 +106,10 @@ pub fn run_host<R: Read + Send + 'static, W: Write>(
 }
 
 struct InFlight {
+    /// `begin` 时的目标；`end` 写盘前按 `lib`、`rel` 重新解析，须仍是同一个目录。
     target: Target,
+    lib: Option<String>,
+    rel: String,
     size: u64,
     image_url: String,
     page_url: String,
@@ -163,6 +166,28 @@ fn file_name(p: &Path) -> String {
         .unwrap_or_default()
 }
 
+fn is_chunk(frame: &[u8]) -> bool {
+    serde_json::from_slice::<serde_json::Value>(frame)
+        .ok()
+        .and_then(|v| v.get("type").and_then(|t| t.as_str()).map(|t| t == "chunk"))
+        .unwrap_or(false)
+}
+
+/// 记录写不出时删掉本进程刚写的文件与新建的目录（深的在前），不能“有图没来源”。
+/// 文件删不掉时往 `log` 写一行（只有文件名与错误，不带目录），留下孤儿文件的线索。
+fn discard_written(out: &WriteOutcome, log: &mut impl Write) {
+    if let Err(e) = std::fs::remove_file(&out.path) {
+        let _ = writeln!(
+            log,
+            "glance collector: could not remove {} after queue failure: {e}",
+            file_name(&out.path)
+        );
+    }
+    for d in &out.new_dirs {
+        let _ = std::fs::remove_dir(d);
+    }
+}
+
 fn fs_code(e: FsError) -> ErrCode {
     match e {
         FsError::DiskFull => ErrCode::DiskFull,
@@ -191,6 +216,11 @@ impl Host {
                 return Some(reply_err(&id.unwrap_or_default(), ErrCode::UnknownRequest));
             }
             Err(ParseFail::Bad { id }) => {
+                // 坏的块不应答（块本来就没有应答），记在在途上，`end` 时报。
+                if is_chunk(frame) {
+                    self.fail_inflight(ErrCode::BadRequest);
+                    return None;
+                }
                 return Some(reply_err(&id.unwrap_or_default(), ErrCode::BadRequest));
             }
         };
@@ -236,6 +266,8 @@ impl Host {
                 let target = collect_target(&list, h.zh, lib.as_deref(), &rel)?;
                 h.inflight = Some(InFlight {
                     target,
+                    lib,
+                    rel,
                     size,
                     image_url,
                     page_url,
@@ -336,10 +368,28 @@ impl Host {
                 }
             }
         };
-        if err.is_some() {
-            f.failed = err;
+        if let Some(code) = err {
+            self.fail_inflight(code);
+        }
+    }
+
+    fn fail_inflight(&mut self, code: ErrCode) {
+        if let Some(f) = self.inflight.as_mut()
+            && f.failed.is_none()
+        {
+            f.failed = Some(code);
             f.buf = Vec::new();
         }
+    }
+
+    /// 写盘前重读清单：素材库可能在传输期间被移除、换了路径、离线或变成只读。
+    fn recheck(&self, f: &InFlight) -> Result<(), ErrCode> {
+        let list = load_list(&self.config_dir)?;
+        let now = collect_target(&list, self.zh, f.lib.as_deref(), &f.rel)?;
+        if now.dir != f.target.dir || now.lib_uid != f.target.lib_uid {
+            return Err(ErrCode::BadTarget);
+        }
+        Ok(())
     }
 
     fn finish(&mut self, f: InFlight) -> Result<serde_json::Value, ErrCode> {
@@ -349,6 +399,7 @@ impl Host {
         if f.buf.len() as u64 != f.size {
             return Err(ErrCode::BadRequest);
         }
+        self.recheck(&f)?;
         let (bytes, ext) = prepare(f.buf)?;
         let size = bytes.len() as u64;
         let ms = now_ms();
@@ -383,11 +434,7 @@ impl Host {
         };
         let out = write_new(&f.target.dir, &name, &bytes).map_err(fs_code)?;
         if write_record(&self.config_dir, &record(RecordKind::New, out.path.clone())).is_err() {
-            // 不能“有图没来源”：删掉本进程刚写的文件与新建的目录（深的在前）。
-            let _ = std::fs::remove_file(&out.path);
-            for d in &out.new_dirs {
-                let _ = std::fs::remove_dir(d);
-            }
+            discard_written(&out, &mut std::io::stderr());
             return Err(ErrCode::QueueFailed);
         }
         index.add(out.path.clone(), size);
@@ -937,6 +984,125 @@ mod tests {
         assert_eq!(r["code"], "unknownRequest");
         assert_eq!(c.hello()["ok"], true);
         c.close();
+    }
+
+    #[test]
+    fn target_turned_read_only_before_end() {
+        let e = env();
+        let data = jpeg(10);
+        let mut c = Conn::new(&e.cfg);
+        assert_eq!(c.begin(json!({"size": data.len()}))["ok"], true);
+        c.chunk(0, &data);
+        fs::create_dir_all(e.lib.join(".glance")).unwrap();
+        fs::write(
+            e.lib.join(".glance/annotations.json"),
+            r#"{"format":99,"uid":"u1","items":{}}"#,
+        )
+        .unwrap();
+        assert_eq!(c.end()["code"], "libraryReadOnly");
+        c.close();
+        assert_nothing_left(&e);
+        assert!(!e.lib.join("收集箱").exists());
+    }
+
+    #[test]
+    fn library_removed_before_end() {
+        let e = env();
+        let data = jpeg(11);
+        let mut c = Conn::new(&e.cfg);
+        assert_eq!(
+            c.begin(json!({"lib":"u1","rel":"a","size": data.len()}))["ok"],
+            true
+        );
+        c.chunk(0, &data);
+        save(&e.cfg, &ListFile::default()).unwrap();
+        assert_eq!(c.end()["code"], "noLibrary");
+        c.close();
+        assert_nothing_left(&e);
+        assert!(!e.lib.join("a").exists());
+    }
+
+    #[test]
+    fn library_moved_before_end_is_bad_target() {
+        let e = env();
+        let data = jpeg(12);
+        let other = e.lib.with_file_name("另一个");
+        fs::create_dir_all(&other).unwrap();
+        let mut c = Conn::new(&e.cfg);
+        assert_eq!(c.begin(json!({"size": data.len()}))["ok"], true);
+        c.chunk(0, &data);
+        // 同一个 uid 换了路径：解析出的目录与 begin 时不同
+        save(
+            &e.cfg,
+            &ListFile {
+                libraries: vec![ListEntry {
+                    path: other.to_string_lossy().into_owned(),
+                    uid: "u1".into(),
+                    count: None,
+                }],
+                default: Some("u1".into()),
+                inbox: String::new(),
+            },
+        )
+        .unwrap();
+        assert_eq!(c.end()["code"], "badTarget");
+        c.close();
+        assert_nothing_left(&e);
+        assert!(names(&other).is_empty());
+    }
+
+    #[test]
+    fn malformed_chunk_fails_transfer_silently() {
+        let e = env();
+        let data = jpeg(13);
+        let mut c = Conn::new(&e.cfg);
+        assert_eq!(c.begin(json!({"size": data.len()}))["ok"], true);
+        // 缺 data 字段：解析失败，但类型是 chunk，不应答
+        c.send(json!({"type":"chunk","id":"c","seq":0}));
+        c.chunk(0, &data);
+        let r = c.end();
+        assert_eq!(r["id"], "e", "{r}");
+        assert_eq!(r["code"], "badRequest");
+        c.close();
+        assert_nothing_left(&e);
+    }
+
+    #[test]
+    fn malformed_chunk_without_transfer_is_silent() {
+        let e = env();
+        let mut c = Conn::new(&e.cfg);
+        c.send(json!({"type":"chunk","id":"c"}));
+        let r = c.hello();
+        assert_eq!(r["id"], "h", "{r}");
+        c.close();
+    }
+
+    #[test]
+    fn failed_cleanup_logs_file_name_only() {
+        let t = tempfile::tempdir().unwrap();
+        let out = WriteOutcome {
+            path: t.path().join("秘密目录").join("a.jpg"),
+            new_dirs: vec![],
+        };
+        let mut log = Vec::new();
+        discard_written(&out, &mut log);
+        let line = String::from_utf8(log).unwrap();
+        assert_eq!(line.lines().count(), 1, "{line}");
+        assert!(line.contains("a.jpg"), "{line}");
+        assert!(!line.contains("秘密目录"), "{line}");
+
+        let mut log = Vec::new();
+        let f = t.path().join("b.jpg");
+        fs::write(&f, b"x").unwrap();
+        discard_written(
+            &WriteOutcome {
+                path: f.clone(),
+                new_dirs: vec![],
+            },
+            &mut log,
+        );
+        assert!(log.is_empty());
+        assert!(!f.exists());
     }
 
     #[test]

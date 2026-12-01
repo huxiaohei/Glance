@@ -8,9 +8,51 @@ use serde_json::{Value, json};
 use std::io::{Read, Write};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
+use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
-fn spawn(cfg: &Path, id: &str) -> Child {
+/// 回归时宁可快速失败也不卡住：每条应答最多等这么久，测试结束（含 panic）时子进程一律结束。
+const REPLY_LIMIT: Duration = Duration::from_secs(20);
+
+struct Guard(Child);
+
+impl Drop for Guard {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// 在辅助线程里读应答帧，主线程按超时收。
+fn replies(mut r: impl Read + Send + 'static) -> Receiver<Value> {
+    let (tx, rx) = channel();
+    std::thread::spawn(move || {
+        loop {
+            let mut n = [0u8; 4];
+            if r.read_exact(&mut n).is_err() {
+                break;
+            }
+            let mut b = vec![0u8; u32::from_ne_bytes(n) as usize];
+            if r.read_exact(&mut b).is_err() {
+                break;
+            }
+            let Ok(v) = serde_json::from_slice(&b) else {
+                break;
+            };
+            if tx.send(v).is_err() {
+                break;
+            }
+        }
+    });
+    rx
+}
+
+fn recv(rx: &Receiver<Value>) -> Value {
+    rx.recv_timeout(REPLY_LIMIT)
+        .expect("no reply from collector within the time limit")
+}
+
+fn spawn(cfg: &Path, id: &str) -> Guard {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_glance"));
     cmd.arg(format!("chrome-extension://{id}/"));
     if cfg!(windows) {
@@ -21,6 +63,7 @@ fn spawn(cfg: &Path, id: &str) -> Child {
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
+        .map(Guard)
         .unwrap()
 }
 
@@ -31,15 +74,8 @@ fn send(w: &mut impl Write, v: Value) {
     w.flush().unwrap();
 }
 
-fn recv(r: &mut impl Read) -> Value {
-    let mut n = [0u8; 4];
-    r.read_exact(&mut n).unwrap();
-    let mut b = vec![0u8; u32::from_ne_bytes(n) as usize];
-    r.read_exact(&mut b).unwrap();
-    serde_json::from_slice(&b).unwrap()
-}
-
-fn wait(child: &mut Child, limit: Duration) -> Option<i32> {
+fn wait(child: &mut Guard, limit: Duration) -> Option<i32> {
+    let child = &mut child.0;
     let t = Instant::now();
     while t.elapsed() < limit {
         if let Some(s) = child.try_wait().unwrap() {
@@ -93,14 +129,14 @@ fn collects_through_real_process() {
     .unwrap();
 
     let mut child = spawn(&cfg, DEV_ID);
-    let mut w = child.stdin.take().unwrap();
-    let mut r = child.stdout.take().unwrap();
+    let mut w = child.0.stdin.take().unwrap();
+    let r = replies(child.0.stdout.take().unwrap());
 
     send(
         &mut w,
         json!({"type":"hello","id":"1","v":1,"ext":"0.1.0","browser":"chrome","lang":"zh-CN"}),
     );
-    let h = recv(&mut r);
+    let h = recv(&r);
     assert_eq!(h["ok"], true, "{h}");
     assert_eq!(h["libs"][0]["name"], "库名");
 
@@ -112,7 +148,7 @@ fn collects_through_real_process() {
                "imageUrl":"https://cdn.x.com/a/cyber_ronin_03.jpg","pageUrl":"https://x.com/p",
                "title":"T","tags":["角色"],"group":"g"}),
     );
-    assert_eq!(recv(&mut r)["ok"], true);
+    assert_eq!(recv(&r)["ok"], true);
     for (i, c) in data.chunks(2000).enumerate() {
         send(
             &mut w,
@@ -120,7 +156,7 @@ fn collects_through_real_process() {
         );
     }
     send(&mut w, json!({"type":"end","id":"4"}));
-    let e = recv(&mut r);
+    let e = recv(&r);
     assert_eq!(e["status"], "saved", "{e}");
     assert_eq!(e["place"], "库名 / 收集箱");
 

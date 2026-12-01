@@ -8,6 +8,8 @@ use crate::library::store::{self, Probe};
 use std::path::{Path, PathBuf};
 
 const MAX_DIRS: usize = 2000;
+/// 名字的 UTF-8 字节合计上限：应答单条不能超过 1 MiB，留出 JSON 引号、逗号与转义的余量。
+const MAX_DIRS_BYTES: usize = 900 * 1024;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Target {
@@ -108,8 +110,12 @@ pub fn collect_target(
     })
 }
 
-/// 一层子文件夹名：略过 `.` 开头，按名字排序，最多 2000 个。
+/// 一层子文件夹名：略过 `.` 开头，按名字排序，最多 2000 个，名字合计不超过 900 KiB。
 pub fn list_dirs(dir: &Path) -> Vec<String> {
+    list_dirs_within(dir, MAX_DIRS, MAX_DIRS_BYTES)
+}
+
+fn list_dirs_within(dir: &Path, max: usize, max_bytes: usize) -> Vec<String> {
     let Ok(rd) = std::fs::read_dir(dir) else {
         return Vec::new();
     };
@@ -120,7 +126,16 @@ pub fn list_dirs(dir: &Path) -> Vec<String> {
         .filter(|n| !n.starts_with('.'))
         .collect();
     v.sort();
-    v.truncate(MAX_DIRS);
+    v.truncate(max);
+    let mut total = 0;
+    let keep = v
+        .iter()
+        .take_while(|n| {
+            total += n.len();
+            total <= max_bytes
+        })
+        .count();
+    v.truncate(keep);
     v
 }
 
@@ -303,5 +318,26 @@ mod tests {
         fs::create_dir(t.path().join(".x")).unwrap();
         fs::write(t.path().join("f.png"), b"x").unwrap();
         assert_eq!(list_dirs(t.path()), vec!["a".to_string()]);
+    }
+
+    #[test]
+    fn list_dirs_capped_by_bytes() {
+        let t = tempfile::tempdir().unwrap();
+        // 每个名字 200 字节（UTF-8），1000 个共约 195 KiB，未超预算
+        for i in 0..1000 {
+            fs::create_dir(t.path().join(format!("{i:04}{}", "a".repeat(196)))).unwrap();
+        }
+        assert_eq!(list_dirs(t.path()).len(), 1000);
+        let n: usize = list_dirs_within(t.path(), 2000, 50 * 200)
+            .iter()
+            .map(|s| s.len())
+            .sum();
+        assert!(n <= 50 * 200, "{n}");
+        assert_eq!(list_dirs_within(t.path(), 2000, 50 * 200).len(), 50);
+    }
+
+    #[test]
+    fn list_dirs_byte_budget_is_900_kib() {
+        assert_eq!(MAX_DIRS_BYTES, 900 * 1024);
     }
 }
