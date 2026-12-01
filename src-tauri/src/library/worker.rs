@@ -6,6 +6,7 @@ use super::paths::LibError;
 use super::types::*;
 use crate::catalog::reconcile::FsHint;
 use crate::catalog::registry::{FileId, Registry};
+use crate::collect::queue::QueueRecord;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
@@ -37,6 +38,8 @@ pub(super) enum Msg {
     TagRename(String, String, Sender<TagOpResult>),
     TagDelete(String, Sender<TagOpResult>),
     Poke,
+    /// 收件进程写下的待登记记录（队列文件路径与内容）；`live` 为真表示运行中新到的。
+    Collected(Vec<(PathBuf, QueueRecord)>, bool),
     /// 测试用：让工作线程在处理消息时 panic。
     #[cfg(test)]
     Panic,
@@ -244,6 +247,13 @@ impl Handle {
     pub fn poke(&self) {
         self.send(Msg::Poke);
     }
+
+    /// 交来待登记记录（按文件名排好序）；不等回信。记录型入口忽略。
+    pub fn collected(&self, items: Vec<(PathBuf, QueueRecord)>, live: bool) {
+        if !items.is_empty() {
+            self.send(Msg::Collected(items, live));
+        }
+    }
 }
 
 /// 收件口轮询周期：驱动写盘防抖与定时外部检查。
@@ -340,6 +350,9 @@ fn handle(w: &mut super::state::Worker, msg: Msg) {
             let _ = r.send(w.tag_delete(&name));
         }
         Msg::Poke => w.external_check(),
+        Msg::Collected(items, live) => {
+            let _ = w.apply_collected(items, live);
+        }
         #[cfg(test)]
         Msg::Panic => panic!("测试用的 panic"),
     }

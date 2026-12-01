@@ -6,6 +6,7 @@ pub mod paths;
 pub mod recover;
 pub mod types;
 mod annot;
+mod collected;
 mod locale;
 mod register;
 mod session;

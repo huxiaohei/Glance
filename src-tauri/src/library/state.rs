@@ -41,6 +41,8 @@ pub(super) struct Meta {
     /// 写失败已提示过，成功前不再重复提示。
     pub write_failed: bool,
     pub count: Option<u64>,
+    /// 已应用到内存、等下次写盘成功后才删的待登记记录文件。
+    pub collect_pending: Vec<PathBuf>,
 }
 
 impl Meta {
@@ -54,6 +56,7 @@ impl Meta {
             changed_at: Instant::now(),
             write_failed: false,
             count,
+            collect_pending: Vec::new(),
         }
     }
 }
@@ -96,6 +99,8 @@ pub struct Worker {
     pub(super) fp_disk: Box<dyn Disk + Send>,
     /// 清单文件读不出、也没能改名留底：这次运行不写它，免得盖掉。
     pub(super) list_frozen: bool,
+    /// 已应用、待删的待登记记录文件：同一份再送来时不再应用。
+    pub(super) applied: HashSet<PathBuf>,
 }
 
 pub(super) fn now_ms() -> i64 {
@@ -190,6 +195,7 @@ impl Worker {
             last_check: Instant::now(),
             fp_disk: Box::new(RealDisk),
             list_frozen: false,
+            applied: HashSet::new(),
         }
     }
 
@@ -589,6 +595,7 @@ impl Worker {
                 LibState::ReadOnly => {
                     self.meta[i].dirty = false;
                     self.meta[i].edited = false;
+                    self.release_collected(i);
                 }
                 _ => {}
             }
@@ -622,6 +629,7 @@ impl Worker {
                     self.libs[i].items = doc.items;
                     self.set_state(i, LibState::ReadOnly);
                     self.meta[i].dirty = false;
+                    self.release_collected(i);
                     self.notice(NoticeCode::ReadOnly, i);
                     self.emit_libraries();
                     return;
@@ -641,6 +649,8 @@ impl Worker {
                 m.dirty = false;
                 m.edited = false;
                 m.write_failed = false;
+                // 标注已落盘：这时才删对应的待登记记录（反目标 1）。
+                self.drop_collected(i);
             }
             Err(_) => {
                 // 保留脏标记，隔一个防抖周期再试；同一段失败只提示一次。
@@ -721,6 +731,7 @@ impl Worker {
                 self.libs[i].items = doc.items;
                 self.meta[i].stamp = Some(st);
                 self.set_state(i, LibState::ReadOnly);
+                self.release_collected(i);
                 self.notice(NoticeCode::ReadOnly, i);
                 return;
             }
