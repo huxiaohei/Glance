@@ -680,6 +680,66 @@ mod tests {
         assert_ne!(a, new_uid(Path::new("/x")));
     }
 
+    /// 5 万条、每条 3 个标签与指纹：`save` 与 `load` 各跑 5 次取中位数。目标写出 ≤ 200 ms。
+    /// `cargo test --release -p glance timing_50k -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn timing_50k() {
+        use super::super::model::Fingerprint;
+        use std::time::Instant;
+        let mut items = Items::new();
+        for i in 0..50_000u32 {
+            let mut b3 = [0u8; 16];
+            b3[..4].copy_from_slice(&i.to_le_bytes());
+            let rec = Record {
+                t: 1_764_000_000_000 + i as i64,
+                tags: vec![
+                    format!("角色/武将{}", i % 97),
+                    format!("风格{}", i % 13),
+                    "参考".to_string(),
+                ],
+                fp: Some(Fingerprint {
+                    size: 100_000 + i as u64,
+                    mtime_ms: 1_763_000_000_000 + i as i64,
+                    b3,
+                }),
+                ..Default::default()
+            };
+            items.insert(format!("立绘/第{}组/图片_{:05}.png", i / 500, i), rec);
+        }
+        let d = doc("0123456789abcdef", items);
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join(".glance");
+        let median = |mut v: Vec<f64>| {
+            v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            v[v.len() / 2]
+        };
+        let mut saves = Vec::new();
+        for _ in 0..5 {
+            let t0 = Instant::now();
+            save(&dir, &d).unwrap();
+            saves.push(t0.elapsed().as_secs_f64() * 1000.0);
+        }
+        let mut loads = Vec::new();
+        for _ in 0..5 {
+            let t0 = Instant::now();
+            match load(&dir) {
+                Loaded::Ok(got, _) => assert_eq!(got.items.len(), 50_000),
+                other => panic!("{:?}", std::mem::discriminant(&other)),
+            }
+            loads.push(t0.elapsed().as_secs_f64() * 1000.0);
+        }
+        let size = fs::metadata(dir.join(FILE)).unwrap().len();
+        println!(
+            "timing_50k: 文件 {:.1} MB；save 中位数 {:.1} ms {:?}；load 中位数 {:.1} ms {:?}",
+            size as f64 / 1_048_576.0,
+            median(saves.clone()),
+            saves,
+            median(loads.clone()),
+            loads
+        );
+    }
+
     #[test]
     fn stamp_matches_save() {
         let tmp = tempfile::tempdir().unwrap();
