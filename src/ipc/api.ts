@@ -128,7 +128,7 @@ export function fsUndo(): Promise<UndoReport> {
   return invoke<UndoReport>("fs_undo");
 }
 
-/** 只撤销带这个号的那一步；当前步骤已不是它时后端什么也不做，返回 superseded。 */
+/** 只撤销带这个号的那一步；当前步骤已不是它时后端什么也不做：日志里还有别的步骤返回 superseded，日志已空返回 kind 为 null、superseded 为假（前端提示“没有可撤销的”）。 */
 export function fsUndoToken(token: number): Promise<UndoReport> {
   return invoke<UndoReport>("fs_undo_token", { token });
 }

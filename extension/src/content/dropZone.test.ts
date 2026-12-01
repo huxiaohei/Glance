@@ -19,7 +19,7 @@ beforeEach(() => {
   root = document.createElement("div").attachShadow({ mode: "open" });
   onDrop = vi.fn();
   off?.();
-  off = installDropZone(document, root, async () => targets, onDrop as any);
+  off = installDropZone(document, root, async () => targets, onDrop as any, undefined, { allowUntrusted: true });
 });
 
 describe("installDropZone", () => {
@@ -82,5 +82,13 @@ describe("installDropZone", () => {
     document.getElementById("p")!.dispatchEvent(new Event("drop", { bubbles: true }));
     expect(items()).toHaveLength(0);
     expect(onDrop).not.toHaveBeenCalled();
+  });
+
+  it("ignores untrusted dragstart in production mode", async () => {
+    off();
+    off = installDropZone(document, root, async () => targets, onDrop as any);
+    document.getElementById("i")!.dispatchEvent(new Event("dragstart", { bubbles: true }));
+    await flush();
+    expect(items()).toHaveLength(0);
   });
 });

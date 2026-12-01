@@ -58,8 +58,8 @@ pub fn write_record(config_dir: &Path, rec: &QueueRecord) -> io::Result<PathBuf>
     Ok(path)
 }
 
-/// 按文件名排序读出全部记录；解析失败的改名为 `<名>.bad`（已有则改为 `<名>.bad-<毫秒>`），
-/// 目录缺失返回空。
+/// 按文件名排序读出全部记录；读到字节但解析失败的改名为 `<名>.bad`（已有则改为 `<名>.bad-<毫秒>`），
+/// 读不出的跳过、留待下次；目录缺失返回空。
 pub fn read_all(config_dir: &Path) -> Vec<(PathBuf, QueueRecord)> {
     let dir = config_dir.join(QUEUE_DIR);
     let Ok(rd) = std::fs::read_dir(&dir) else {
@@ -73,12 +73,13 @@ pub fn read_all(config_dir: &Path) -> Vec<(PathBuf, QueueRecord)> {
     files.sort_by(|a, b| a.file_name().cmp(&b.file_name()));
     let mut out = Vec::new();
     for p in files {
-        let parsed = std::fs::read(&p)
-            .ok()
-            .and_then(|b| serde_json::from_slice::<QueueRecord>(&b).ok());
-        match parsed {
-            Some(r) => out.push((p, r)),
-            None => retire(&p),
+        // 读不出（被占用、权限一时不对）留待下一次；只有读到了字节而解析失败才算坏记录。
+        let Ok(bytes) = std::fs::read(&p) else {
+            continue;
+        };
+        match serde_json::from_slice::<QueueRecord>(&bytes) {
+            Ok(r) => out.push((p, r)),
+            Err(_) => retire(&p),
         }
     }
     out
@@ -200,6 +201,25 @@ mod tests {
         assert!(!q.join("garbage.json").exists());
         assert!(q.join("garbage.json.bad").exists());
         assert!(q.join("x.json.tmp").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unreadable_record_is_kept_not_retired() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let q = d.path().join(QUEUE_DIR);
+        std::fs::create_dir_all(&q).unwrap();
+        let f = q.join("locked.json");
+        std::fs::write(&f, b"{nope").unwrap();
+        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o000)).unwrap();
+        if std::fs::read(&f).is_ok() {
+            return; // 以特权身份运行时读得出，无从构造
+        }
+        assert!(read_all(d.path()).is_empty());
+        assert!(f.exists());
+        assert!(!q.join("locked.json.bad").exists());
+        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o644)).unwrap();
     }
 
     #[test]

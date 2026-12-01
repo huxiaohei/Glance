@@ -1,4 +1,5 @@
 import { useEffect } from "react";
+import { IS_MAC } from "../../app/keys";
 import { t, locale, type MessageKey } from "../../i18n";
 import { collectorOpenStore } from "../../ipc/api";
 import type { CollectorBrowser, CollectorStatus } from "../../ipc/types";
@@ -48,7 +49,7 @@ export default function CollectorSettings() {
       {status?.state === "needsRepair" && status.reason === "transient" && (
         <p className="settings-collector-hint">{t("settings.collector.transient")}</p>
       )}
-      <p className="settings-collector-hint">{t("settings.collector.macHint")}</p>
+      {IS_MAC && <p className="settings-collector-hint">{t("settings.collector.macHint")}</p>}
       <div className="settings-row settings-lib-buttons">
         {store("chrome", "settings.collector.chrome")}
         {store("edge", "settings.collector.edge")}

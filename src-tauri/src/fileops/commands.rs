@@ -322,7 +322,8 @@ pub fn run_undo_token(
             kind: None,
             done: 0,
             failed: Vec::new(),
-            superseded: true,
+            // 日志已空（例如刚按过 Mod+Z）是“没有可撤销的”，不是被更新的操作顶替
+            superseded: !undo.is_empty(),
         },
     }
 }
@@ -1445,6 +1446,21 @@ mod tests {
         let r = run_undo_token(&w.sessions, &w.undo, &w.library, cur);
         assert!(!r.superseded && r.kind == Some(OpKind::Move) && r.done == 1);
         assert!(!dir.exists());
+    }
+
+    #[test]
+    fn undo_token_with_empty_log_is_not_superseded() {
+        let w = World::new();
+        let t = w
+            .undo
+            .record(
+                OpKind::Copy,
+                vec![Step::RemoveEmptyDir(w.root.join("nope"))],
+            )
+            .unwrap();
+        let _ = run_undo(&w.sessions, &w.undo, &w.library);
+        let r = run_undo_token(&w.sessions, &w.undo, &w.library, t);
+        assert!(!r.superseded && r.kind.is_none() && r.done == 0);
     }
 
     #[test]

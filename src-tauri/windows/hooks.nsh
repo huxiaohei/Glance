@@ -4,6 +4,7 @@
 
 ; 浏览器扩展的本机通道（Native Messaging）：主机名、清单文件与 Chrome / Edge 的登记。
 ; 与 src/collect/register.rs 的 HOST_NAME 一致；清单里的 allowed_origins 与 collect/ids.rs 的商店 ID 一致（上架前为空）。
+; 启动时 register.rs 会比较白名单，不一致就改写 HKCU 的清单；补商店 ID 时这里要同步改。
 !ifndef HOST_NAME
   !define HOST_NAME "app.glance.collector"
 !endif

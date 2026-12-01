@@ -79,7 +79,8 @@ pub fn manifest_json(exe: &Path, origins: &[String]) -> String {
     serde_json::to_string_pretty(&v).unwrap_or_default()
 }
 
-/// 清单文本是否指向 `exe`（macOS 上还要白名单一致，商店 ID 补上后旧清单会被重写）。
+/// 清单文本是否指向 `exe`（`check_origins` 为真时还要白名单一致，商店 ID 补上后旧清单会被重写；
+/// 两个平台的检查都传真）。
 fn manifest_matches(text: &str, exe: &Path, check_origins: bool) -> bool {
     let Ok(v) = serde_json::from_str::<serde_json::Value>(text) else {
         return false;
@@ -333,7 +334,7 @@ mod imp {
                 }
             };
             let ok = file.is_some_and(|f| {
-                std::fs::read_to_string(f).is_ok_and(|t| manifest_matches(&t, &env.exe, false))
+                std::fs::read_to_string(f).is_ok_and(|t| manifest_matches(&t, &env.exe, true))
             });
             if !ok {
                 return Inspect::Bad(if found {

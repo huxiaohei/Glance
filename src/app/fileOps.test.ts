@@ -179,6 +179,11 @@ describe("undoToken", () => {
     await undoToken(7);
     expect(toast()?.text).toBe(t("fs.undo.superseded"));
   });
+  it("undoToken_empty_log_toast", async () => {
+    vi.mocked(fsUndoToken).mockResolvedValue({ kind: null, done: 0, failed: [], superseded: false });
+    await undoToken(7);
+    expect(toast()?.text).toBe(t("fs.undo.nothing"));
+  });
   it("undoToken_collect_toast", async () => {
     vi.mocked(fsUndoToken).mockResolvedValue({ kind: "collect", done: 2, failed: [], superseded: false });
     await undoToken(8);

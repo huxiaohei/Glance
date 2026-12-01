@@ -110,9 +110,15 @@ pub fn collect_target(
     })
 }
 
-/// 一层子文件夹名：略过 `.` 开头，按名字排序，最多 2000 个，名字合计不超过 900 KiB。
+/// 一层子文件夹名：略过 `.` 开头，按名字排序，最多 2000 个，名字按 JSON 转义后的长度（含引号与逗号）合计不超过 900 KiB，
+/// 免得应答超过 `MAX_REPLY`。
 pub fn list_dirs(dir: &Path) -> Vec<String> {
     list_dirs_within(dir, MAX_DIRS, MAX_DIRS_BYTES)
+}
+
+/// 名字写进 JSON 数组后占的字节（引号、转义、逗号都算）。
+fn json_len(name: &str) -> usize {
+    serde_json::to_string(name).map_or(name.len() * 6 + 3, |j| j.len() + 1)
 }
 
 fn list_dirs_within(dir: &Path, max: usize, max_bytes: usize) -> Vec<String> {
@@ -131,7 +137,7 @@ fn list_dirs_within(dir: &Path, max: usize, max_bytes: usize) -> Vec<String> {
     let keep = v
         .iter()
         .take_while(|n| {
-            total += n.len();
+            total += json_len(n);
             total <= max_bytes
         })
         .count();
@@ -328,12 +334,33 @@ mod tests {
             fs::create_dir(t.path().join(format!("{i:04}{}", "a".repeat(196)))).unwrap();
         }
         assert_eq!(list_dirs(t.path()).len(), 1000);
-        let n: usize = list_dirs_within(t.path(), 2000, 50 * 200)
+        // 每个名字 200 字节，加引号与逗号共 203
+        let n: usize = list_dirs_within(t.path(), 2000, 50 * 203)
             .iter()
-            .map(|s| s.len())
+            .map(|s| json_len(s))
             .sum();
-        assert!(n <= 50 * 200, "{n}");
-        assert_eq!(list_dirs_within(t.path(), 2000, 50 * 200).len(), 50);
+        assert!(n <= 50 * 203, "{n}");
+        assert_eq!(list_dirs_within(t.path(), 2000, 50 * 203).len(), 50);
+    }
+
+    #[test]
+    fn list_dirs_budget_counts_json_escapes() {
+        let t = tempfile::tempdir().unwrap();
+        // 引号与控制字符转义后每个字符占 2 到 6 字节（文件名里允许这些字符的平台上才建得出来）
+        let mut made = 0;
+        for i in 0..40 {
+            let name = format!("{i:02}\"\u{1}\u{2}\u{3}\"\"");
+            if fs::create_dir(t.path().join(&name)).is_ok() {
+                made += 1;
+            }
+        }
+        assert!(made > 0);
+        let budget = 20 * json_len("00\"\u{1}\u{2}\u{3}\"\"");
+        let got = list_dirs_within(t.path(), 2000, budget);
+        let escaped = serde_json::to_string(&got).unwrap().len();
+        assert!(escaped <= budget + 2, "{escaped} > {budget}");
+        assert!(got.len() <= 20);
+        assert!(got.len() < made, "按原始字节算会多放进来");
     }
 
     #[test]

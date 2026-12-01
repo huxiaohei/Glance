@@ -32,6 +32,8 @@ export function installDropZone(
   getTargets: () => Promise<Target[]>,
   onDrop: (src: string, t: Target) => void,
   label: Labeler = (t) => (t.lib === null ? "Inbox" : `${t.lib}${t.rel ? " / " + t.rel : ""}`),
+  /** 只给测试：jsdom 里派发的事件都不可信。正式代码不传。 */
+  opts: { allowUntrusted?: boolean } = {},
 ): () => void {
   let zone: HTMLElement | null = null;
   let seq = 0;
@@ -77,6 +79,7 @@ export function installDropZone(
   };
 
   const onStart = (e: Event) => {
+    if (!e.isTrusted && !opts.allowUntrusted) return; // 页面脚本能伪造 dragstart，只认用户真实的拖动
     const src = imageSrc(e as DragEvent);
     if (src) void show(src);
   };

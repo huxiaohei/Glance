@@ -144,6 +144,11 @@ impl UndoLog {
         }
     }
 
+    /// 日志里是否没有任何可撤销的记录。
+    pub fn is_empty(&self) -> bool {
+        self.lock().is_none()
+    }
+
     pub fn take(&self) -> Option<UndoEntry> {
         self.lock().take()
     }

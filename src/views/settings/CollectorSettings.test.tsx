@@ -3,6 +3,12 @@ import { act, fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("../../ipc/api");
+const mac = vi.hoisted(() => ({ on: false }));
+vi.mock("../../app/keys", () => ({
+  get IS_MAC() {
+    return mac.on;
+  },
+}));
 
 import { setLanguage, t } from "../../i18n";
 import { collectorRepair, collectorStatus } from "../../ipc/api";
@@ -66,5 +72,16 @@ describe("CollectorSettings", () => {
     expect(container.querySelector<HTMLButtonElement>("button[data-act=chrome]")!.disabled).toBe(true);
     expect(container.querySelector<HTMLButtonElement>("button[data-act=edge]")!.disabled).toBe(false);
     expect(screen.getAllByText(t("settings.collector.soon")).length).toBe(1);
+  });
+
+  it("“macOS 上要先打开一次”只在 macOS 显示", async () => {
+    mac.on = false;
+    const r = await show(info({ state: "notInstalled" }));
+    expect(screen.queryByText(t("settings.collector.macHint"))).toBeNull();
+    r.unmount();
+    mac.on = true;
+    await show(info({ state: "notInstalled" }));
+    expect(screen.getByText(t("settings.collector.macHint"))).toBeTruthy();
+    mac.on = false;
   });
 });
