@@ -101,6 +101,10 @@ pub struct Worker {
     pub(super) list_frozen: bool,
     /// 已应用、待删的待登记记录文件：同一份再送来时不再应用。
     pub(super) applied: HashSet<PathBuf>,
+    /// 写盘后删不掉的待登记记录文件：这次运行里不再应用（免得把用户去掉的标签加回来）。
+    pub(super) stuck: HashSet<PathBuf>,
+    /// 已为之记过日志的、在素材库里但键不合规的记录文件（只记一次）。
+    pub(super) warned: HashSet<PathBuf>,
 }
 
 pub(super) fn now_ms() -> i64 {
@@ -196,6 +200,8 @@ impl Worker {
             fp_disk: Box::new(RealDisk),
             list_frozen: false,
             applied: HashSet::new(),
+            stuck: HashSet::new(),
+            warned: HashSet::new(),
         }
     }
 

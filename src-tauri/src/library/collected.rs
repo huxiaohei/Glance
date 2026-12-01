@@ -15,9 +15,31 @@ pub struct CollectedNew {
     pub lib: LibraryId,
 }
 
-/// 记录文件已处理完：删掉。已经不在算成功（另一次送来时删过了）。
-fn remove_queue_file(p: &Path) {
-    let _ = std::fs::remove_file(p);
+/// 记录文件已处理完：删掉。已经不在算成功（另一次送来时删过了）；
+/// 其余失败记一行日志并返回 `false`。
+fn remove_queue_file(p: &Path) -> bool {
+    match std::fs::remove_file(p) {
+        Ok(()) => true,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => true,
+        Err(e) => {
+            eprintln!("collect: 删不掉待登记记录 {}: {e}", file_label(p));
+            false
+        }
+    }
+}
+
+/// 日志里只写文件名，不写完整路径。
+fn file_label(p: &Path) -> String {
+    p.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+/// 这条记录不该落到标注里：指向 `.glance` 里面，或不是支持的图片。
+fn refused_key(key: &str, path: &Path) -> bool {
+    let first = key.split('/').next().unwrap_or("");
+    first.eq_ignore_ascii_case(super::state::GLANCE_DIR)
+        || !crate::catalog::scan::is_image_path(path)
 }
 
 /// 这条记录应用后的标注；与原来一样时返回 `None`。离开项当作没有记录（与手动改标注一致）。
@@ -62,16 +84,37 @@ impl Worker {
         let now = now_ms();
         for (qpath, rec) in items {
             // 已应用、等写盘的同一份，或已删掉的迟到的一份：不再应用。
-            if self.applied.contains(&qpath) || !qpath.is_file() {
+            // 删不掉的那一份也不再应用：再应用可能把用户之后去掉的标签加回来。
+            if self.applied.contains(&qpath) || self.stuck.contains(&qpath) || !qpath.is_file() {
                 continue;
             }
             // 按路径找库（uid 只是收件时的参考：库可能被移除后重新登记成新号）。
             let Some((i, key)) = follow::locate(&self.libs, &rec.path) else {
-                if rec.ms < now - RETENTION_MS {
+                if self
+                    .libs
+                    .iter()
+                    .any(|l| super::paths::contains(&l.root, &rec.path))
+                {
+                    // 在某个素材库里但换不成合规的键：留着，不按 30 天规则删。
+                    if self.warned.insert(qpath.clone()) {
+                        eprintln!(
+                            "collect: 待登记记录 {} 指向的文件名不能作为标注键，保留",
+                            file_label(&qpath)
+                        );
+                    }
+                } else if rec.ms < now - RETENTION_MS {
                     remove_queue_file(&qpath);
                 }
                 continue;
             };
+            if refused_key(&key, &rec.path) {
+                eprintln!(
+                    "collect: 待登记记录 {} 指向 .glance 或不是图片，丢弃",
+                    file_label(&qpath)
+                );
+                remove_queue_file(&qpath);
+                continue;
+            }
             if self.meta[i].state != LibState::Ready {
                 continue;
             }
@@ -101,8 +144,9 @@ impl Worker {
                     // 跟着这次写盘一起删，免得写失败后退出时它的来源与标签无处可找。
                     self.meta[i].collect_pending.push(qpath.clone());
                     self.applied.insert(qpath);
-                } else {
-                    remove_queue_file(&qpath);
+                } else if !remove_queue_file(&qpath) {
+                    // 内容已在库里：删不掉也别再应用。
+                    self.stuck.insert(qpath);
                 }
                 continue;
             };
@@ -135,7 +179,9 @@ impl Worker {
     /// 标注已写盘：删掉这个库待删的记录文件。
     pub(super) fn drop_collected(&mut self, i: usize) {
         for p in std::mem::take(&mut self.meta[i].collect_pending) {
-            remove_queue_file(&p);
+            if !remove_queue_file(&p) {
+                self.stuck.insert(p.clone());
+            }
             self.applied.remove(&p);
         }
     }
@@ -265,31 +311,6 @@ mod tests {
                 ..
             }
         )));
-    }
-
-    #[test]
-    fn turned_read_only_before_write_keeps_queue() {
-        let fx = Fx::new();
-        let lib = fx.dir("lib");
-        fx.h.add(AddPath::Abs(lib.clone())).unwrap();
-        fx.img("lib/a.png", b"a");
-        let item = enqueue(
-            &fx,
-            &rec(
-                RecordKind::New,
-                &lib.join("a.png"),
-                "https://e.com/p",
-                &["x"],
-                now_ms(),
-            ),
-        );
-        let q = item.0.clone();
-        fx.h.collected(vec![item], true);
-        // 写盘前别的机器写出了更新的格式：内存里的改动作废，记录必须留着。
-        let newer = r#"{"format":2,"uid":"u","items":{},"extra":1}"#;
-        fs::write(lib.join(".glance").join(store::FILE), newer).unwrap();
-        fx.h.flush(SEC2);
-        assert!(q.exists());
     }
 
     #[test]
@@ -587,5 +608,105 @@ mod tests {
         assert!(q1.exists() && q2.exists());
         w.write_dirty(true);
         assert!(!q1.exists() && !q2.exists());
+    }
+
+    #[test]
+    fn turned_read_only_before_write_keeps_queue() {
+        let (_tmp, base, mut w) = sync_worker();
+        let lib = base.join("lib");
+        let r = rec(
+            RecordKind::New,
+            &lib.join("a.png"),
+            "https://e.com/p",
+            &["x"],
+            now_ms(),
+        );
+        let q = queue::write_record(&base.join("config"), &r).unwrap();
+        w.apply_collected(vec![(q.clone(), r)], true);
+        assert!(w.applied.contains(&q));
+        // 写盘前别的机器写出了更新的格式：内存里的改动作废，记录必须留着、可以再试。
+        let newer = r#"{"format":2,"uid":"u","items":{},"extra":1}"#;
+        fs::write(lib.join(".glance").join(store::FILE), newer).unwrap();
+        w.write_dirty(true);
+        assert!(q.exists());
+        assert!(!w.applied.contains(&q));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn undeletable_queue_file_is_not_reapplied() {
+        use std::os::unix::fs::PermissionsExt;
+        let (_tmp, base, mut w) = sync_worker();
+        let lib = base.join("lib");
+        let r = rec(
+            RecordKind::New,
+            &lib.join("a.png"),
+            "https://e.com/p",
+            &["x"],
+            now_ms(),
+        );
+        let q = queue::write_record(&base.join("config"), &r).unwrap();
+        w.apply_collected(vec![(q.clone(), r.clone())], true);
+        let qdir = q.parent().unwrap().to_path_buf();
+        fs::set_permissions(&qdir, fs::Permissions::from_mode(0o555)).unwrap();
+        w.write_dirty(true);
+        fs::set_permissions(&qdir, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(q.exists(), "删不掉的记录文件仍在");
+        assert!(w.stuck.contains(&q));
+        assert!(!w.applied.contains(&q));
+        // 用户随后去掉了标签；再扫到这份记录不能把标签加回来。
+        w.libs[0].items.get_mut("a.png").unwrap().tags.clear();
+        assert!(w.apply_collected(vec![(q.clone(), r)], false).is_empty());
+        assert!(w.libs[0].items["a.png"].tags.is_empty());
+    }
+
+    #[test]
+    fn glance_dir_and_non_image_records_dropped() {
+        let (_tmp, base, mut w) = sync_worker();
+        let lib = base.join("lib");
+        fs::write(lib.join("notes.txt"), b"t").unwrap();
+        fs::write(lib.join(".glance").join("x.png"), b"x").unwrap();
+        let cfg = base.join("config");
+        let mut items = Vec::new();
+        for p in [
+            lib.join(".glance").join("x.png"),
+            lib.join(".GLANCE").join("x.png"),
+            lib.join("notes.txt"),
+        ] {
+            let r = rec(RecordKind::New, &p, "https://e.com/p", &["x"], now_ms());
+            items.push((queue::write_record(&cfg, &r).unwrap(), r));
+        }
+        let qs: Vec<PathBuf> = items.iter().map(|(q, _)| q.clone()).collect();
+        assert!(w.apply_collected(items, true).is_empty());
+        for q in &qs {
+            assert!(!q.exists(), "{q:?}");
+        }
+        assert!(w.libs[0].items.is_empty());
+        assert!(!w.meta[0].dirty);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn invalid_key_inside_library_kept_without_age_rule() {
+        let (_tmp, base, mut w) = sync_worker();
+        let p = base.join("lib").join("a\\b.png");
+        fs::write(&p, b"a").unwrap();
+        let r = rec(
+            RecordKind::New,
+            &p,
+            "https://e.com/p",
+            &["x"],
+            now_ms() - 31 * DAY_MS,
+        );
+        let q = queue::write_record(&base.join("config"), &r).unwrap();
+        assert!(
+            w.apply_collected(vec![(q.clone(), r.clone())], true)
+                .is_empty()
+        );
+        assert!(q.exists(), "库里的记录不按 30 天规则删");
+        assert!(w.libs[0].items.is_empty());
+        // 再送一次：照样保留（只记一行日志）。
+        w.apply_collected(vec![(q.clone(), r)], false);
+        assert!(q.exists());
     }
 }
