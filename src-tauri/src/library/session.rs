@@ -1,0 +1,314 @@
+//! 当前打开的目录与素材库（设计 6.2）：打开时核对并发全量 `annots`，之后把监听器的
+//! 路径提示换成 `Change`（设计 7.2“外部的改动”）。
+
+use super::follow::{self, Change};
+use super::model::Record;
+use super::paths;
+use super::recover::FileInfo;
+use super::state::{LibState, Worker, key_path};
+use super::types::*;
+use crate::catalog::reconcile::FsHint;
+use std::collections::HashMap;
+use std::path::{Component, Path, PathBuf};
+
+/// `p` 相对 `root` 的 `/` 分隔写法；`p` 就是 `root` 时为空串，不在里面为 `None`。
+fn rel_of(root: &Path, p: &Path) -> Option<String> {
+    if !paths::contains(root, p) {
+        return None;
+    }
+    let mut parts = Vec::new();
+    for c in p.components().skip(root.components().count()) {
+        match c {
+            Component::Normal(s) => parts.push(s.to_string_lossy().into_owned()),
+            _ => return None,
+        }
+    }
+    Some(parts.join("/"))
+}
+
+/// 会话里看得到的路径：在根之内；不含子目录时只算直接一层。
+fn in_scope(root: &Path, recursive: bool, p: &Path) -> bool {
+    paths::contains(root, p) && (recursive || p.parent().is_some_and(|d| d == root))
+}
+
+fn brief(id: u32, r: &Record) -> AnnotBrief {
+    AnnotBrief {
+        id,
+        tags: r.tags.clone(),
+        rating: r.rating,
+        has_note: r.note.is_some(),
+        has_source: r.source.is_some(),
+    }
+}
+
+impl Worker {
+    /// 与会话根有关的素材库（根在库里，或库在根里）。
+    fn involved(&self, root: &Path) -> Vec<usize> {
+        (0..self.libs.len())
+            .filter(|&i| {
+                let l = &self.libs[i].root;
+                paths::contains(l, root) || paths::contains(root, l)
+            })
+            .collect()
+    }
+
+    /// 当前会话的 `rootLibs`；登记、移除素材库后也要重发。
+    pub(super) fn emit_root_libs(&self) {
+        let Some((generation, root)) = &self.session else {
+            return;
+        };
+        let items = self
+            .libs
+            .iter()
+            .filter_map(|l| {
+                let rel = if paths::contains(&l.root, root) {
+                    String::new()
+                } else {
+                    rel_of(root, &l.root)?
+                };
+                Some(RootLib { id: l.id.0, rel })
+            })
+            .collect();
+        self.emit(LibraryEvent::RootLibs {
+            generation: *generation,
+            items,
+        });
+    }
+
+    /// 目录扫描完成后（设计 6.2）：记下会话 → `rootLibs` → 核对涉及的库 → 计数 → 全量 `annots`。
+    /// 比当前会话旧的打开（迟到的）丢弃。
+    pub fn session_opened(
+        &mut self,
+        generation: u32,
+        root: PathBuf,
+        recursive: bool,
+        known: Vec<(u32, PathBuf)>,
+    ) {
+        if self.session.as_ref().is_some_and(|(g, _)| generation < *g) {
+            return;
+        }
+        self.session = Some((generation, root.clone()));
+        self.session_recursive = recursive;
+        self.emit_root_libs();
+
+        let mut list_changed = false;
+        for i in self.involved(&root) {
+            let lib_root = self.libs[i].root.clone();
+            match self.meta[i].state {
+                // 离线的库又在了：重新读入（读入时自己会核对）。根目录不在时不核对。
+                LibState::Offline | LibState::Loading => {
+                    if !lib_root.is_dir() {
+                        continue;
+                    }
+                    self.open_lib(i);
+                    list_changed = true;
+                }
+                LibState::Ready => {
+                    let mine: Vec<&PathBuf> = known
+                        .iter()
+                        .map(|(_, p)| p)
+                        .filter(|p| paths::contains(&lib_root, p))
+                        .collect();
+                    // 只在真有离开项时才调用：这时才逐个取大小与修改时间。
+                    let mut list = || {
+                        mine.iter()
+                            .filter_map(|p| {
+                                let rel = rel_of(&lib_root, p).filter(|r| !r.is_empty())?;
+                                let st = crate::catalog::scan::stamp_of(p)?;
+                                Some(FileInfo {
+                                    rel,
+                                    size: st.size,
+                                    mtime_ms: st.mtime_ms,
+                                })
+                            })
+                            .collect()
+                    };
+                    // 根目录不在：已改为离线并通知，不核对。
+                    if self.check_lib_with(i, &mut list).is_none() {
+                        continue;
+                    }
+                }
+                LibState::ReadOnly => {}
+            }
+            // 会话列出了整个库时，顺便更新图片计数。
+            if self.meta[i].state == LibState::Ready
+                && recursive
+                && paths::contains(&root, &lib_root)
+            {
+                let n = known
+                    .iter()
+                    .filter(|(_, p)| paths::contains(&lib_root, p))
+                    .count() as u64;
+                if self.meta[i].count != Some(n) {
+                    self.meta[i].count = Some(n);
+                    list_changed = true;
+                }
+            }
+        }
+        if list_changed {
+            self.save_list();
+            self.emit_libraries();
+        }
+        self.emit_full_annots(&known);
+    }
+
+    /// 当前会话里全部有标注的图；没有也发一条空的，表示这个会话的全量已到。
+    fn emit_full_annots(&self, known: &[(u32, PathBuf)]) {
+        let Some((generation, root)) = &self.session else {
+            return;
+        };
+        let ids: HashMap<&Path, u32> = known.iter().map(|(id, p)| (p.as_path(), *id)).collect();
+        let mut items = Vec::new();
+        for i in self.involved(root) {
+            if !self.readable(i) {
+                continue;
+            }
+            let lib = &self.libs[i];
+            for (key, rec) in lib.items.iter().filter(|(_, r)| r.is_live()) {
+                let path = key_path(&lib.root, key);
+                if !in_scope(root, self.session_recursive, &path) {
+                    continue;
+                }
+                let id = match ids.get(path.as_path()) {
+                    Some(id) => *id,
+                    None if path.exists() => self.registry.register(&path).0,
+                    None => continue,
+                };
+                items.push(brief(id, rec));
+            }
+        }
+        self.emit(LibraryEvent::Annots {
+            generation: *generation,
+            items,
+        });
+    }
+
+    /// 监听器转来的路径提示：自己 `stat` 后换成 `Change` 再跟随。
+    pub fn hints(&mut self, hints: Vec<FsHint>) {
+        let changes = self.hint_changes(&hints);
+        if !changes.is_empty() {
+            self.notify(&changes);
+        }
+    }
+
+    fn live_at(&self, p: &Path) -> Option<&Record> {
+        let (i, key) = follow::locate(&self.libs, p)?;
+        self.libs[i].items.get(&key).filter(|r| r.is_live())
+    }
+
+    /// `dir` 之下（`direct` 为真时只看直接一层）有活记录的路径。
+    fn live_under(&self, dir: &Path, direct: bool) -> Vec<PathBuf> {
+        let mut out = Vec::new();
+        for l in &self.libs {
+            let live = l.items.iter().filter(|(_, r)| r.is_live()).map(|(k, _)| k);
+            if let Some(prefix) = rel_of(&l.root, dir) {
+                // 目录在库里（或就是库根）。
+                let prefix = if prefix.is_empty() {
+                    prefix
+                } else {
+                    format!("{prefix}/")
+                };
+                for k in live {
+                    if let Some(rest) = k.strip_prefix(&prefix)
+                        && !(direct && rest.contains('/'))
+                    {
+                        out.push(key_path(&l.root, k));
+                    }
+                }
+            } else if !direct && paths::contains(dir, &l.root) {
+                // 库在目录里：整个库都在下面。
+                out.extend(live.map(|k| key_path(&l.root, k)));
+            }
+        }
+        out
+    }
+
+    /// 有没有能按内容认回的离开项（没有就不必为新出现的文件做任何事）。
+    fn has_gone(&self) -> bool {
+        self.libs.iter().any(|l| {
+            l.writable
+                && l.items
+                    .values()
+                    .any(|r| r.gone.is_some() && r.has_content() && r.fp.is_some())
+        })
+    }
+
+    /// 设计 7.2：`Renamed` → Moved；`Touched` 看磁盘：有活记录而大小或修改时间与指纹不同 → Replaced，
+    /// 没有活记录的图片 → Appeared，不存在 → Removed；`Listed(dir)` → 直接一层里不存在的 → Removed。
+    /// 目录的改名与删除展开到其中的每条活记录。不在素材库里的路径由 `follow::apply` 忽略。
+    fn hint_changes(&self, hints: &[FsHint]) -> Vec<Change> {
+        let mut out = Vec::new();
+        let gone = |out: &mut Vec<Change>, ps: Vec<PathBuf>| {
+            out.extend(
+                ps.into_iter()
+                    .filter(|p| !p.exists())
+                    .map(|path| Change::Removed { path }),
+            );
+        };
+        for h in hints {
+            match h {
+                FsHint::Renamed { from, to } if to.is_dir() => {
+                    for p in self.live_under(from, false) {
+                        if let Ok(rest) = p.strip_prefix(from) {
+                            out.push(Change::Moved {
+                                from: p.clone(),
+                                to: to.join(rest),
+                            });
+                        }
+                    }
+                    // 从库外移进来的目录：里面的图按内容认回。
+                    if follow::locate(&self.libs, from).is_none()
+                        && follow::locate(&self.libs, to).is_some()
+                        && self.has_gone()
+                    {
+                        crate::catalog::scan::scan(
+                            to,
+                            true,
+                            &std::sync::atomic::AtomicBool::new(false),
+                            &mut |batch| {
+                                out.extend(batch.into_iter().map(|e| Change::Appeared {
+                                    path: e.path,
+                                    restored: false,
+                                }));
+                            },
+                        );
+                    }
+                }
+                FsHint::Renamed { from, to } => out.push(Change::Moved {
+                    from: from.clone(),
+                    to: to.clone(),
+                }),
+                FsHint::Touched(p) => match std::fs::metadata(p) {
+                    Ok(m) if m.is_file() => match self.live_at(p) {
+                        Some(r) => {
+                            let Some(fp) = r.fp else { continue };
+                            let mtime = crate::catalog::scan::stamp_of(p).map(|s| s.mtime_ms);
+                            if fp.size != m.len() || mtime != Some(fp.mtime_ms) {
+                                out.push(Change::Replaced { path: p.clone() });
+                            }
+                        }
+                        None => {
+                            if crate::catalog::scan::is_image_path(p)
+                                && follow::locate(&self.libs, p).is_some()
+                            {
+                                out.push(Change::Appeared {
+                                    path: p.clone(),
+                                    restored: false,
+                                });
+                            }
+                        }
+                    },
+                    Ok(_) => gone(&mut out, self.live_under(p, false)),
+                    Err(_) => {
+                        if self.live_at(p).is_some() {
+                            out.push(Change::Removed { path: p.clone() });
+                        }
+                        gone(&mut out, self.live_under(p, false));
+                    }
+                },
+                FsHint::Listed(dir) => gone(&mut out, self.live_under(dir, true)),
+            }
+        }
+        out
+    }
+}

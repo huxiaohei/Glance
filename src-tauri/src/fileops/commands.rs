@@ -81,6 +81,11 @@ impl RecentTargets {
         }
     }
 
+    /// 不落盘的最近目标（集成测试用）。
+    pub fn memory() -> Self {
+        Self::new(Arc::new(SessionStore::memory()))
+    }
+
     fn remember(&self, dir: String) {
         let mut list = self.list.lock().unwrap_or_else(|e| e.into_inner());
         list.retain(|d| *d != dir);

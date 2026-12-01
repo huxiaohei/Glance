@@ -165,8 +165,10 @@ fn start_watcher(
 ///    监听器在另一条线程里启动，至多等 [`WATCH_START_GRACE`]，没赶上就先扫描，
 ///    监听好了再整棵核对一次（见 [`spawn_watcher`]）
 /// 2. session::run（扫描、Done、补尺寸）
+///    扫描没被取消时，把 `(FileId, 路径)` 列表交给素材库工作线程（`library.session_opened`）
 /// 3. 循环：从收件口取消息（每 200 ms 检查一次 cancel），监听结果经 hints_from 与外部投递的
-///    提示合成一批 → Reconciler::apply → emit_changes
+///    提示合成一批 → Reconciler::apply → 同一组提示原样转投素材库（`library.hints`，不等回信）
+///    → emit_changes
 ///
 /// 收件口由调用方创建（`inbox` 的发送端另有一份交给 `Sessions`，供文件操作投递提示）。
 /// 监听器本身报错（Err 批次）时发一次 WatchFailed 并继续，同时整棵重扫一次，
@@ -179,18 +181,21 @@ pub fn serve(
     registry: Arc<Registry>,
     cancel: Arc<AtomicBool>,
     inbox: (Sender<SessionMsg>, Receiver<SessionMsg>),
+    library: crate::library::Handle,
     emit: Box<dyn Fn(CatalogEvent) + Send + Sync>,
 ) {
-    serve_with(generation, target, registry, cancel, inbox, emit, start_watcher);
+    serve_with(generation, target, registry, cancel, inbox, library, emit, start_watcher);
 }
 
 /// [`serve`] 的主体，监听器的启动方式可替换（测试用替身模拟启动很慢的监听器）。
+#[allow(clippy::too_many_arguments)]
 fn serve_with<W, F>(
     generation: u32,
     target: OpenTarget,
     registry: Arc<Registry>,
     cancel: Arc<AtomicBool>,
     inbox: (Sender<SessionMsg>, Receiver<SessionMsg>),
+    library: crate::library::Handle,
     emit: Box<dyn Fn(CatalogEvent) + Send + Sync>,
     start: F,
 ) where
@@ -221,6 +226,10 @@ fn serve_with<W, F>(
     }
 
     let known = session::run(generation, &target, &registry, &cancel, &*emit);
+    if !cancel.load(Ordering::Relaxed) {
+        let files = known.iter().map(|(p, (id, _))| (*id, p.clone())).collect();
+        library.session_opened(generation, target.root.clone(), target.recursive, files);
+    }
     let mut reconciler = Reconciler::new(target.root.clone(), target.recursive, known, cancel.clone());
     let mut root_gone = false;
 
@@ -243,6 +252,9 @@ fn serve_with<W, F>(
             continue;
         }
         let changes = reconciler.apply(&hints, &registry);
+        // 比对之后再转投：改名在登记表里已换好路径，素材库那边按新路径取到的是原来的 FileId。
+        // 工作线程自己看磁盘，不依赖比对结果；取消了也照样转投（磁盘上的变化是真的）。
+        library.hints(hints);
         // 比对途中取消：结果可能不完整（子树扫描提前结束），不发
         if cancel.load(Ordering::Relaxed) {
             break;
@@ -664,6 +676,7 @@ mod tests {
                     Arc::new(Registry::default()),
                     c,
                     inbox,
+                    crate::library::Handle::recording().0,
                     Box::new(move |e| {
                         let _ = etx.send(e);
                     }),
@@ -819,6 +832,7 @@ mod tests {
                 Arc::new(Registry::default()),
                 c,
                 inbox,
+                crate::library::Handle::recording().0,
                 Box::new(move |e| {
                     let _ = etx.send(e);
                 }),
@@ -831,6 +845,70 @@ mod tests {
             cancel,
             handle,
         }
+    }
+
+    /// 等到 `ok` 成立，至多 5 秒（工作线程异步处理，不靠固定的睡眠）。
+    fn eventually(what: &str, ok: impl Fn() -> bool) {
+        let start = Instant::now();
+        while !ok() {
+            assert!(start.elapsed() < Duration::from_secs(5), "等不到：{what}");
+            std::thread::yield_now();
+        }
+    }
+
+    #[test]
+    fn serve_tells_library_about_session_and_hints() {
+        use crate::library::worker::testkit::Fx;
+        use crate::library::{AddPath, LibraryEvent};
+        let fx = Fx::new();
+        let lib = fx.dir("lib");
+        let a = fx.img("lib/a.png", &png(2, 2));
+        fx.h.add(AddPath::Abs(lib.clone())).unwrap();
+        fx.tag(&[a], &["x"]);
+
+        let target = OpenTarget {
+            root: lib.clone(),
+            recursive: true,
+            focus_file: None,
+        };
+        let inbox = channel();
+        let tx = inbox.0.clone();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (c, registry, library) = (cancel.clone(), fx.registry.clone(), fx.h.clone());
+        let handle = std::thread::spawn(move || {
+            serve(7, target, registry, c, inbox, library, Box::new(|_| {}))
+        });
+
+        eventually("打开后的全量 annots", || {
+            fx.events().iter().any(|e| matches!(
+                e,
+                LibraryEvent::Annots { generation: 7, items } if items.iter().any(|i| i.id == a.0)
+            ))
+        });
+        assert!(fx.events().contains(&LibraryEvent::RootLibs {
+            generation: 7,
+            items: vec![crate::library::RootLib {
+                id: fx.h.list()[0].id,
+                rel: String::new(),
+            }],
+        }));
+
+        std::fs::rename(lib.join("a.png"), lib.join("b.png")).unwrap();
+        tx.send(SessionMsg::Hints(vec![FsHint::Renamed {
+            from: lib.join("a.png"),
+            to: lib.join("b.png"),
+        }]))
+        .unwrap();
+        let b = lib.join("b.png");
+        eventually("改名后标注跟到新名字上", || {
+            fx.registry
+                .path(a)
+                .is_some_and(|p| p == b)
+                && fx.tags_of(a) == vec!["x".to_string()]
+        });
+
+        cancel.store(true, Ordering::Relaxed);
+        handle.join().unwrap();
     }
 
     #[test]

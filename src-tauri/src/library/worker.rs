@@ -19,6 +19,7 @@ pub(super) enum Msg {
     SessionOpened {
         generation: u32,
         root: PathBuf,
+        recursive: bool,
         known: Vec<(u32, PathBuf)>,
     },
     UndoAnnot(u64, Sender<Result<usize, ()>>),
@@ -133,18 +134,26 @@ impl Handle {
         }
     }
 
-    /// 监听器转来的路径提示（任务 8 在工作线程里把它们换成 `Change`）。
+    /// 监听器转来的路径提示；工作线程自己 `stat` 后换成 `Change`。不等回信，不阻塞会话线程。
     pub fn hints(&self, hints: Vec<FsHint>) {
         if !hints.is_empty() {
             self.send(Msg::Hints(hints));
         }
     }
 
-    /// 打开目录后记下当前会话（任务 8 补上全量的 `annots` 与 `rootLibs`）。
-    pub fn session_opened(&self, generation: u32, root: PathBuf, known: Vec<(u32, PathBuf)>) {
+    /// 目录扫描完成后：记下当前会话，发 `rootLibs`、核对涉及的素材库、发全量 `annots`。
+    /// `known` 是这次扫描得到的 `(FileId, 路径)`；`recursive` 为假时只含根目录直接一层。不等回信。
+    pub fn session_opened(
+        &self,
+        generation: u32,
+        root: PathBuf,
+        recursive: bool,
+        known: Vec<(u32, PathBuf)>,
+    ) {
         self.send(Msg::SessionOpened {
             generation,
             root,
+            recursive,
             known,
         });
     }
@@ -247,8 +256,9 @@ fn handle(w: &mut super::state::Worker, msg: Msg) {
         Msg::SessionOpened {
             generation,
             root,
+            recursive,
             known,
-        } => w.session_opened(generation, root, known),
+        } => w.session_opened(generation, root, recursive, known),
         Msg::UndoAnnot(n, r) => {
             let _ = r.send(w.undo_annot(n));
         }
@@ -783,7 +793,7 @@ mod tests {
         let lib = fx.dir("lib");
         let id = fx.img("lib/a.png", b"a");
         fx.h.add(AddPath::Abs(lib.clone())).unwrap();
-        fx.h.session_opened(5, lib, Vec::new());
+        fx.h.session_opened(5, lib, true, Vec::new());
         fx.tag(&[id], &["x"]);
         assert!(fx.events().contains(&LibraryEvent::Annots {
             generation: 5,
@@ -889,6 +899,284 @@ mod tests {
         let lid = LibraryId(fx.h.list()[0].id);
         assert_eq!(fx.h.remove(lid), None);
         assert_eq!(fx.h.list().len(), 1);
+    }
+
+    fn hint(fx: &Fx, hints: Vec<FsHint>) {
+        fx.h.hints(hints);
+        // 请求与回信排在提示之后：回来时提示已处理完。
+        fx.h.list();
+    }
+
+    #[test]
+    fn session_opened_emits_rootlibs_then_annots() {
+        let fx = Fx::new();
+        let lib = fx.dir("parent/lib");
+        let a = fx.img("parent/lib/sub/a.png", b"a");
+        let info = fx.h.add(AddPath::Abs(lib.clone())).unwrap();
+        fx.tag(&[a], &["x"]);
+        fx.events.lock().unwrap().clear();
+
+        let a_path = lib.join("sub/a.png");
+        fx.h.session_opened(7, lib.join("sub"), true, vec![(a.0, a_path.clone())]);
+        fx.h.list();
+        let ev = fx.events();
+        let root_at = ev
+            .iter()
+            .position(|e| {
+                *e == LibraryEvent::RootLibs {
+                    generation: 7,
+                    items: vec![RootLib {
+                        id: info.id,
+                        rel: String::new(),
+                    }],
+                }
+            })
+            .expect("rootLibs");
+        let full = LibraryEvent::Annots {
+            generation: 7,
+            items: vec![AnnotBrief {
+                id: a.0,
+                tags: vec!["x".into()],
+                rating: None,
+                has_note: false,
+                has_source: false,
+            }],
+        };
+        let annots_at = ev.iter().position(|e| *e == full).expect("annots");
+        assert!(root_at < annots_at, "{ev:?}");
+
+        // 打开库的上级：rel 是库所在的相对路径。
+        fx.h.session_opened(8, fx.base.join("parent"), true, vec![(a.0, a_path.clone())]);
+        fx.h.list();
+        assert!(fx.events().contains(&LibraryEvent::RootLibs {
+            generation: 8,
+            items: vec![RootLib {
+                id: info.id,
+                rel: "lib".into(),
+            }],
+        }));
+
+        // 迟到的旧会话不覆盖新会话。
+        fx.h.session_opened(6, lib.clone(), true, Vec::new());
+        fx.h.list();
+        assert!(
+            !fx.events()
+                .iter()
+                .any(|e| matches!(e, LibraryEvent::RootLibs { generation: 6, .. }))
+        );
+
+        // 与素材库无关的目录：空的 rootLibs。
+        fx.h.session_opened(9, fx.dir("elsewhere"), true, Vec::new());
+        fx.h.list();
+        assert!(fx.events().contains(&LibraryEvent::RootLibs {
+            generation: 9,
+            items: vec![],
+        }));
+    }
+
+    #[test]
+    fn add_and_remove_reemit_rootlibs() {
+        let fx = Fx::new();
+        let lib = fx.dir("top/lib");
+        fx.h.session_opened(4, fx.base.join("top"), true, Vec::new());
+        let info = fx.h.add(AddPath::Abs(lib)).unwrap();
+        assert!(fx.events().contains(&LibraryEvent::RootLibs {
+            generation: 4,
+            items: vec![RootLib {
+                id: info.id,
+                rel: "lib".into(),
+            }],
+        }));
+        fx.events.lock().unwrap().clear();
+        fx.h.remove(LibraryId(info.id)).unwrap();
+        assert!(fx.events().contains(&LibraryEvent::RootLibs {
+            generation: 4,
+            items: vec![],
+        }));
+    }
+
+    #[test]
+    fn session_opened_updates_count_only_when_whole_library_listed() {
+        let fx = Fx::new();
+        let lib = fx.dir("lib");
+        fx.img("lib/a.png", b"a");
+        fx.h.add(AddPath::Abs(lib.clone())).unwrap();
+        fx.h.flush(SEC2);
+        assert_eq!(fx.h.list()[0].count, Some(1));
+        fx.img("lib/sub/b.png", b"b");
+        let known = vec![(1, lib.join("a.png")), (2, lib.join("sub/b.png"))];
+        // 不含子目录的打开只看到一部分：不改计数。
+        fx.h.session_opened(1, lib.clone(), false, vec![known[0].clone()]);
+        assert_eq!(fx.h.list()[0].count, Some(1));
+        fx.h.session_opened(2, lib.clone(), true, known);
+        assert_eq!(fx.h.list()[0].count, Some(2));
+        let list = crate::library::list::load(&fx.base.join("config"));
+        assert_eq!(list.libraries[0].count, Some(2));
+    }
+
+    #[test]
+    fn session_opened_recovers_offline_library_present_again() {
+        let fx = Fx::new();
+        let lib = fx.dir("lib");
+        let a = fx.img("lib/a.png", b"a");
+        fx.h.add(AddPath::Abs(lib.clone())).unwrap();
+        fx.tag(&[a], &["x"]);
+        fx.h.flush(SEC2);
+        let away = fx.base.join("away");
+        fs::rename(&lib, &away).unwrap();
+        fx.h.poke();
+        assert_eq!(fx.h.list()[0].state, LibStateWire::Offline);
+        // 离线时打开别处：不核对（否则全部变离开项）。
+        fx.h.session_opened(1, away.clone(), true, Vec::new());
+        fs::rename(&away, &lib).unwrap();
+        fx.h.session_opened(2, lib.clone(), true, vec![(a.0, lib.join("a.png"))]);
+        assert_eq!(fx.h.list()[0].state, LibStateWire::Ready);
+        assert_eq!(fx.tags_of(a), vec!["x"]);
+    }
+
+    #[test]
+    fn hint_rename_moves_annotation() {
+        let fx = Fx::new();
+        let lib = fx.dir("lib");
+        let a = fx.img("lib/a.png", b"a");
+        fx.h.add(AddPath::Abs(lib.clone())).unwrap();
+        fx.tag(&[a], &["x"]);
+        fx.h.session_opened(3, lib.clone(), true, vec![(a.0, lib.join("a.png"))]);
+        fx.h.list();
+        fs::rename(lib.join("a.png"), lib.join("b.png")).unwrap();
+        hint(
+            &fx,
+            vec![FsHint::Renamed {
+                from: lib.join("a.png"),
+                to: lib.join("b.png"),
+            }],
+        );
+        let b = fx.registry.register(&lib.join("b.png"));
+        assert_eq!(fx.tags_of(b), vec!["x"]);
+        assert!(fx.events().iter().any(|e| matches!(
+            e,
+            LibraryEvent::Annots { generation: 3, items } if items.iter().any(|i| i.id == b.0)
+        )));
+        fx.h.flush(SEC2);
+        let items = fx.items(&lib);
+        assert!(items["a.png"].is_clear());
+        assert_eq!(items["b.png"].tags, vec!["x"]);
+    }
+
+    #[test]
+    fn hint_dir_rename_moves_annotations_inside() {
+        let fx = Fx::new();
+        let lib = fx.dir("lib");
+        let a = fx.img("lib/d/a.png", b"a");
+        let c = fx.img("lib/d/e/c.png", b"c");
+        fx.h.add(AddPath::Abs(lib.clone())).unwrap();
+        fx.tag(&[a], &["x"]);
+        fx.tag(&[c], &["y"]);
+        fs::rename(lib.join("d"), lib.join("n")).unwrap();
+        hint(
+            &fx,
+            vec![FsHint::Renamed {
+                from: lib.join("d"),
+                to: lib.join("n"),
+            }],
+        );
+        fx.h.flush(SEC2);
+        let items = fx.items(&lib);
+        assert_eq!(items["n/a.png"].tags, vec!["x"]);
+        assert_eq!(items["n/e/c.png"].tags, vec!["y"]);
+        assert!(!items["d/a.png"].is_live());
+    }
+
+    #[test]
+    fn hint_touched_new_file_reattaches_by_content() {
+        let fx = Fx::new();
+        let lib = fx.dir("lib");
+        let a = fx.img("lib/a.png", b"content");
+        fx.h.add(AddPath::Abs(lib.clone())).unwrap();
+        fx.tag(&[a], &["x"]);
+        fx.h.flush(SEC2); // 补出指纹
+        fx.dir("outside");
+        fs::rename(lib.join("a.png"), fx.base.join("outside/a.png")).unwrap();
+        hint(&fx, vec![FsHint::Touched(lib.join("a.png"))]);
+        fx.h.flush(SEC2);
+        assert!(fx.items(&lib)["a.png"].gone.is_some());
+
+        fs::rename(fx.base.join("outside/a.png"), lib.join("c.png")).unwrap();
+        hint(&fx, vec![FsHint::Touched(lib.join("c.png"))]);
+        let c = fx.registry.register(&lib.join("c.png"));
+        assert_eq!(fx.tags_of(c), vec!["x"]);
+    }
+
+    #[test]
+    fn hint_touched_changed_file_refreshes_fingerprint() {
+        let fx = Fx::new();
+        let lib = fx.dir("lib");
+        let a = fx.img("lib/a.png", b"old");
+        fx.h.add(AddPath::Abs(lib.clone())).unwrap();
+        fx.tag(&[a], &["x"]);
+        fx.h.flush(SEC2);
+        assert_eq!(fx.items(&lib)["a.png"].fp.unwrap().size, 3);
+        fs::write(lib.join("a.png"), b"newer content").unwrap();
+        hint(&fx, vec![FsHint::Touched(lib.join("a.png"))]);
+        fx.h.flush(SEC2);
+        let r = &fx.items(&lib)["a.png"];
+        assert_eq!(r.tags, vec!["x"]);
+        assert_eq!(r.fp.unwrap().size, 13);
+    }
+
+    #[test]
+    fn hint_listed_dir_marks_missing_gone() {
+        let fx = Fx::new();
+        let lib = fx.dir("lib");
+        let a = fx.img("lib/d/a.png", b"a");
+        let b = fx.img("lib/d/b.png", b"b");
+        let c = fx.img("lib/d/e/c.png", b"c");
+        fx.h.add(AddPath::Abs(lib.clone())).unwrap();
+        fx.tag(&[a, b, c], &["x"]);
+        fs::remove_file(lib.join("d/a.png")).unwrap();
+        fs::remove_file(lib.join("d/e/c.png")).unwrap();
+        hint(&fx, vec![FsHint::Listed(lib.join("d"))]);
+        fx.h.flush(SEC2);
+        let items = fx.items(&lib);
+        assert!(items["d/a.png"].gone.is_some());
+        assert!(items["d/b.png"].is_live());
+        // 只看直接一层。
+        assert!(items["d/e/c.png"].is_live());
+
+        // 整个目录被删：Touched(目录) 把下面的都变离开项。
+        fs::remove_dir_all(lib.join("d")).unwrap();
+        hint(&fx, vec![FsHint::Touched(lib.join("d"))]);
+        fx.h.flush(SEC2);
+        let items = fx.items(&lib);
+        assert!(items["d/b.png"].gone.is_some());
+        assert!(items["d/e/c.png"].gone.is_some());
+    }
+
+    #[test]
+    fn hint_ignores_non_images_and_paths_outside_libraries() {
+        let fx = Fx::new();
+        let lib = fx.dir("lib");
+        let a = fx.img("lib/a.png", b"same");
+        fx.h.add(AddPath::Abs(lib.clone())).unwrap();
+        fx.tag(&[a], &["x"]);
+        fx.h.flush(SEC2);
+        fs::remove_file(lib.join("a.png")).unwrap();
+        hint(&fx, vec![FsHint::Touched(lib.join("a.png"))]);
+        // 内容相同的非图片文件不认回。
+        fs::write(lib.join("same.txt"), b"same").unwrap();
+        let other = fx.img("other/a.png", b"same");
+        hint(
+            &fx,
+            vec![
+                FsHint::Touched(lib.join("same.txt")),
+                FsHint::Touched(fx.base.join("other/a.png")),
+            ],
+        );
+        assert!(fx.h.get(other).is_none());
+        fx.h.flush(SEC2);
+        let items = fx.items(&lib);
+        assert!(items["a.png"].gone.is_some());
+        assert!(!items.contains_key("same.txt"));
     }
 
     #[test]

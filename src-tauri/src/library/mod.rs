@@ -8,6 +8,7 @@ pub mod types;
 mod annot;
 mod locale;
 mod register;
+mod session;
 mod state;
 pub mod worker;
 pub mod commands;

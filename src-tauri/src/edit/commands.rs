@@ -226,10 +226,11 @@ pub fn run_save(
     let (ext, suffix) = naming(&src, src_format, params, enc.format);
     let out = save_bytes(&src, &enc.bytes, &ext, suffix, &target)?;
     let token = undo.record(OpKind::Edit, out.steps);
+    // 先报给素材库：监听转投的提示排在它后面，覆盖换扩展名时不会先把原图的标注当作消失。
+    library.notify(save_changes(mode, &src, &out.path));
     if !out.hints.is_empty() {
         sessions.hint(out.hints);
     }
-    library.notify(save_changes(mode, &src, &out.path));
     let new_id = registry.register(&out.path);
     Ok(SaveReport {
         id: new_id.0,

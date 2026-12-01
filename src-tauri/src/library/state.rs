@@ -83,6 +83,8 @@ pub struct Worker {
     pub(super) snaps: VecDeque<Snap>,
     pub(super) next_snap: u64,
     pub(super) session: Option<(u32, PathBuf)>,
+    /// 当前会话是否包含子目录（不含时只有根目录直接一层算在会话里）。
+    pub(super) session_recursive: bool,
     pub(super) fp_queue: VecDeque<(LibraryId, String)>,
     pub(super) fp_set: HashSet<(LibraryId, String)>,
     pub(super) count_tx: Sender<(LibraryId, u64)>,
@@ -170,6 +172,7 @@ impl Worker {
             snaps: VecDeque::new(),
             next_snap: 0,
             session: None,
+            session_recursive: true,
             fp_queue: VecDeque::new(),
             fp_set: HashSet::new(),
             count_tx,
@@ -310,14 +313,6 @@ impl Worker {
             });
         }
     }
-
-    /// 打开目录后记下当前会话。`known` 的全量 `annots` 与 `rootLibs` 由任务 8 补上。
-    pub fn session_opened(&mut self, generation: u32, root: PathBuf, _known: Vec<(u32, PathBuf)>) {
-        self.session = Some((generation, root));
-    }
-
-    /// 监听器转来的路径提示；换成 `Change` 的规则由任务 8 实现。
-    pub fn hints(&mut self, _hints: Vec<crate::catalog::reconcile::FsHint>) {}
 
     // ---------- 指纹与计数 ----------
 
@@ -511,33 +506,39 @@ impl Worker {
         }
     }
 
-    /// 核对与按内容认回（设计 7.3）。根目录不在时改为离线，不核对（否则全部记录会一次变成离开项）。
+    /// 核对与按内容认回（设计 7.3），没有离开项以外的文件可用时整个列一遍素材库。
     pub(super) fn check_lib(&mut self, i: usize) {
-        if self.meta[i].state != LibState::Ready {
-            return;
-        }
         let root = self.libs[i].root.clone();
-        if !root.is_dir() {
+        if let Some(n) = self.check_lib_with(i, &mut || list_files(&root))
+            && n > 0
+        {
+            self.meta[i].count = Some(n);
+        }
+    }
+
+    /// 核对的主体；`list` 给出库里的图片（只在有离开项时调用）。
+    /// 根目录不在时改为离线、不核对（否则全部记录会一次变成离开项），返回 `None`；
+    /// 否则返回 `list` 给出的图片数（没调用为 0）。
+    pub(super) fn check_lib_with(
+        &mut self,
+        i: usize,
+        list: &mut dyn FnMut() -> Vec<FileInfo>,
+    ) -> Option<u64> {
+        if self.meta[i].state != LibState::Ready {
+            return Some(0);
+        }
+        if !self.libs[i].root.is_dir() {
             self.set_state(i, LibState::Offline);
             self.emit_libraries();
-            return;
+            return None;
         }
-        let report = recover::check(
-            &mut self.libs,
-            i,
-            now_ms(),
-            &RealDisk,
-            &mut || list_files(&root),
-            &|| false,
-        );
+        let report = recover::check(&mut self.libs, i, now_ms(), &RealDisk, list, &|| false);
         let id = self.libs[i].id;
         self.touched(&report.touched, true);
         for k in report.need_fp {
             self.queue_fp(id, k);
         }
-        if report.count > 0 {
-            self.meta[i].count = Some(report.count);
-        }
+        Some(report.count)
     }
 
     // ---------- 写盘与外部检查 ----------

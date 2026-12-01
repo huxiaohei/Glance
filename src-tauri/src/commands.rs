@@ -75,6 +75,7 @@ pub async fn open_path(
     // 会话线程长期存活（监听直到下一次打开），不占 spawn_blocking 的线程池，
     // 也不占主线程或异步运行时的核心线程。
     let registry = Arc::clone(&registry);
+    let library = app.state::<crate::library::Handle>().inner().clone();
     std::thread::Builder::new()
         .name("glance-session".into())
         .spawn(move || {
@@ -84,6 +85,7 @@ pub async fn open_path(
                 registry,
                 cancel,
                 (tx, rx),
+                library,
                 Box::new(move |event| {
                     // webview 可能已经消失，发送失败不是错误。
                     let _ = on_event.send(event);

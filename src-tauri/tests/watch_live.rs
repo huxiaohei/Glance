@@ -65,6 +65,7 @@ impl Live {
                 registry,
                 c,
                 channel(),
+                glance_lib::library::Handle::recording().0,
                 Box::new(move |e| {
                     hook(&e);
                     let _ = tx.send(e);

@@ -82,6 +82,7 @@ impl Worker {
                 self.open_lib(j);
                 self.spawn_count(j);
                 self.emit_libraries();
+                self.emit_root_libs();
                 return Ok(self.info(j));
             }
             // 复制出来的同 uid 库：给新的一个换号。
@@ -109,6 +110,7 @@ impl Worker {
         }
         self.spawn_count(i);
         self.emit_libraries();
+        self.emit_root_libs();
         Ok(self.info(i))
     }
 
@@ -176,6 +178,7 @@ impl Worker {
         self.save_list();
         let n = self.push_snap(Vec::new(), Some(Removed { entry, was_default }));
         self.emit_libraries();
+        self.emit_root_libs();
         self.emit_cleared_paths(&paths);
         if !live.is_empty() {
             self.emit(LibraryEvent::Tags);
@@ -224,6 +227,7 @@ impl Worker {
         self.open_lib(i);
         self.save_list();
         self.emit_libraries();
+        self.emit_root_libs();
         let live: Vec<(LibraryId, String)> = self.libs[i]
             .items
             .iter()
