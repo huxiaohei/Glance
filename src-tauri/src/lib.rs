@@ -1,4 +1,5 @@
 pub mod catalog;
+pub mod collect;
 mod basket;
 mod batch;
 mod clip;
