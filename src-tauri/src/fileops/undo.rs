@@ -1,8 +1,8 @@
 //! 撤销步骤与只记一步的撤销日志。
 
 use std::path::PathBuf;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
 use super::trash::TrashHandle;
 
@@ -32,17 +32,27 @@ pub enum OpKind {
     Paste,
     /// 标注改动（标签、星级、备注、标签改名与删除、移除素材库）。
     Annotate,
+    /// 浏览器扩展收集的图片；同一批（group）里连续的图并成一步。
+    Collect,
 }
 
 pub struct UndoEntry {
     pub token: u64,
     pub kind: OpKind,
     pub steps: Vec<Step>,
+    /// 仅收集一步有：所属的收集批，其他种类为 None。
+    pub group: Option<String>,
 }
 
 /// 只保留最近一次操作的撤销日志。
-#[derive(Default)]
+/// 克隆出来的句柄共享同一份记录。
+#[derive(Default, Clone)]
 pub struct UndoLog {
+    inner: Arc<Inner>,
+}
+
+#[derive(Default)]
+struct Inner {
     entry: Mutex<Option<UndoEntry>>,
     last_token: AtomicU64,
 }
@@ -53,8 +63,13 @@ impl UndoLog {
         if steps.is_empty() {
             return None;
         }
-        let token = self.last_token.fetch_add(1, Ordering::Relaxed) + 1;
-        *self.lock() = Some(UndoEntry { token, kind, steps });
+        let token = self.inner.last_token.fetch_add(1, Ordering::Relaxed) + 1;
+        *self.lock() = Some(UndoEntry {
+            token,
+            kind,
+            steps,
+            group: None,
+        });
         Some(token)
     }
 
@@ -95,13 +110,47 @@ impl UndoLog {
             .map(|e| e.steps.clone())
     }
 
+    /// 记一张收集来的图。当前一步正是同一批（group）的收集时追加并返回原号，
+    /// 否则替换为新的一步、返回新号；整个判断在锁内完成。steps 为空返回 None。
+    pub fn record_collect(&self, group: &str, steps: Vec<Step>) -> Option<u64> {
+        if steps.is_empty() {
+            return None;
+        }
+        let mut guard = self.lock();
+        if let Some(entry) = guard.as_mut()
+            && entry.kind == OpKind::Collect
+            && entry.group.as_deref() == Some(group)
+        {
+            entry.steps.extend(steps);
+            return Some(entry.token);
+        }
+        let token = self.inner.last_token.fetch_add(1, Ordering::Relaxed) + 1;
+        *guard = Some(UndoEntry {
+            token,
+            kind: OpKind::Collect,
+            steps,
+            group: Some(group.to_string()),
+        });
+        Some(token)
+    }
+
+    /// 号与当前记录相同才取走。
+    pub fn take_if(&self, token: u64) -> Option<UndoEntry> {
+        let mut guard = self.lock();
+        if guard.as_ref().is_some_and(|e| e.token == token) {
+            guard.take()
+        } else {
+            None
+        }
+    }
+
     pub fn take(&self) -> Option<UndoEntry> {
         self.lock().take()
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Option<UndoEntry>> {
         // 锁内只做赋值，不会在持锁时 panic 留下半截状态。
-        self.entry.lock().unwrap_or_else(|e| e.into_inner())
+        self.inner.entry.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
 
@@ -131,5 +180,62 @@ mod tests {
         assert_eq!(entry.steps, vec![trash_step("b"), trash_step("c")]);
         assert!(log.take().is_none());
         assert!(!log.extend(second, vec![trash_step("d")]));
+    }
+
+    #[test]
+    fn collect_same_group_extends() {
+        let log = UndoLog::default();
+        let a = log.record_collect("g", vec![trash_step("a")]).unwrap();
+        let b = log.record_collect("g", vec![trash_step("b")]).unwrap();
+        assert_eq!(a, b);
+        let e = log.take().unwrap();
+        assert_eq!(e.kind, OpKind::Collect);
+        assert_eq!(e.steps.len(), 2);
+    }
+
+    #[test]
+    fn collect_other_group_replaces() {
+        let log = UndoLog::default();
+        let a = log.record_collect("g", vec![trash_step("a")]).unwrap();
+        let b = log.record_collect("h", vec![trash_step("b")]).unwrap();
+        assert_ne!(a, b);
+        assert_eq!(log.take().unwrap().steps, vec![trash_step("b")]);
+    }
+
+    #[test]
+    fn collect_after_user_op_replaces_it() {
+        let log = UndoLog::default();
+        log.record(OpKind::Trash, vec![trash_step("x")]);
+        log.record_collect("g", vec![trash_step("a")]).unwrap();
+        assert_eq!(log.take().unwrap().kind, OpKind::Collect);
+    }
+
+    #[test]
+    fn user_op_between_collects_not_merged() {
+        let log = UndoLog::default();
+        log.record_collect("g", vec![trash_step("a")]).unwrap();
+        log.record(OpKind::Move, vec![trash_step("m")]).unwrap();
+        log.record_collect("g", vec![trash_step("b")]).unwrap();
+        let e = log.take().unwrap();
+        assert_eq!(e.kind, OpKind::Collect);
+        assert_eq!(e.steps, vec![trash_step("b")]);
+    }
+
+    #[test]
+    fn take_if_wrong_token_keeps_entry() {
+        let log = UndoLog::default();
+        let t = log.record(OpKind::Copy, vec![trash_step("a")]).unwrap();
+        assert!(log.take_if(t + 1).is_none());
+        assert!(log.take_if(t).is_some());
+        assert!(log.take().is_none());
+    }
+
+    #[test]
+    fn clone_shares_state() {
+        let log = UndoLog::default();
+        let other = log.clone();
+        log.record(OpKind::Copy, vec![trash_step("a")]);
+        assert!(other.take().is_some());
+        assert!(log.take().is_none());
     }
 }

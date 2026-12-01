@@ -9,7 +9,7 @@ use tauri::State;
 
 use super::fsx::FsError;
 use super::ops::{self, Conflict};
-use super::undo::{OpKind, Step, UndoLog};
+use super::undo::{OpKind, Step, UndoEntry, UndoLog};
 use crate::catalog::registry::{FileId, Registry};
 use crate::catalog::session::Sessions;
 use crate::library::Handle;
@@ -48,6 +48,8 @@ pub struct UndoReport {
     pub kind: Option<OpKind>,
     pub done: usize,
     pub failed: Vec<UndoFailure>,
+    /// 按号撤销时号已不是当前一步（被后来的操作顶掉），什么也没做。
+    pub superseded: bool,
 }
 
 /// 撤销失败的一步。name 只是那一步所针对文件的名字（最后一级），不是路径。
@@ -178,6 +180,16 @@ pub fn fs_undo(
 }
 
 #[tauri::command(async)]
+pub fn fs_undo_token(
+    token: u64,
+    sessions: State<'_, Sessions>,
+    undo: State<'_, UndoLog>,
+    library: State<'_, crate::library::Handle>,
+) -> UndoReport {
+    run_undo_token(&sessions, &undo, &library, token)
+}
+
+#[tauri::command(async)]
 pub fn fs_recent_targets(recents: State<'_, RecentTargets>) -> Vec<String> {
     recents.list()
 }
@@ -286,13 +298,36 @@ pub fn run_transfer(
 }
 
 pub fn run_undo(sessions: &Sessions, undo: &UndoLog, library: &Handle) -> UndoReport {
-    let Some(entry) = undo.take() else {
-        return UndoReport {
+    match undo.take() {
+        Some(entry) => execute_undo(sessions, library, entry),
+        None => UndoReport {
             kind: None,
             done: 0,
             failed: Vec::new(),
-        };
-    };
+            superseded: false,
+        },
+    }
+}
+
+/// 只撤销号为 token 的那一步；当前一步不是它就什么也不做，日志不动。
+pub fn run_undo_token(
+    sessions: &Sessions,
+    undo: &UndoLog,
+    library: &Handle,
+    token: u64,
+) -> UndoReport {
+    match undo.take_if(token) {
+        Some(entry) => execute_undo(sessions, library, entry),
+        None => UndoReport {
+            kind: None,
+            done: 0,
+            failed: Vec::new(),
+            superseded: true,
+        },
+    }
+}
+
+fn execute_undo(sessions: &Sessions, library: &Handle, entry: UndoEntry) -> UndoReport {
     let is_annot = |s: &Step| matches!(s, Step::Annot(_) | Step::LibraryReAdd(_));
     let (annot, files): (Vec<Step>, Vec<Step>) = entry.steps.into_iter().partition(is_annot);
     let outcome = ops::undo(&files);
@@ -331,6 +366,7 @@ pub fn run_undo(sessions: &Sessions, undo: &UndoLog, library: &Handle) -> UndoRe
         kind: Some(entry.kind),
         done,
         failed,
+        superseded: false,
     }
 }
 
@@ -691,6 +727,7 @@ mod tests {
         assert_eq!(
             undone,
             UndoReport {
+                superseded: false,
                 kind: Some(OpKind::Annotate),
                 done: 0,
                 failed: vec![UndoFailure {
@@ -822,6 +859,7 @@ mod tests {
         assert_eq!(
             undone,
             UndoReport {
+                superseded: false,
                 kind: Some(OpKind::Move),
                 done: 2,
                 failed: vec![]
@@ -857,6 +895,7 @@ mod tests {
         assert_eq!(
             undone,
             UndoReport {
+                superseded: false,
                 kind: Some(OpKind::Move),
                 done: 1,
                 failed: vec![]
@@ -890,6 +929,7 @@ mod tests {
         assert_eq!(
             undone,
             UndoReport {
+                superseded: false,
                 kind: Some(OpKind::Move),
                 done: 2,
                 failed: vec![]
@@ -1156,6 +1196,7 @@ mod tests {
         assert_eq!(
             run_undo(&w.sessions, &w.undo, &w.library),
             UndoReport {
+                superseded: false,
                 kind: None,
                 done: 0,
                 failed: vec![]
@@ -1176,6 +1217,7 @@ mod tests {
         assert_eq!(
             undone,
             UndoReport {
+                superseded: false,
                 kind: Some(OpKind::Rename),
                 done: 0,
                 failed: vec![UndoFailure {
@@ -1232,6 +1274,7 @@ mod tests {
             serde_json::json!({ "kind": "trash", "done": [], "failed": [], "token": null, "dest": null })
         );
         let undo = UndoReport {
+            superseded: false,
             kind: Some(OpKind::Copy),
             done: 1,
             failed: vec![UndoFailure {
@@ -1243,17 +1286,19 @@ mod tests {
             serde_json::to_value(&undo).unwrap(),
             serde_json::json!({
                 "kind": "copy", "done": 1,
-                "failed": [{ "name": "a.png", "code": "restoreDenied" }]
+                "failed": [{ "name": "a.png", "code": "restoreDenied" }],
+                "superseded": false
             })
         );
         let none = UndoReport {
+            superseded: false,
             kind: None,
             done: 0,
             failed: vec![],
         };
         assert_eq!(
             serde_json::to_value(&none).unwrap(),
-            serde_json::json!({ "kind": null, "done": 0, "failed": [] })
+            serde_json::json!({ "kind": null, "done": 0, "failed": [], "superseded": false })
         );
         let path: Dest =
             serde_json::from_value(serde_json::json!({ "kind": "path", "path": "/x" })).unwrap();
@@ -1367,6 +1412,39 @@ mod tests {
             ]
         );
         assert!(op_changes(OpKind::Paste, &inputs, &items).is_empty());
+    }
+
+    #[test]
+    fn undo_changes_collect_reports_removed() {
+        let got = undo_changes(OpKind::Collect, &[Step::Trash(pb("/r/a.png"))], &[]);
+        assert_eq!(
+            got,
+            vec![Change::Removed {
+                path: pb("/r/a.png")
+            }]
+        );
+    }
+
+    #[test]
+    fn undo_token_superseded() {
+        let w = World::new();
+        let dir = w.root.join("emptydir");
+        std::fs::create_dir(&dir).unwrap();
+        let old = w
+            .undo
+            .record(OpKind::Copy, vec![Step::RemoveEmptyDir(dir.clone())])
+            .unwrap();
+        let cur = w
+            .undo
+            .record(OpKind::Move, vec![Step::RemoveEmptyDir(dir.clone())])
+            .unwrap();
+        let r = run_undo_token(&w.sessions, &w.undo, &w.library, old);
+        assert!(r.superseded && r.kind.is_none() && r.done == 0);
+        assert!(w.undo.is_current(cur, OpKind::Move));
+        assert!(dir.exists());
+        let r = run_undo_token(&w.sessions, &w.undo, &w.library, cur);
+        assert!(!r.superseded && r.kind == Some(OpKind::Move) && r.done == 1);
+        assert!(!dir.exists());
     }
 
     #[test]

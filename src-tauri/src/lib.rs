@@ -53,12 +53,13 @@ pub fn run() {
     // 公钥填占位串时插件照常注册：公钥只在校验下载包签名时才解码。
     #[cfg(feature = "updater")]
     let builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
+    let undo = UndoLog::default();
     let builder = builder
         .manage(Arc::new(Registry::default()))
         .manage(Arc::new(edit::EditState::default()))
         .manage(update::PendingUpdate::default())
         .manage(Sessions::default())
-        .manage(UndoLog::default())
+        .manage(undo.clone())
         .manage(batch::job::BatchState::default())
         .manage(shell::OpenRequests::default())
         .setup(|app| {
@@ -154,6 +155,7 @@ pub fn run() {
         fileops::commands::fs_move,
         fileops::commands::fs_copy,
         fileops::commands::fs_undo,
+        fileops::commands::fs_undo_token,
         fileops::commands::fs_recent_targets,
         fileops::paste::paste,
         fileops::paste::paste_open,
@@ -223,6 +225,7 @@ pub fn run() {
         fileops::commands::fs_move,
         fileops::commands::fs_copy,
         fileops::commands::fs_undo,
+        fileops::commands::fs_undo_token,
         fileops::commands::fs_recent_targets,
         fileops::paste::paste,
         fileops::paste::paste_open,
