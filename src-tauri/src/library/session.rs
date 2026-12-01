@@ -184,10 +184,29 @@ impl Worker {
     }
 
     /// 监听器转来的路径提示：自己 `stat` 后换成 `Change` 再跟随。
+    /// 先看各库根目录还在不在：不在的转为离线，提示一律不展开到它的记录上
+    /// （根目录被删、改名或网盘断开时，不能把整个库的标注都变成离开项）。
     pub fn hints(&mut self, hints: Vec<FsHint>) {
+        self.offline_missing_roots();
         let changes = self.hint_changes(&hints);
         if !changes.is_empty() {
             self.notify(&changes);
+        }
+    }
+
+    /// 就绪或只读、而根目录已不是目录的库改为离线，并通知前端。
+    fn offline_missing_roots(&mut self) {
+        let mut changed = false;
+        for i in 0..self.libs.len() {
+            if matches!(self.meta[i].state, LibState::Ready | LibState::ReadOnly)
+                && !self.libs[i].root.is_dir()
+            {
+                self.set_state(i, LibState::Offline);
+                changed = true;
+            }
+        }
+        if changed {
+            self.emit_libraries();
         }
     }
 
@@ -196,10 +215,11 @@ impl Worker {
         self.libs[i].items.get(&key).filter(|r| r.is_live())
     }
 
-    /// `dir` 之下（`direct` 为真时只看直接一层）有活记录的路径。
+    /// 可写库里 `dir` 之下（`direct` 为真时只看直接一层）有活记录的路径。
+    /// 离线、只读的库不展开：它们的记录不能因为一条提示整批改动。
     fn live_under(&self, dir: &Path, direct: bool) -> Vec<PathBuf> {
         let mut out = Vec::new();
-        for l in &self.libs {
+        for l in self.libs.iter().filter(|l| l.writable) {
             let live = l.items.iter().filter(|(_, r)| r.is_live()).map(|(k, _)| k);
             if let Some(prefix) = rel_of(&l.root, dir) {
                 // 目录在库里（或就是库根）。
@@ -233,18 +253,48 @@ impl Worker {
         })
     }
 
+    /// 库里新出现的目录（从库外移进来）：有可认回的离开项时列出其中的图（只读名字、大小与
+    /// 修改时间），逐个报 Appeared，由 `follow::apply` 按内容认回。
+    fn appeared_in(&self, dir: &Path, out: &mut Vec<Change>) {
+        if follow::locate(&self.libs, dir).is_none_or(|(i, _)| !self.libs[i].writable)
+            || !self.has_gone()
+        {
+            return;
+        }
+        crate::catalog::scan::scan(
+            dir,
+            true,
+            &std::sync::atomic::AtomicBool::new(false),
+            &mut |batch| {
+                out.extend(batch.into_iter().map(|e| Change::Appeared {
+                    path: e.path,
+                    restored: false,
+                }));
+            },
+        );
+    }
+
+    /// 活记录 `r` 的指纹与磁盘上 `p` 的大小或修改时间不同（没有指纹不算）。
+    fn content_changed(r: &Record, p: &Path) -> bool {
+        let Some(fp) = r.fp else { return false };
+        crate::catalog::scan::stamp_of(p)
+            .is_some_and(|st| st.size != fp.size || st.mtime_ms != fp.mtime_ms)
+    }
+
     /// 设计 7.2：`Renamed` → Moved；`Touched` 看磁盘：有活记录而大小或修改时间与指纹不同 → Replaced，
     /// 没有活记录的图片 → Appeared，不存在 → Removed；`Listed(dir)` → 直接一层里不存在的 → Removed。
-    /// 目录的改名与删除展开到其中的每条活记录。不在素材库里的路径由 `follow::apply` 忽略。
+    /// 目录的改名与删除展开到其中的每条活记录（只限可写库）。不在素材库里的路径由 `follow::apply` 忽略。
+    /// 只有“找不到”才算不存在；没有权限等其他错误不做任何事。
     fn hint_changes(&self, hints: &[FsHint]) -> Vec<Change> {
-        let mut out = Vec::new();
+        let missing = |p: &Path| matches!(std::fs::metadata(p), Err(e) if e.kind() == std::io::ErrorKind::NotFound);
         let gone = |out: &mut Vec<Change>, ps: Vec<PathBuf>| {
             out.extend(
                 ps.into_iter()
-                    .filter(|p| !p.exists())
+                    .filter(|p| missing(p))
                     .map(|path| Change::Removed { path }),
             );
         };
+        let mut out = Vec::new();
         for h in hints {
             match h {
                 FsHint::Renamed { from, to } if to.is_dir() => {
@@ -257,33 +307,27 @@ impl Worker {
                         }
                     }
                     // 从库外移进来的目录：里面的图按内容认回。
-                    if follow::locate(&self.libs, from).is_none()
-                        && follow::locate(&self.libs, to).is_some()
-                        && self.has_gone()
-                    {
-                        crate::catalog::scan::scan(
-                            to,
-                            true,
-                            &std::sync::atomic::AtomicBool::new(false),
-                            &mut |batch| {
-                                out.extend(batch.into_iter().map(|e| Change::Appeared {
-                                    path: e.path,
-                                    restored: false,
-                                }));
-                            },
-                        );
+                    if follow::locate(&self.libs, from).is_none() {
+                        self.appeared_in(to, &mut out);
                     }
                 }
-                FsHint::Renamed { from, to } => out.push(Change::Moved {
-                    from: from.clone(),
-                    to: to.clone(),
-                }),
+                FsHint::Renamed { from, to } => {
+                    out.push(Change::Moved {
+                        from: from.clone(),
+                        to: to.clone(),
+                    });
+                    // 目标上已有标注（外部“安全保存”：临时文件改名盖过原图）：Moved 不动它，
+                    // 内容变了就让指纹重算。
+                    if let Some(r) = self.live_at(to)
+                        && Self::content_changed(r, to)
+                    {
+                        out.push(Change::Replaced { path: to.clone() });
+                    }
+                }
                 FsHint::Touched(p) => match std::fs::metadata(p) {
                     Ok(m) if m.is_file() => match self.live_at(p) {
                         Some(r) => {
-                            let Some(fp) = r.fp else { continue };
-                            let mtime = crate::catalog::scan::stamp_of(p).map(|s| s.mtime_ms);
-                            if fp.size != m.len() || mtime != Some(fp.mtime_ms) {
+                            if Self::content_changed(r, p) {
                                 out.push(Change::Replaced { path: p.clone() });
                             }
                         }
@@ -298,13 +342,17 @@ impl Worker {
                             }
                         }
                     },
-                    Ok(_) => gone(&mut out, self.live_under(p, false)),
-                    Err(_) => {
+                    Ok(_) => {
+                        gone(&mut out, self.live_under(p, false));
+                        self.appeared_in(p, &mut out);
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                         if self.live_at(p).is_some() {
                             out.push(Change::Removed { path: p.clone() });
                         }
                         gone(&mut out, self.live_under(p, false));
                     }
+                    Err(_) => {}
                 },
                 FsHint::Listed(dir) => gone(&mut out, self.live_under(dir, true)),
             }

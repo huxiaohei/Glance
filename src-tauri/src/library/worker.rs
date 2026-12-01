@@ -1179,6 +1179,130 @@ mod tests {
         assert!(!items.contains_key("same.txt"));
     }
 
+    /// 父目录会话里一个带指纹的标注；返回 (库根, 图的 id)。
+    fn parent_session_lib(fx: &Fx) -> (PathBuf, FileId) {
+        let lib = fx.dir("p/lib");
+        let a = fx.img("p/lib/d/a.png", b"content");
+        fx.h.add(AddPath::Abs(lib.clone())).unwrap();
+        fx.tag(&[a], &["x"]);
+        fx.h.flush(SEC2);
+        fx.h.session_opened(1, fx.base.join("p"), true, vec![(a.0, lib.join("d/a.png"))]);
+        (lib, a)
+    }
+
+    fn assert_restored(fx: &Fx, lib: &std::path::Path, a: FileId) {
+        fx.h.poke();
+        assert_eq!(fx.h.list()[0].state, LibStateWire::Ready);
+        assert_eq!(fx.tags_of(a), vec!["x"]);
+        fx.h.flush(SEC2);
+        let r = &fx.items(lib)["d/a.png"];
+        assert!(r.is_live(), "{r:?}");
+        assert_eq!(r.tags, vec!["x"]);
+    }
+
+    #[test]
+    fn hint_root_deleted_under_parent_goes_offline_not_gone() {
+        let fx = Fx::new();
+        let (lib, a) = parent_session_lib(&fx);
+        let away = fx.base.join("trash-lib");
+        fs::rename(&lib, &away).unwrap();
+        hint(
+            &fx,
+            vec![
+                FsHint::Touched(lib.clone()),
+                FsHint::Touched(lib.join("d/a.png")),
+                FsHint::Listed(fx.base.join("p")),
+            ],
+        );
+        assert_eq!(fx.h.list()[0].state, LibStateWire::Offline);
+        assert!(fx.events().iter().any(|e| matches!(
+            e,
+            LibraryEvent::Libraries { items }
+                if items.first().is_some_and(|l| l.state == LibStateWire::Offline)
+        )));
+        fs::rename(&away, &lib).unwrap();
+        assert_restored(&fx, &lib, a);
+    }
+
+    #[test]
+    fn hint_root_renamed_under_parent_goes_offline_not_gone() {
+        let fx = Fx::new();
+        let (lib, a) = parent_session_lib(&fx);
+        let lib2 = fx.base.join("p/lib2");
+        fs::rename(&lib, &lib2).unwrap();
+        hint(
+            &fx,
+            vec![FsHint::Renamed {
+                from: lib.clone(),
+                to: lib2.clone(),
+            }],
+        );
+        assert_eq!(fx.h.list()[0].state, LibStateWire::Offline);
+        fs::rename(&lib2, &lib).unwrap();
+        assert_restored(&fx, &lib, a);
+    }
+
+    #[test]
+    fn hint_touched_dir_dragged_in_reattaches_by_content() {
+        let fx = Fx::new();
+        let lib = fx.dir("lib");
+        let a = fx.img("lib/a.png", b"content");
+        fx.h.add(AddPath::Abs(lib.clone())).unwrap();
+        fx.tag(&[a], &["x"]);
+        fx.h.flush(SEC2);
+        fx.dir("outside/d");
+        fs::rename(lib.join("a.png"), fx.base.join("outside/d/a.png")).unwrap();
+        hint(&fx, vec![FsHint::Touched(lib.join("a.png"))]);
+        fs::rename(fx.base.join("outside/d"), lib.join("d")).unwrap();
+        // 改名只报了一半：只有新目录的 Touched。
+        hint(&fx, vec![FsHint::Touched(lib.join("d"))]);
+        let moved = fx.registry.register(&lib.join("d/a.png"));
+        assert_eq!(fx.tags_of(moved), vec!["x"]);
+    }
+
+    #[test]
+    fn hint_safe_save_over_annotated_file_refreshes_fingerprint() {
+        let fx = Fx::new();
+        let lib = fx.dir("lib");
+        let a = fx.img("lib/a.png", b"old");
+        fx.h.add(AddPath::Abs(lib.clone())).unwrap();
+        fx.tag(&[a], &["x"]);
+        fx.h.flush(SEC2);
+        fs::write(lib.join(".a.png.tmp"), b"saved by an editor").unwrap();
+        fs::rename(lib.join(".a.png.tmp"), lib.join("a.png")).unwrap();
+        hint(
+            &fx,
+            vec![FsHint::Renamed {
+                from: lib.join(".a.png.tmp"),
+                to: lib.join("a.png"),
+            }],
+        );
+        fx.h.flush(SEC2);
+        let r = &fx.items(&lib)["a.png"];
+        assert_eq!(r.tags, vec!["x"]);
+        assert_eq!(r.fp.unwrap().size, 18);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn hint_unreadable_path_is_not_treated_as_missing() {
+        use std::os::unix::fs::PermissionsExt;
+        let fx = Fx::new();
+        let lib = fx.dir("lib");
+        let a = fx.img("lib/locked/a.png", b"a");
+        fx.h.add(AddPath::Abs(lib.clone())).unwrap();
+        fx.tag(&[a], &["x"]);
+        let locked = lib.join("locked");
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+        let denied = fs::metadata(locked.join("a.png")).is_err();
+        hint(&fx, vec![FsHint::Touched(locked.join("a.png"))]);
+        let tags = fx.tags_of(a);
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+        if denied {
+            assert_eq!(tags, vec!["x"]);
+        }
+    }
+
     #[test]
     fn notify_moves_annotation() {
         let fx = Fx::new();
