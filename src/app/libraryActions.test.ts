@@ -154,3 +154,11 @@ describe("noticeText", () => {
     expect(text).toContain("参考");
   });
 });
+
+describe("noticeText：清单里没有这个库", () => {
+  it.each(["restored", "merged", "readOnly", "writeFailed", "inboxFailed"] as const)("%s 用不带名字的说法，没有空引号", (code) => {
+    const text = noticeText(code, 99);
+    expect(text).toBe(t(`library.notice.${code}.unnamed`));
+    expect(text).not.toContain("“”");
+  });
+});

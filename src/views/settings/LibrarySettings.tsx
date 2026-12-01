@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { pickAndAddLibrary, removeLibrary, setDefaultLibrary, setInboxName } from "../../app/libraryActions";
 import { t, type MessageKey } from "../../i18n";
 import { libraryInbox } from "../../ipc/api";
@@ -41,6 +41,8 @@ function InboxInput() {
   const [saved, setSaved] = useState<string | null>(null);
   const [text, setText] = useState("");
   const [error, setError] = useState<MessageKey | null>(null);
+  // 刚提交过的文字：回车之后紧跟着的失焦不再提交一次（不合法的也不重复报）
+  const tried = useRef<string | null>(null);
   useEffect(() => {
     let live = true;
     Promise.resolve()
@@ -57,7 +59,8 @@ function InboxInput() {
   }, []);
 
   const commit = async () => {
-    if (saved === null || text === saved) return;
+    if (saved === null || text === saved || text === tried.current) return;
+    tried.current = text;
     const r = await setInboxName(text);
     if ("code" in r) {
       setError(`library.err.${r.code}` as MessageKey);
@@ -78,7 +81,11 @@ function InboxInput() {
           value={text}
           disabled={saved === null}
           aria-invalid={error !== null}
-          onChange={(e) => setText(e.target.value)}
+          onChange={(e) => {
+            setText(e.target.value);
+            setError(null);
+            tried.current = null;
+          }}
           onBlur={() => void commit()}
           onKeyDown={(e) => {
             if (e.key === "Enter") void commit();

@@ -71,6 +71,31 @@ export default function TagManager() {
     if (!open) setEditing(null);
   }, [open]);
 
+  // 改名结束后焦点放回这一行的“改名”；行已不在（改名或删除后列表刷新）或焦点掉到了 body 时放回面板，
+  // 免得之后的按键落到面板外面（全局快捷键另有 useKeyboard 的门控兜底）
+  const lastEdited = useRef<string | null>(null);
+  // 用 useEffect 且排在 useModalFocus 之后：打开时它先记下原焦点再聚焦面板，这里不抢在前面
+  useEffect(() => {
+    const box = panel.current;
+    if (!open || !box) return;
+    if (editing !== null) {
+      lastEdited.current = editing;
+      return;
+    }
+    const name = lastEdited.current;
+    lastEdited.current = null;
+    if (name !== null) {
+      const row = [...box.querySelectorAll<HTMLElement>(".tagm-row")].find((r) => r.dataset.tag === name);
+      const btn = row?.querySelector<HTMLElement>("button[data-act=rename]");
+      if (btn) {
+        btn.focus();
+        return;
+      }
+    }
+    const active = document.activeElement;
+    if (!active || active === document.body) box.focus();
+  });
+
   if (!open) return null;
   const close = () => useTagManager.getState().close();
   const list = tags ?? [];

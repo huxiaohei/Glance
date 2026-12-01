@@ -6,6 +6,8 @@ import { useTip } from "../stores/tip";
 import { isPromptOpen } from "../views/common/NamePrompt";
 import { closeConfirmOverwrite, isConfirmOverwriteOpen } from "../stores/confirmOverwrite";
 import { IS_MAC } from "./keys";
+import { useTagManager } from "../stores/tagManager";
+import { useTagEditor } from "../stores/tagEditor";
 
 export const useHelp = create<{ open: boolean }>(() => ({ open: false }));
 
@@ -35,6 +37,7 @@ export function handleKeyUp(e: KeyboardEvent): void {
  * 设置对话框打开时只响应 Esc 与 app.settings（都是关闭它），其余按键不执行命令、原样放过
  * （下拉框里的方向键、空格、Tab 照常可用）。
  * 快捷键一览打开时只响应 help.shortcuts 与 Esc，其余全部拦下。
+ * 标签管理面板或加标签弹层打开时只响应 Esc（关闭它），其余不执行命令。
  * 按住 Cmd 或 Ctrl 的按键：对应已注册的命令时只拦下默认行为、不执行（免得 Mod+A 选中
  * 页面文字、Ctrl+R 刷新页面）；否则原样放过，留给 Cmd+Q、Cmd+W 等系统快捷键。
  */
@@ -56,6 +59,22 @@ export function handleKeyDown(e: KeyboardEvent): void {
   if (useTip.getState().open) {
     if (e.key === "Escape") useTip.setState({ open: false });
     if (e.key !== "Tab" && e.key !== "Enter" && e.key !== " ") e.preventDefault();
+    return;
+  }
+  // 标签管理面板与加标签弹层：面板里的按键已被它们自己拦下；到这里的是焦点掉出面板后的按键
+  // （改名提交后输入框卸载、点按钮后焦点落到 body 等）。只认 Esc（关闭），其余不执行命令；
+  // 带 Mod 的只拦已注册的命令，留给 Cmd+Q 等系统快捷键。
+  const tagManagerOpen = useTagManager.getState().open;
+  if (tagManagerOpen || useTagEditor.getState().open !== null) {
+    if (e.metaKey || e.ctrlKey) {
+      if (findCommand(e, view, false, IS_MAC)) e.preventDefault();
+      return;
+    }
+    if (e.key === "Escape") {
+      if (tagManagerOpen) useTagManager.getState().close();
+      else useTagEditor.getState().close();
+    }
+    if (e.key !== "Tab") e.preventDefault();
     return;
   }
   if (useSettings.getState().open) {

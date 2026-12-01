@@ -10,6 +10,8 @@ import type { TagInfo } from "../../ipc/types";
 import { useLibrary } from "../../stores/library";
 import { useTagManager } from "../../stores/tagManager";
 import TagManager from "./TagManager";
+import { registerCommands } from "../../app/commands";
+import { handleKeyDown } from "../../app/useKeyboard";
 
 const TAGS: TagInfo[] = [
   { name: "角色", count: 412, depth: 0 },
@@ -108,5 +110,51 @@ describe("TagManager", () => {
     expect(container.textContent).toContain(t("tagManager.empty"));
     fireEvent.keyDown(container.querySelector(".tagm-panel")!, { key: "Escape" });
     expect(useTagManager.getState().open).toBe(false);
+  });
+});
+
+describe("TagManager 与全局快捷键", () => {
+  const del = vi.fn();
+  const esc = vi.fn();
+  let off = () => {};
+  beforeEach(() => {
+    del.mockClear();
+    esc.mockClear();
+    off = registerCommands([
+      { id: "t.delete", title: "cmd.app.open", category: "cmd.cat.general", keys: ["Delete"], views: "all", run: del },
+      { id: "t.esc", title: "cmd.app.open", category: "cmd.cat.general", keys: ["Escape"], views: "all", run: esc },
+    ]);
+    window.addEventListener("keydown", handleKeyDown);
+  });
+  afterEach(() => {
+    off();
+    window.removeEventListener("keydown", handleKeyDown);
+  });
+
+  it("改名提交后焦点回到这一行的“改名”；即使焦点掉到 body，Delete 也不执行命令，Esc 仍关闭面板", async () => {
+    const { container } = render(<TagManager />);
+    fireEvent.click(rowOf(container, "UI").querySelector("button[data-act=rename]")!);
+    const input = screen.getByLabelText(t("tagManager.renameLabel")) as HTMLInputElement;
+    fireEvent.change(input, { target: { value: "界面" } });
+    await act(async () => void fireEvent.keyDown(input, { key: "Enter" }));
+    expect(tagRename).toHaveBeenCalledWith("UI", "界面");
+    expect(document.activeElement).toBe(rowOf(container, "UI").querySelector("button[data-act=rename]"));
+
+    (document.activeElement as HTMLElement).blur();
+    expect(document.activeElement).toBe(document.body);
+    fireEvent.keyDown(document.body, { key: "Delete" });
+    expect(del).not.toHaveBeenCalled();
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    expect(esc).not.toHaveBeenCalled();
+    expect(useTagManager.getState().open).toBe(false);
+  });
+
+  it("删除后行消失、焦点落空：焦点放回面板", async () => {
+    const { container } = render(<TagManager />);
+    const btn = rowOf(container, "UI").querySelector<HTMLButtonElement>("button[data-act=delete]")!;
+    btn.focus();
+    await act(async () => void fireEvent.click(btn));
+    act(() => useLibrary.setState({ tags: TAGS.filter((x) => x.name !== "UI") }));
+    expect(document.activeElement).toBe(container.querySelector(".tagm-panel"));
   });
 });

@@ -88,6 +88,26 @@ describe("LibrarySettings", () => {
     expect(input.value).toBe("a/b");
   });
 
+  it("回车提交后紧跟的失焦不再提交；打字时清掉错误", async () => {
+    vi.mocked(librarySetInbox).mockRejectedValue({ code: "invalidName" });
+    render(<LibrarySettings />);
+    const input = (await screen.findByDisplayValue("收集箱")) as HTMLInputElement;
+    fireEvent.change(input, { target: { value: "a/b" } });
+    await act(async () => void fireEvent.keyDown(input, { key: "Enter" }));
+    await act(async () => void fireEvent.blur(input));
+    expect(librarySetInbox).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("alert")).toBeTruthy();
+    fireEvent.change(input, { target: { value: "a/bc" } });
+    expect(screen.queryByRole("alert")).toBeNull();
+
+    vi.mocked(librarySetInbox).mockReset();
+    vi.mocked(librarySetInbox).mockResolvedValue("好名字");
+    fireEvent.change(input, { target: { value: "好名字" } });
+    await act(async () => void fireEvent.keyDown(input, { key: "Enter" }));
+    await act(async () => void fireEvent.blur(input));
+    expect(librarySetInbox).toHaveBeenCalledTimes(1);
+  });
+
   it("名字没变不保存", async () => {
     render(<LibrarySettings />);
     const input = await screen.findByDisplayValue("收集箱");

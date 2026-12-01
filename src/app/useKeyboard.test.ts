@@ -10,6 +10,8 @@ const { handleKeyDown, handleKeyUp, releaseHeld, useHelp } = await import("./use
 const { useSettings } = await import("../stores/settings");
 const { useTip } = await import("../stores/tip");
 const { IS_MAC } = await import("./keys");
+const { useTagManager } = await import("../stores/tagManager");
+const { useTagEditor } = await import("../stores/tagEditor");
 
 const run = vi.fn();
 const runAll = vi.fn();
@@ -175,4 +177,37 @@ describe("按住型命令（release）", () => {
     releaseHeld();
     expect(release).toHaveBeenCalledTimes(1);
   });
+});
+
+describe("标签管理面板与加标签弹层打开时", () => {
+  afterEach(() => {
+    useTagManager.setState({ open: false });
+    useTagEditor.setState({ open: null });
+  });
+
+  for (const which of ["tagManager", "tagEditor"] as const) {
+    const openIt = () =>
+      which === "tagManager" ? useTagManager.setState({ open: true }) : useTagEditor.getState().show([1], { x: 0, y: 0 });
+    const isOpen = () => (which === "tagManager" ? useTagManager.getState().open : useTagEditor.getState().open !== null);
+
+    it(`${which}：其余按键不执行命令并拦下默认行为，Esc 只关闭它`, () => {
+      off = registerCommands(cmds);
+      openIt();
+      for (const k of ["ArrowDown", " "]) {
+        const e = key(k);
+        handleKeyDown(e);
+        expect(e.preventDefault).toHaveBeenCalled();
+      }
+      expect(runArrow).not.toHaveBeenCalled();
+      expect(runSpace).not.toHaveBeenCalled();
+      const m = key("a", mod);
+      handleKeyDown(m);
+      expect(m.preventDefault).toHaveBeenCalled();
+      expect(runAll).not.toHaveBeenCalled();
+      const esc = key("Escape");
+      handleKeyDown(esc);
+      expect(run).not.toHaveBeenCalled();
+      expect(isOpen()).toBe(false);
+    });
+  }
 });

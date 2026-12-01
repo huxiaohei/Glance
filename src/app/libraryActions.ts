@@ -107,5 +107,7 @@ export async function setInboxName(name: string): Promise<{ name: string } | { c
 
 /** 后端 notice 事件的提示文字，按 LibraryInfo.name 指出是哪个素材库。 */
 export function noticeText(code: NoticeCode, library: number): string {
-  return t(`library.notice.${code}`, { name: nameOf(library) });
+  const name = nameOf(library);
+  // 清单里还没有这个库（事件先于清单到达等）：用不带名字的说法，不出现空引号
+  return name === "" ? t(`library.notice.${code}.unnamed`) : t(`library.notice.${code}`, { name });
 }
