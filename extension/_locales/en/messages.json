@@ -211,9 +211,6 @@
       }
     }
   },
-  "menu_collectPage": {
-    "message": "Collect images on this page…"
-  },
   "dialog_busy": {
     "message": "Still collecting, please wait"
   },
@@ -225,5 +222,87 @@
   },
   "shot_tabChanged": {
     "message": "Tab changed during capture, cancelled"
+  },
+  "popup_connected": {
+    "message": "Connected"
+  },
+  "popup_noHost": {
+    "message": "Not connected: open Glance once first"
+  },
+  "popup_hostOld": {
+    "message": "Glance is too old, please update it"
+  },
+  "popup_extOld": {
+    "message": "The extension needs an update"
+  },
+  "popup_checking": {
+    "message": "Connecting…"
+  },
+  "popup_settings": {
+    "message": "About"
+  },
+  "popup_into": {
+    "message": "Collect into"
+  },
+  "popup_pickOther": {
+    "message": "Choose another location…"
+  },
+  "popup_tags": {
+    "message": "Also add tags"
+  },
+  "popup_tagHint": {
+    "message": "Type, then press Enter"
+  },
+  "popup_actCollect": {
+    "message": "Collect images on this page"
+  },
+  "popup_actCollectCount": {
+    "message": "$p1$ on this page, pick which",
+    "placeholders": {
+      "p1": {
+        "content": "$1"
+      }
+    }
+  },
+  "popup_actCollectNone": {
+    "message": "Pick which ones"
+  },
+  "popup_actRegion": {
+    "message": "Capture a region"
+  },
+  "popup_actRegionSub": {
+    "message": "Drag a box"
+  },
+  "popup_actVisible": {
+    "message": "Capture visible area"
+  },
+  "popup_actVisibleSub": {
+    "message": "Current screen"
+  },
+  "popup_actFull": {
+    "message": "Capture full page"
+  },
+  "popup_actFullSub": {
+    "message": "Long image"
+  },
+  "popup_needLibrary": {
+    "message": "Set up a library in Glance first"
+  },
+  "options_title": {
+    "message": "Glance Collector"
+  },
+  "options_version": {
+    "message": "Extension version $p1$",
+    "placeholders": {
+      "p1": {
+        "content": "$1"
+      }
+    }
+  },
+  "options_privacy": {
+    "message": "The extension only hands the images or screenshots you choose to Glance on this computer when you ask it to. It does not collect browsing history and uploads nothing."
+  },
+  "options_offline": {
+    "message": "This extension does not use the network"
   }
 }

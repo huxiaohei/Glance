@@ -25,6 +25,34 @@ export interface PickMsg {
 /** 后台 → 顶层框架页面脚本：打开“收集本页图片”弹层。 */
 export interface CollectPageMsg {
   type: "glance:collectPage";
+  /** 弹出面板里选的目标，弹层里预先选中它。 */
+  target?: Target;
+}
+
+/** 弹出面板 → 后台：对活动标签页截图并收进 `target`。 */
+export interface ShotMsg {
+  type: "glance:shot";
+  mode: "region" | "visible" | "full";
+  target: Target;
+}
+
+/** 弹出面板 → 后台：在活动标签页打开“收集本页图片”弹层。 */
+export interface CollectFromMsg {
+  type: "glance:collectPageFrom";
+  target: Target;
+}
+
+/** 弹出面板 → 后台：重新问候 Glance（刷新连接状态）并返回 `StateReply`。 */
+export interface HelloMsg {
+  type: "glance:hello";
+}
+
+/** 弹出面板 → 后台 → 顶层框架页面脚本：数一数本页有几张可收集的图。 */
+export interface CountMsg {
+  type: "glance:countImages";
+}
+export interface CountReply {
+  count: number;
 }
 
 /** 页面脚本 → 后台：收一批图（投放区、本页图片、选择其他位置后）。 */
@@ -99,4 +127,4 @@ export interface FullRestoreMsg {
   type: "glance:fullRestore";
 }
 
-export type PageToBackground = CollectMsg | StateMsg | DirsMsg;
+export type PageToBackground = CollectMsg | StateMsg | DirsMsg | ShotMsg | CollectFromMsg | HelloMsg | CountMsg;

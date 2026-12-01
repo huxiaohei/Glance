@@ -17,6 +17,8 @@ declare namespace chrome {
     const onInstalled: { addListener(cb: () => void): void };
     const onStartup: { addListener(cb: () => void): void };
     function sendMessage(message: unknown): Promise<any>;
+    function openOptionsPage(): Promise<void>;
+    const id: string;
   }
   namespace i18n {
     function getMessage(key: string, substitutions?: string | string[]): string;
@@ -40,6 +42,7 @@ declare namespace chrome {
   namespace tabs {
     function sendMessage(tabId: number, message: unknown, options?: { frameId?: number }): Promise<any>;
     function get(tabId: number): Promise<Tab>;
+    function query(info: { active?: boolean; currentWindow?: boolean }): Promise<Tab[]>;
     function captureVisibleTab(windowId: number, options: { format: "png" | "jpeg" }): Promise<string>;
   }
   namespace contextMenus {

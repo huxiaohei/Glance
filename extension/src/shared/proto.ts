@@ -1,5 +1,7 @@
 // 与本机收件进程（src-tauri/src/collect/proto.rs）一致的协议类型。
 export const PROTO = 1;
+/** 本扩展还能接受的最旧协议版本。 */
+export const PROTO_MIN = 1;
 /** 正式构建连正式主机名；开发构建（vite --mode development）连 .dev。 */
 export const HOST = import.meta.env.MODE === "development" ? "app.glance.collector.dev" : "app.glance.collector";
 /** 每块的原始字节数（base64 后约 10.7 MiB，低于主机的 16 MiB 帧上限）。 */

@@ -2,7 +2,7 @@
 import { MAX_BYTES, readCapped } from "../background/fetchImage";
 import { toBase64 } from "../shared/base64";
 import { newGroupId } from "../shared/groupId";
-import type { CollectMsg, CollectPageMsg, FullPrepareMsg, FullRestoreMsg, FullScrollMsg, HideUiMsg, RegionReply, SelectRegionMsg, DirsMsg, FetchMsg, FetchReply, PickMsg, StateMsg, StateReply, ToastMsg } from "../shared/messages";
+import type { CollectMsg, CollectPageMsg, CountMsg, FullPrepareMsg, FullRestoreMsg, FullScrollMsg, HideUiMsg, RegionReply, SelectRegionMsg, DirsMsg, FetchMsg, FetchReply, PickMsg, StateMsg, StateReply, ToastMsg } from "../shared/messages";
 import { dialogTargets, targetLabel, type Target } from "../shared/targets";
 import { findCandidates, type Candidate } from "../shared/pageImages";
 import { openCollectDialog } from "./collectDialog";
@@ -65,7 +65,7 @@ async function collectBatch(items: Candidate[], target: Target, tags: string[]):
   }
 }
 
-async function showCollectPage() {
+async function showCollectPage(pre?: Target) {
   if (batchRunning) {
     showToast(mountHost(), msg("dialog_busy"), undefined, "ok");
     return;
@@ -77,8 +77,12 @@ async function showCollectPage() {
       return;
     }
     const hello = s.hello;
+    let targets = dialogTargets(s.recent, hello);
+    if (pre && (pre.lib === null || hello.libs.some((l) => l.uid === pre.lib))) {
+      targets = [pre, ...targets.filter((t) => !(t.lib === pre.lib && t.rel === pre.rel))].slice(0, 5);
+    }
     openCollectDialog(mountHost(), findCandidates(document), {
-      targets: dialogTargets(s.recent, hello),
+      targets,
       tags: s.tags,
       label: (t) => targetLabel(t, hello, msg) || msg("picker_unknown"),
       onCollect: collectBatch,
@@ -88,7 +92,7 @@ async function showCollectPage() {
   }
 }
 
-chrome.runtime.onMessage.addListener((m: FetchMsg | ToastMsg | PickMsg | CollectPageMsg | SelectRegionMsg | HideUiMsg | FullPrepareMsg | FullScrollMsg | FullRestoreMsg, _sender, sendResponse) => {
+chrome.runtime.onMessage.addListener((m: FetchMsg | ToastMsg | PickMsg | CollectPageMsg | CountMsg | SelectRegionMsg | HideUiMsg | FullPrepareMsg | FullScrollMsg | FullRestoreMsg, _sender, sendResponse) => {
   switch (m?.type) {
     case "glance:fetch":
       void fetchHere(m.url).then(sendResponse);
@@ -98,8 +102,12 @@ chrome.runtime.onMessage.addListener((m: FetchMsg | ToastMsg | PickMsg | Collect
       sendResponse();
       return true;
     case "glance:collectPage":
-      if (isTop) void showCollectPage();
+      if (isTop) void showCollectPage(m.target);
       sendResponse();
+      return true;
+    case "glance:countImages":
+      if (!isTop) return false;
+      sendResponse({ count: findCandidates(document).items.length });
       return true;
     case "glance:selectRegion": {
       if (!isTop) return false;

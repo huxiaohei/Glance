@@ -211,9 +211,6 @@
       }
     }
   },
-  "menu_collectPage": {
-    "message": "收集本页图片…"
-  },
   "dialog_busy": {
     "message": "正在收进，请稍候"
   },
@@ -225,5 +222,87 @@
   },
   "shot_tabChanged": {
     "message": "截图期间切换了标签页，已取消"
+  },
+  "popup_connected": {
+    "message": "已连接"
+  },
+  "popup_noHost": {
+    "message": "未连接：请先打开一次 Glance"
+  },
+  "popup_hostOld": {
+    "message": "Glance 版本过旧，请更新"
+  },
+  "popup_extOld": {
+    "message": "扩展需要更新"
+  },
+  "popup_checking": {
+    "message": "正在连接…"
+  },
+  "popup_settings": {
+    "message": "说明"
+  },
+  "popup_into": {
+    "message": "收进"
+  },
+  "popup_pickOther": {
+    "message": "选择其他位置…"
+  },
+  "popup_tags": {
+    "message": "同时加标签"
+  },
+  "popup_tagHint": {
+    "message": "输入后回车"
+  },
+  "popup_actCollect": {
+    "message": "收集本页图片"
+  },
+  "popup_actCollectCount": {
+    "message": "本页 $p1$ 张，可挑选",
+    "placeholders": {
+      "p1": {
+        "content": "$1"
+      }
+    }
+  },
+  "popup_actCollectNone": {
+    "message": "可挑选"
+  },
+  "popup_actRegion": {
+    "message": "截取选区"
+  },
+  "popup_actRegionSub": {
+    "message": "拖一个框"
+  },
+  "popup_actVisible": {
+    "message": "截取可见区域"
+  },
+  "popup_actVisibleSub": {
+    "message": "当前屏幕"
+  },
+  "popup_actFull": {
+    "message": "截取整页"
+  },
+  "popup_actFullSub": {
+    "message": "长图"
+  },
+  "popup_needLibrary": {
+    "message": "先在 Glance 里设一个素材库"
+  },
+  "options_title": {
+    "message": "Glance 收集器"
+  },
+  "options_version": {
+    "message": "扩展版本 $p1$",
+    "placeholders": {
+      "p1": {
+        "content": "$1"
+      }
+    }
+  },
+  "options_privacy": {
+    "message": "本扩展只在你主动操作时，把你选的图片或截图交给本机上的 Glance，不收集浏览记录，也不上传任何内容。"
+  },
+  "options_offline": {
+    "message": "本扩展不联网"
   }
 }

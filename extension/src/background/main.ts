@@ -1,5 +1,5 @@
 import { HostClient } from "../shared/client";
-import type { CollectMsg, CollectPageMsg, DirsMsg, PageToBackground, PickMsg, StateReply } from "../shared/messages";
+import type { CollectMsg, CollectPageMsg, CountReply, DirsMsg, CountMsg, PageToBackground, PickMsg, StateReply } from "../shared/messages";
 import type { Hello, HelloInfo } from "../shared/proto";
 import type { Target } from "../shared/targets";
 import { errorMessageKey } from "../shared/errors";
@@ -69,9 +69,9 @@ async function doRefresh() {
   }
 }
 
-/** 让顶层框架打开“收集本页图片”弹层（弹出面板的按钮在任务 19 接上）。 */
-export async function openCollectPage(tabId: number): Promise<void> {
-  const m: CollectPageMsg = { type: "glance:collectPage" };
+/** 让顶层框架打开“收集本页图片”弹层；`target` 是弹出面板里选的目标，弹层里先选中它。 */
+export async function openCollectPage(tabId: number, target?: Target): Promise<void> {
+  const m: CollectPageMsg = target ? { type: "glance:collectPage", target } : { type: "glance:collectPage" };
   try {
     await chrome.tabs.sendMessage(tabId, m, { frameId: 0 });
   } catch {
@@ -83,7 +83,7 @@ const deps: Deps = { client, rebuildMenu, msg };
 
 let shooting = false;
 
-/** 截图并收进 Glance（弹出面板的按钮在任务 19 接上）。 */
+/** 截图并收进 Glance。 */
 export async function startShot(
   tabId: number,
   mode: "region" | "visible" | "full",
@@ -173,10 +173,61 @@ const validCollect = (m: any): m is CollectMsg =>
   isStr(m.title) &&
   (m.tags === undefined || (Array.isArray(m.tags) && m.tags.length <= 500 && m.tags.every(isStr)));
 
+async function activeTabId(): Promise<number | undefined> {
+  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  return tab?.id;
+}
+
+/** 弹出面板来的消息：发送者是扩展自己的页面（没有 tab）。 */
+const fromExtensionPage = (sender: { id?: string }) => sender.id === undefined || sender.id === chrome.runtime.id;
+
 chrome.runtime.onMessage.addListener((m: PageToBackground, sender, sendResponse) => {
-  const s = sender as { tab?: { id?: number }; frameId?: number };
+  const s = sender as { tab?: { id?: number }; frameId?: number; id?: string };
   const tabId = s.tab?.id;
   switch (m?.type) {
+    case "glance:hello":
+      void (async () => {
+        try {
+          const c = await client();
+          if (c.closed || !(await sayHello(c))) await setHello(null);
+        } catch {
+          await setHello(null);
+        }
+        const st = await getState();
+        sendResponse({ hello: st.hello, recent: st.recent, tags: st.tags } satisfies StateReply);
+      })();
+      return true;
+    case "glance:collectPageFrom":
+      if (tabId !== undefined || !fromExtensionPage(s) || !isTarget((m as any).target)) return;
+      void activeTabId()
+        .then((id) => (id === undefined ? undefined : openCollectPage(id, (m as any).target)))
+        .catch(() => undefined);
+      return;
+    case "glance:shot": {
+      const sm = m as any;
+      if (tabId !== undefined || !fromExtensionPage(s) || !isTarget(sm.target)) return;
+      if (sm.mode !== "region" && sm.mode !== "visible" && sm.mode !== "full") return;
+      void activeTabId()
+        .then((id) => (id === undefined ? undefined : startShot(id, sm.mode, sm.target)))
+        .catch(() => undefined);
+      return;
+    }
+    case "glance:countImages":
+      if (tabId !== undefined || !fromExtensionPage(s)) return;
+      void (async () => {
+        const id = await activeTabId();
+        let count: number | null = null;
+        if (id !== undefined) {
+          try {
+            const r = (await chrome.tabs.sendMessage(id, { type: "glance:countImages" } satisfies CountMsg, { frameId: 0 })) as CountReply | undefined;
+            if (r && typeof r.count === "number") count = r.count;
+          } catch {
+            /* 没有页面脚本 */
+          }
+        }
+        sendResponse(count === null ? { count: null } : { count });
+      })();
+      return true;
     case "glance:collect":
       if (tabId === undefined || !validCollect(m)) return;
       void collectBatch(m, { id: tabId, frameId: s.frameId ?? 0 }, deps)
