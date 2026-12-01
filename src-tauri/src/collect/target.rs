@@ -343,6 +343,7 @@ mod tests {
         assert_eq!(list_dirs_within(t.path(), 2000, 50 * 203).len(), 50);
     }
 
+    #[cfg(unix)]
     #[test]
     fn list_dirs_budget_counts_json_escapes() {
         let t = tempfile::tempdir().unwrap();
