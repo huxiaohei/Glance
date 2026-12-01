@@ -85,3 +85,7 @@
 .settings-lib-actions { flex: none; display: flex; gap: 4px; }
 .settings-lib-empty { margin: 0 0 var(--gap); color: var(--text-dim); }
 .settings-lib-buttons { justify-content: flex-start; gap: var(--gap); }
+.settings-collector-status { margin: 0 0 4px; }
+.settings-collector-hint { margin: 0 0 var(--gap); font-size: 12px; color: var(--text-dim); }
+.settings-collector-store { display: inline-flex; align-items: center; gap: 6px; }
+.settings-collector-soon { font-size: 12px; color: var(--text-dim); }

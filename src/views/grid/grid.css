@@ -263,9 +263,11 @@
 .sidebar-title[aria-expanded="false"]::before { content: "▸"; }
 .dir-tree-list, .lib-list { flex: 1; min-height: 0; overflow-y: auto; }
 .lib-row { display: flex; align-items: center; }
-.lib-row .lib-item { flex: 1; min-width: 0; }
+.lib-row .lib-item, .lib-row .lib-inbox { flex: 1; min-width: 0; }
 .lib-offline .lib-item, .lib-offline .lib-item:hover { color: var(--text-dim); opacity: 0.6; cursor: default; background: none; }
 .lib-remove { flex: none; margin-right: var(--gap); font-size: 12px; }
+.lib-inbox-badge { flex: none; display: inline-flex; align-items: center; gap: 4px; }
+.lib-inbox-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
 .lib-add .dir-name { color: var(--text-dim); }
 .dir-item {
   width: 100%;

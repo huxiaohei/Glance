@@ -241,7 +241,19 @@ export type LibraryEvent =
   | { type: "annots"; generation: number; items: AnnotBrief[] }
   | { type: "annotsCleared"; generation: number; ids: FileId[] }
   | { type: "tags" }
-  | { type: "notice"; code: NoticeCode; library: LibraryId };
+  | { type: "notice"; code: NoticeCode; library: LibraryId }
+  | { type: "inbox"; count: number };
+
+// ---- 浏览器扩展（V1.2-B）：与 src-tauri/src/collect/register.rs 的序列化逐字对应 ----
+export type CollectorRepairReason = "missing" | "wrongPath" | "transient";
+export type CollectorStatus =
+  | { state: "connected"; lastSeenMs: number; ext: string }
+  | { state: "notInstalled" }
+  | { state: "needsRepair"; reason: CollectorRepairReason }
+  | { state: "outdated" }
+  | { state: "noBrowser" };
+export interface CollectorInfo { status: CollectorStatus; storeReady: { chrome: boolean; edge: boolean } }
+export type CollectorBrowser = "chrome" | "edge";
 export interface EditResult { snapshot: number | null; done: number; notInLibrary: number; readOnly: number }
 export interface TagOpResult { snapshot: number | null; done: number; skipped: string[] }
 export type WithToken<T> = T & { token: number | null };

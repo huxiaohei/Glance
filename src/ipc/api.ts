@@ -38,6 +38,8 @@ import type {
   AddTarget,
   AnnotFull,
   EditResult,
+  CollectorBrowser,
+  CollectorInfo,
   LibraryEvent,
   LibraryInfo,
   TagInfo,
@@ -342,4 +344,23 @@ export function annotOpenSource(id: FileId): Promise<boolean> {
 }
 export function onLibraryEvent(handler: (e: LibraryEvent) => void): Promise<() => void> {
   return listen<LibraryEvent>("library", (ev) => handler(ev.payload));
+}
+
+export function collectorStatus(): Promise<CollectorInfo> {
+  return invoke<CollectorInfo>("collector_status");
+}
+export function collectorRepair(): Promise<CollectorInfo> {
+  return invoke<CollectorInfo>("collector_repair");
+}
+export function collectorOpenStore(browser: CollectorBrowser): Promise<void> {
+  return invoke<void>("collector_open_store", { browser });
+}
+export function inboxUnread(): Promise<number> {
+  return invoke<number>("inbox_unread");
+}
+export function inboxSeen(): Promise<void> {
+  return invoke<void>("inbox_seen");
+}
+export function libraryOpenInbox(): Promise<boolean> {
+  return invoke<boolean>("library_open_inbox");
 }

@@ -1,5 +1,6 @@
 import { libraryList, libraryPoke, onLibraryEvent } from "../ipc/api";
 import { useAnnots } from "../stores/annots";
+import { useCollector } from "../stores/collector";
 import { useLibrary } from "../stores/library";
 import { showToast } from "../stores/toast";
 import { noticeText } from "./libraryActions";
@@ -11,6 +12,7 @@ export function startLibrarySync(): () => void {
   void onLibraryEvent((e) => {
     useLibrary.getState().apply(e);
     useAnnots.getState().apply(e);
+    useCollector.getState().apply(e);
     if (e.type === "notice") showToast({ text: noticeText(e.code, e.library) });
   })
     .then((fn) => {
@@ -23,6 +25,7 @@ export function startLibrarySync(): () => void {
       if (!stopped) useLibrary.getState().apply({ type: "libraries", items });
     })
     .catch(() => {});
+  void useCollector.getState().loadInbox();
   const onFocus = () => void libraryPoke().catch(() => {});
   window.addEventListener("focus", onFocus);
   return () => {

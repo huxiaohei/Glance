@@ -8,6 +8,7 @@ import { useTip } from "../../stores/tip";
 import { useModalFocus } from "../common/useModalFocus";
 import { useDefaultAppStatus } from "../../app/useDefaultAppStatus";
 import { makeDefault, useDefaultApp } from "../../stores/defaultApp";
+import CollectorSettings from "./CollectorSettings";
 import LibrarySettings from "./LibrarySettings";
 import "./settings.css";
 
@@ -236,6 +237,7 @@ export default function SettingsDialog() {
           <BatchDirInput />
         </section>
         <LibrarySettings />
+        <CollectorSettings />
         <DefaultAppGroup />
         <section className="settings-group">
           <h3 className="settings-cat">{t("settings.group.update")}</h3>

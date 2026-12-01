@@ -9,8 +9,9 @@ vi.mock("../../app/nativeMenu", () => ({ popup: vi.fn(async () => {}) }));
 import { openFolder } from "../../app/openFolder";
 import { popup } from "../../app/nativeMenu";
 import { setLanguage, t } from "../../i18n";
-import { libraryAdd, libraryRemove, librarySetDefault } from "../../ipc/api";
+import { libraryAdd, libraryOpenInbox, libraryRemove, librarySetDefault } from "../../ipc/api";
 import type { LibraryInfo } from "../../ipc/types";
+import { useCollector } from "../../stores/collector";
 import { useLibrary } from "../../stores/library";
 import { useListView } from "../../stores/listView";
 import Sidebar from "./Sidebar";
@@ -23,6 +24,8 @@ beforeEach(() => {
   vi.mocked(libraryAdd).mockResolvedValue(lib({}));
   vi.mocked(libraryRemove).mockResolvedValue(3);
   useLibrary.setState({ libraries: [], rootLibs: [] });
+  useCollector.setState({ inbox: 0 });
+  vi.mocked(libraryOpenInbox).mockResolvedValue(true);
   useListView.setState({ treeVisible: true, sidebarCollapsed: { libraries: false, tree: false } });
 });
 afterEach(() => useLibrary.setState({ libraries: [], rootLibs: [] }));
@@ -115,5 +118,42 @@ describe("Sidebar", () => {
     act(() => void fireEvent.click(treeHead));
     expect(useListView.getState().sidebarCollapsed).toEqual({ libraries: true, tree: true });
     expect(container.querySelector(".dir-tree-list")).toBeNull();
+  });
+
+  describe("收集箱行", () => {
+    const inboxRow = (c: HTMLElement) => c.querySelector<HTMLElement>(".lib-inbox");
+
+    it("有默认库：最上面一行“收集箱”，计数 > 0 显示数字与蓝点", () => {
+      useLibrary.setState({ libraries: [lib({})] });
+      useCollector.setState({ inbox: 3 });
+      const { container } = render(<Sidebar nodes={[]} total={0} />);
+      const first = container.querySelector(".lib-list")!.firstElementChild!;
+      expect(first.querySelector(".lib-inbox")).not.toBeNull();
+      expect(inboxRow(container)!.querySelector(".dir-name")!.textContent).toBe(t("sidebar.inbox"));
+      expect(inboxRow(container)!.querySelector(".dir-count")!.textContent).toBe("3");
+      expect(inboxRow(container)!.querySelector(".lib-inbox-dot")).not.toBeNull();
+    });
+
+    it("计数为 0 时没有数字", () => {
+      useLibrary.setState({ libraries: [lib({})] });
+      const { container } = render(<Sidebar nodes={[]} total={0} />);
+      expect(inboxRow(container)).not.toBeNull();
+      expect(inboxRow(container)!.querySelector(".dir-count")).toBeNull();
+    });
+
+    it("没有默认库时没有这一行", () => {
+      useLibrary.setState({ libraries: [lib({ isDefault: false })] });
+      const { container } = render(<Sidebar nodes={[]} total={0} />);
+      expect(inboxRow(container)).toBeNull();
+    });
+
+    it("点击调 libraryOpenInbox，计数清零", async () => {
+      useLibrary.setState({ libraries: [lib({})] });
+      useCollector.setState({ inbox: 3 });
+      const { container } = render(<Sidebar nodes={[]} total={0} />);
+      await act(async () => void fireEvent.click(inboxRow(container)!));
+      expect(libraryOpenInbox).toHaveBeenCalled();
+      expect(useCollector.getState().inbox).toBe(0);
+    });
   });
 });

@@ -2,6 +2,7 @@ import { memo } from "react";
 import { showLibraryMenu } from "../../app/contextMenu";
 import { addLibrary, openLibrary, removeLibrary } from "../../app/libraryActions";
 import { t } from "../../i18n";
+import { useCollector } from "../../stores/collector";
 import { useLibrary } from "../../stores/library";
 import { useListView } from "../../stores/listView";
 
@@ -12,6 +13,8 @@ import { useListView } from "../../stores/listView";
 function LibraryList() {
   const libraries = useLibrary((s) => s.libraries);
   const current = useLibrary((s) => s.rootLibs.find((r) => r.rel === "")?.id ?? null);
+  const inbox = useCollector((s) => s.inbox);
+  const hasDefault = libraries.some((l) => l.isDefault);
   const collapsed = useListView((s) => s.sidebarCollapsed.libraries);
 
   return (
@@ -26,6 +29,23 @@ function LibraryList() {
       </button>
       {!collapsed && (
         <div className="lib-list">
+          {hasDefault && (
+            <div className="lib-row">
+              <button
+                type="button"
+                className="dir-item lib-inbox"
+                onClick={() => void useCollector.getState().openInbox()}
+              >
+                <span className="dir-name">{t("sidebar.inbox")}</span>
+                {inbox > 0 && (
+                  <span className="lib-inbox-badge">
+                    <span className="lib-inbox-dot" aria-hidden="true" />
+                    <span className="dir-count">{inbox}</span>
+                  </span>
+                )}
+              </button>
+            </div>
+          )}
           {libraries.length === 0 ? (
             <button type="button" className="dir-item lib-add" onClick={() => void addLibrary({ kind: "root" })}>
               <span className="dir-name">{t("sidebar.addLibrary")}</span>
