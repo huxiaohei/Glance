@@ -61,8 +61,14 @@ pub fn collector_repair(app: AppHandle) -> CollectorInfo {
 #[allow(clippy::result_unit_err)]
 #[tauri::command(async)]
 pub fn collector_open_store(browser: Browser) -> Result<(), ()> {
-    let url = store_url(browser).ok_or(())?;
-    tauri_plugin_opener::open_url(url, None::<&str>).map_err(|_| ())
+    open_with(store_url(browser), |url| {
+        tauri_plugin_opener::open_url(url, None::<&str>).is_ok()
+    })
+}
+
+fn open_with(url: Option<&str>, open: impl FnOnce(&str) -> bool) -> Result<(), ()> {
+    let url = url.ok_or(())?;
+    if open(url) { Ok(()) } else { Err(()) }
 }
 
 /// 默认素材库收集箱里还没看过的新图数（侧栏蓝点）。
@@ -96,15 +102,18 @@ mod tests {
 
     #[test]
     fn open_store_unavailable() {
-        assert!(CHROME_STORE_URL.is_none() && EDGE_STORE_URL.is_none());
-        assert!(collector_open_store(Browser::Chrome).is_err());
-        assert!(collector_open_store(Browser::Edge).is_err());
-        assert_eq!(
-            store_ready(),
-            StoreReady {
-                chrome: false,
-                edge: false
-            }
-        );
+        for (b, url, ready) in [
+            (Browser::Chrome, CHROME_STORE_URL, store_ready().chrome),
+            (Browser::Edge, EDGE_STORE_URL, store_ready().edge),
+        ] {
+            assert_eq!(ready, url.is_some());
+            assert_eq!(store_url(b), url);
+            // 用假的打开函数：地址有值时也不会真去开浏览器。
+            let r = open_with(store_url(b), |_| true);
+            assert_eq!(r.is_err(), url.is_none());
+        }
+        assert!(open_with(None, |_| true).is_err());
+        assert!(open_with(Some("https://x"), |_| true).is_ok());
+        assert!(open_with(Some("https://x"), |_| false).is_err());
     }
 }

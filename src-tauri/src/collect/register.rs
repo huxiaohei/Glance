@@ -323,19 +323,18 @@ mod imp {
     pub(super) fn inspect(env: &RegEnv) -> Inspect {
         for base in KEYS {
             let sub = subkey(base);
-            let mut found = false;
-            let mut ok = false;
-            for root in [HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER] {
-                if let Some(file) = read_default(root, &sub) {
-                    found = true;
-                    if std::fs::read_to_string(file)
-                        .is_ok_and(|t| manifest_matches(&t, &env.exe, false))
-                    {
-                        ok = true;
-                        break;
-                    }
+            // 先看 HKCU，只有它没有这一项时才退到 HKLM：过期的 HKCU 项不能被 HKLM 盖住。
+            let hkcu = read_default(HKEY_CURRENT_USER, &sub);
+            let (found, file) = match hkcu {
+                Some(f) => (true, Some(f)),
+                None => {
+                    let f = read_default(HKEY_LOCAL_MACHINE, &sub);
+                    (f.is_some(), f)
                 }
-            }
+            };
+            let ok = file.is_some_and(|f| {
+                std::fs::read_to_string(f).is_ok_and(|t| manifest_matches(&t, &env.exe, false))
+            });
             if !ok {
                 return Inspect::Bad(if found {
                     RepairReason::WrongPath
@@ -361,8 +360,10 @@ mod imp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(not(windows))]
     use crate::collect::queue::{Heartbeat, write_heartbeat};
 
+    #[cfg(not(windows))]
     fn env(dir: &Path) -> RegEnv {
         RegEnv {
             home: dir.join("home"),
@@ -371,6 +372,7 @@ mod tests {
         }
     }
 
+    #[cfg(not(windows))]
     fn hb(proto: u32) -> Heartbeat {
         Heartbeat {
             last_seen_ms: 5,
@@ -380,6 +382,7 @@ mod tests {
         }
     }
 
+    #[cfg(not(windows))]
     fn support(env: &RegEnv) -> PathBuf {
         env.home.join("Library/Application Support")
     }
