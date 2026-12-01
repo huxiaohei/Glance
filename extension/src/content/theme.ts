@@ -29,4 +29,24 @@ button.primary { background: ${ACCENT}; border-color: ${ACCENT}; color: #fff; }
 .picker .path { color: ${MUTED}; }
 .picker .empty { color: ${MUTED}; padding: 6px 0; }
 .picker .foot { display: flex; gap: 8px; justify-content: flex-end; border-top: 1px solid ${LINE}; padding-top: 8px; }
+.collect { width: min(880px, 92vw); height: min(540px, 86vh); display: flex; flex-direction: column; padding: 0; }
+.collect .c-head, .collect .c-foot { display: flex; align-items: center; gap: 10px; padding: 12px 16px; }
+.collect .c-head { border-bottom: 1px solid ${LINE}; }
+.collect .c-foot { border-top: 1px solid ${LINE}; }
+.collect .spacer { flex: 1; }
+.collect .c-sub { color: ${MUTED}; font-size: 12px; }
+.collect [aria-pressed="true"][data-action=sort] { border-color: ${ACCENT}; }
+.collect .c-grid { flex: 1; overflow: auto; display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 12px; padding: 16px; align-content: start; }
+.collect .c-card { position: relative; aspect-ratio: 4 / 5; padding: 0; border: 0; border-radius: 6px; overflow: hidden; background: #232323; opacity: .55; }
+.collect .c-card img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.collect .c-card[aria-pressed="true"] { opacity: 1; outline: 2px solid ${ACCENT}; outline-offset: 2px; }
+.collect .c-size { position: absolute; left: 6px; bottom: 6px; font-size: 10px; color: #fff; background: rgba(0,0,0,.45); padding: 0 5px; border-radius: 4px; }
+.collect .c-tick { position: absolute; right: 6px; top: 6px; width: 18px; height: 18px; border-radius: 50%; border: 1.5px solid rgba(255,255,255,.8); }
+.collect .c-card[aria-pressed="true"] .c-tick { background: ${ACCENT}; border-color: ${ACCENT}; }
+.collect .c-card[aria-pressed="true"] .c-tick::after { content: "\\2713"; color: #fff; font-size: 11px; position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; }
+.collect .c-target { background: #232323; border: 1px solid #444; border-radius: 6px; padding: 5px 8px; width: 200px; }
+.collect .c-tags { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.collect .c-chip { display: inline-flex; align-items: center; gap: 4px; background: rgba(76,154,255,.18); border-radius: 10px; padding: 2px 4px 2px 8px; }
+.collect .c-x { border: 0; padding: 0 4px; color: ${MUTED}; }
+.collect .c-taginput { background: transparent; border: 1px solid ${LINE}; border-radius: 6px; padding: 4px 8px; width: 110px; }
 `;

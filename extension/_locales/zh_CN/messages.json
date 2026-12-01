@@ -121,5 +121,97 @@
   },
   "picker_unknown": {
     "message": "不可用"
+  },
+  "dialog_title": {
+    "message": "收集本页图片"
+  },
+  "dialog_found": {
+    "message": "找到 $p1$ 张",
+    "placeholders": {
+      "p1": {
+        "content": "$1"
+      }
+    }
+  },
+  "dialog_foundSkipped": {
+    "message": "找到 $p1$ 张 · 已略过 $p2$ 张小于 120 px 的图",
+    "placeholders": {
+      "p1": {
+        "content": "$1"
+      },
+      "p2": {
+        "content": "$2"
+      }
+    }
+  },
+  "dialog_selectAll": {
+    "message": "全选"
+  },
+  "dialog_selectNone": {
+    "message": "取消全选"
+  },
+  "dialog_sortSize": {
+    "message": "按尺寸排序"
+  },
+  "dialog_into": {
+    "message": "收进"
+  },
+  "dialog_inbox": {
+    "message": "收集箱"
+  },
+  "dialog_tagPlaceholder": {
+    "message": "加标签"
+  },
+  "dialog_tagRemove": {
+    "message": "移除标签"
+  },
+  "dialog_cancel": {
+    "message": "取消"
+  },
+  "dialog_collect": {
+    "message": "收进 $p1$ 张",
+    "placeholders": {
+      "p1": {
+        "content": "$1"
+      }
+    }
+  },
+  "progress_collecting": {
+    "message": "正在收进 $p1$ / $p2$",
+    "placeholders": {
+      "p1": {
+        "content": "$1"
+      },
+      "p2": {
+        "content": "$2"
+      }
+    }
+  },
+  "summary_done": {
+    "message": "已收进 $p1$ 张",
+    "placeholders": {
+      "p1": {
+        "content": "$1"
+      }
+    }
+  },
+  "summary_exists": {
+    "message": "，$p1$ 张已在库中",
+    "placeholders": {
+      "p1": {
+        "content": "$1"
+      }
+    }
+  },
+  "summary_failed": {
+    "message": "，$p1$ 张失败",
+    "placeholders": {
+      "p1": {
+        "content": "$1"
+      }
+    }
+  },
+  "menu_collectPage": {
+    "message": "收集本页图片…"
   }
 }

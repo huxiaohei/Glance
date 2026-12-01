@@ -22,6 +22,11 @@ export interface PickMsg {
   src: string;
 }
 
+/** 后台 → 顶层框架页面脚本：打开“收集本页图片”弹层。 */
+export interface CollectPageMsg {
+  type: "glance:collectPage";
+}
+
 /** 页面脚本 → 后台：收一批图（投放区、本页图片、选择其他位置后）。 */
 export interface CollectMsg {
   type: "glance:collect";
@@ -30,6 +35,8 @@ export interface CollectMsg {
   group: string;
   pageUrl: string;
   title: string;
+  /** 弹层里选的标签，只用于这一批；缺省时用扩展里存的标签。 */
+  tags?: string[];
 }
 export interface CollectReply {
   saved: number;

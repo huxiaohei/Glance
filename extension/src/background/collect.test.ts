@@ -82,3 +82,44 @@ describe("collectOne", () => {
     expect(h.sent.length).toBe(0);
   });
 });
+
+describe("collectBatch", () => {
+  const batch = (n: number, extra = {}) => ({
+    type: "glance:collect" as const,
+    items: Array.from({ length: n }, (_, i) => ({ src: `https://a/${i}.png` })),
+    target,
+    group: "g1",
+    pageUrl: "https://a",
+    title: "T",
+    ...extra,
+  });
+
+  it("sends progress toasts to the top frame, a summary, one group and the batch tags", async () => {
+    const { collectBatch } = await import("./collect");
+    (globalThis as any).fetch = vi.fn(async () => new Response(new Uint8Array([1, 2]), { headers: { "content-length": "2" } }));
+    collect
+      .mockResolvedValueOnce({ ok: true, status: "saved", name: "0.png", place: "p" })
+      .mockResolvedValueOnce({ ok: true, status: "exists", name: "1.png", place: "p" })
+      .mockResolvedValueOnce({ ok: false, code: "writeFailed" });
+    h.store.tags = ["stored"];
+    const r = await collectBatch(batch(3, { tags: ["x"] }) as any, { id: 7, frameId: 2 }, deps);
+    expect(r).toEqual({ saved: 1, exists: 1, failed: 1 });
+    const texts = toasts().map((t) => t.text);
+    expect(texts).toEqual([
+      "progress_collecting|1|3",
+      "progress_collecting|2|3",
+      "progress_collecting|3|3",
+      "summary_done|1summary_exists|1summary_failed|1",
+    ]);
+    expect(toasts().slice(0, 3).every((t) => t.kind === "progress")).toBe(true);
+    expect(h.sent.every((s) => s.tabId === 7 && s.opts?.frameId === 0)).toBe(true);
+    for (const c of collect.mock.calls) expect(c[0]).toMatchObject({ group: "g1", tags: ["x"] });
+  });
+
+  it("a single image shows no progress or summary", async () => {
+    const { collectBatch } = await import("./collect");
+    collect.mockResolvedValue({ ok: true, status: "saved", name: "0.png", place: "p" });
+    await collectBatch(batch(1) as any, { id: 7 }, deps);
+    expect(toasts().map((t) => t.kind)).toEqual(["saved"]);
+  });
+});

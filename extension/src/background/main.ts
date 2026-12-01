@@ -1,8 +1,8 @@
 import { HostClient } from "../shared/client";
-import type { CollectMsg, CollectReply, DirsMsg, PageToBackground, PickMsg, StateReply } from "../shared/messages";
+import type { CollectMsg, CollectPageMsg, DirsMsg, PageToBackground, PickMsg, StateReply } from "../shared/messages";
 import type { Hello, HelloInfo } from "../shared/proto";
 import type { Target } from "../shared/targets";
-import { collectOne, type Deps } from "./collect";
+import { collectBatch, collectOne, type Deps } from "./collect";
 import { applyMenu, buildMenu, MENU_INBOX, MENU_PICK, MENU_RECENT } from "./menu";
 import { getState, setHello } from "./state";
 
@@ -65,6 +65,16 @@ async function doRefresh() {
   }
 }
 
+/** 让顶层框架打开“收集本页图片”弹层（弹出面板的按钮在任务 19 接上）。 */
+export async function openCollectPage(tabId: number): Promise<void> {
+  const m: CollectPageMsg = { type: "glance:collectPage" };
+  try {
+    await chrome.tabs.sendMessage(tabId, m, { frameId: 0 });
+  } catch {
+    /* 页面没有脚本（如浏览器内部页） */
+  }
+}
+
 const deps: Deps = { client, rebuildMenu, msg };
 
 chrome.runtime.onInstalled.addListener(() => void refresh());
@@ -99,22 +109,6 @@ chrome.contextMenus.onClicked.addListener((info, tab) => {
   })().catch(() => undefined);
 });
 
-async function collectBatch(m: CollectMsg, tabId: number, frameId: number): Promise<CollectReply> {
-  const out: CollectReply = { saved: 0, exists: 0, failed: 0 };
-  for (const it of m.items) {
-    const r = await collectOne(
-      { src: it.src, pageUrl: m.pageUrl, title: m.title, target: m.target, group: m.group, ...(it.shot ? { shot: it.shot } : {}) },
-      { id: tabId, frameId },
-      deps,
-      { silent: m.items.length > 1 },
-    );
-    if (!r.ok) out.failed++;
-    else if (r.status === "saved") out.saved++;
-    else out.exists++;
-  }
-  return out;
-}
-
 const isStr = (x: unknown): x is string => typeof x === "string";
 const isTarget = (t: any): t is Target =>
   !!t && (t.lib === null || isStr(t.lib)) && isStr(t.rel);
@@ -124,7 +118,8 @@ const validCollect = (m: any): m is CollectMsg =>
   isTarget(m.target) &&
   isStr(m.group) &&
   isStr(m.pageUrl) &&
-  isStr(m.title);
+  isStr(m.title) &&
+  (m.tags === undefined || (Array.isArray(m.tags) && m.tags.every(isStr)));
 
 chrome.runtime.onMessage.addListener((m: PageToBackground, sender, sendResponse) => {
   const s = sender as { tab?: { id?: number }; frameId?: number };
@@ -132,7 +127,7 @@ chrome.runtime.onMessage.addListener((m: PageToBackground, sender, sendResponse)
   switch (m?.type) {
     case "glance:collect":
       if (tabId === undefined || !validCollect(m)) return;
-      void collectBatch(m, tabId, s.frameId ?? 0)
+      void collectBatch(m, { id: tabId, frameId: s.frameId ?? 0 }, deps)
         .catch(() => ({ saved: 0, exists: 0, failed: m.items.length }))
         .then(sendResponse);
       return true;

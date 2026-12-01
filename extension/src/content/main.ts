@@ -2,8 +2,10 @@
 import { MAX_BYTES, readCapped } from "../background/fetchImage";
 import { toBase64 } from "../shared/base64";
 import { newGroupId } from "../shared/groupId";
-import type { CollectMsg, DirsMsg, FetchMsg, FetchReply, PickMsg, StateMsg, StateReply, ToastMsg } from "../shared/messages";
+import type { CollectMsg, CollectPageMsg, DirsMsg, FetchMsg, FetchReply, PickMsg, StateMsg, StateReply, ToastMsg } from "../shared/messages";
 import { targetLabel, type Target } from "../shared/targets";
+import { findCandidates, type Candidate } from "../shared/pageImages";
+import { openCollectDialog } from "./collectDialog";
 import { installDropZone } from "./dropZone";
 import { openPicker } from "./picker";
 import { mountHost } from "./shadow";
@@ -39,13 +41,49 @@ function collect(src: string, target: Target) {
   void chrome.runtime.sendMessage(m).catch(() => undefined);
 }
 
-chrome.runtime.onMessage.addListener((m: FetchMsg | ToastMsg | PickMsg, _sender, sendResponse) => {
+function collectBatch(items: Candidate[], target: Target, tags: string[]): Promise<void> {
+  const m: CollectMsg = {
+    type: "glance:collect",
+    items: items.map((i) => ({ src: i.src })),
+    target,
+    group: newGroupId(),
+    pageUrl: location.href,
+    title: document.title,
+    tags,
+  };
+  return chrome.runtime.sendMessage(m).then(() => undefined);
+}
+
+async function showCollectPage() {
+  try {
+    const s = await ask<StateReply>({ type: "glance:state" });
+    if (!s?.hello || s.hello.libs.length === 0) {
+      showToast(mountHost(), msg(s?.hello ? "menu_noLibrary" : "err_noHost"), undefined, "error");
+      return;
+    }
+    const hello = s.hello;
+    openCollectDialog(mountHost(), findCandidates(document), {
+      targets: [{ lib: null, rel: "" }, ...s.recent.slice(0, 3)],
+      tags: s.tags,
+      label: (t) => targetLabel(t, hello, msg) || msg("picker_unknown"),
+      onCollect: collectBatch,
+    });
+  } catch {
+    /* 后台不在或页面已关 */
+  }
+}
+
+chrome.runtime.onMessage.addListener((m: FetchMsg | ToastMsg | PickMsg | CollectPageMsg, _sender, sendResponse) => {
   switch (m?.type) {
     case "glance:fetch":
       void fetchHere(m.url).then(sendResponse);
       return true;
     case "glance:toast":
       if (isTop) showToast(mountHost(), m.text, undefined, m.kind === "error" ? "error" : "ok");
+      sendResponse();
+      return true;
+    case "glance:collectPage":
+      if (isTop) void showCollectPage();
       sendResponse();
       return true;
     case "glance:pick": {

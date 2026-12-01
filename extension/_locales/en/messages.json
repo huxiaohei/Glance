@@ -121,5 +121,97 @@
   },
   "picker_unknown": {
     "message": "Unavailable"
+  },
+  "dialog_title": {
+    "message": "Collect images on this page"
+  },
+  "dialog_found": {
+    "message": "$p1$ found",
+    "placeholders": {
+      "p1": {
+        "content": "$1"
+      }
+    }
+  },
+  "dialog_foundSkipped": {
+    "message": "$p1$ found · $p2$ skipped (smaller than 120 px)",
+    "placeholders": {
+      "p1": {
+        "content": "$1"
+      },
+      "p2": {
+        "content": "$2"
+      }
+    }
+  },
+  "dialog_selectAll": {
+    "message": "Select all"
+  },
+  "dialog_selectNone": {
+    "message": "Select none"
+  },
+  "dialog_sortSize": {
+    "message": "Sort by size"
+  },
+  "dialog_into": {
+    "message": "Save to"
+  },
+  "dialog_inbox": {
+    "message": "Inbox"
+  },
+  "dialog_tagPlaceholder": {
+    "message": "Add tag"
+  },
+  "dialog_tagRemove": {
+    "message": "Remove tag"
+  },
+  "dialog_cancel": {
+    "message": "Cancel"
+  },
+  "dialog_collect": {
+    "message": "Collect $p1$",
+    "placeholders": {
+      "p1": {
+        "content": "$1"
+      }
+    }
+  },
+  "progress_collecting": {
+    "message": "Collecting $p1$ / $p2$",
+    "placeholders": {
+      "p1": {
+        "content": "$1"
+      },
+      "p2": {
+        "content": "$2"
+      }
+    }
+  },
+  "summary_done": {
+    "message": "Collected $p1$",
+    "placeholders": {
+      "p1": {
+        "content": "$1"
+      }
+    }
+  },
+  "summary_exists": {
+    "message": ", $p1$ already there",
+    "placeholders": {
+      "p1": {
+        "content": "$1"
+      }
+    }
+  },
+  "summary_failed": {
+    "message": ", $p1$ failed",
+    "placeholders": {
+      "p1": {
+        "content": "$1"
+      }
+    }
+  },
+  "menu_collectPage": {
+    "message": "Collect images on this page…"
   }
 }

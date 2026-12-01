@@ -1,6 +1,6 @@
 import type { HostClient } from "../shared/client";
 import { CodedError, errorMessageKey } from "../shared/errors";
-import type { ToastMsg } from "../shared/messages";
+import type { CollectMsg, CollectReply, ToastMsg } from "../shared/messages";
 import type { CollectResult, Failure } from "../shared/proto";
 import type { Target } from "../shared/targets";
 import { fetchImage } from "./fetchImage";
@@ -13,6 +13,8 @@ export interface Item {
   target: Target;
   group: string;
   shot?: string;
+  /** 这一批用的标签；缺省用扩展里存的。 */
+  tags?: string[];
   bytes?: Uint8Array;
 }
 
@@ -60,7 +62,7 @@ export async function collectOne(
   }
 
   const isWeb = /^https?:/i.test(item.src);
-  const { tags } = await getState();
+  const tags = item.tags ?? (await getState()).tags;
   const client = await deps.client();
   const r = await client.collect(
     {
@@ -86,4 +88,47 @@ export async function collectOne(
   await deps.rebuildMenu();
   await say(r.status === "saved" ? "saved" : "exists", deps.msg(r.status === "saved" ? "toast_saved" : "toast_exists", [r.place, r.name]));
   return r;
+}
+
+/** 一批图顺序收：多于一张时每张前发“正在收进 i / N”，最后发汇总；同一批共用 `group`。提示都发给顶层框架。 */
+export async function collectBatch(m: CollectMsg, tab: TabRef, deps: Deps): Promise<CollectReply> {
+  const out: CollectReply = { saved: 0, exists: 0, failed: 0 };
+  const many = m.items.length > 1;
+  const top = { id: tab.id, frameId: 0 };
+  for (const [i, it] of m.items.entries()) {
+    if (many) await toastTop(top, "progress", deps.msg("progress_collecting", [String(i + 1), String(m.items.length)]));
+    const r = await collectOne(
+      {
+        src: it.src,
+        pageUrl: m.pageUrl,
+        title: m.title,
+        target: m.target,
+        group: m.group,
+        ...(m.tags ? { tags: m.tags } : {}),
+        ...(it.shot ? { shot: it.shot } : {}),
+      },
+      tab,
+      deps,
+      { silent: many },
+    );
+    if (!r.ok) out.failed++;
+    else if (r.status === "saved") out.saved++;
+    else out.exists++;
+  }
+  if (many) {
+    let text = deps.msg("summary_done", String(out.saved));
+    if (out.exists > 0) text += deps.msg("summary_exists", String(out.exists));
+    if (out.failed > 0) text += deps.msg("summary_failed", String(out.failed));
+    await toastTop(top, out.failed > 0 && out.saved === 0 ? "error" : "saved", text);
+  }
+  return out;
+}
+
+async function toastTop(tab: TabRef, kind: ToastMsg["kind"], text: string) {
+  const m: ToastMsg = { type: "glance:toast", kind, text };
+  try {
+    await chrome.tabs.sendMessage(tab.id, m, { frameId: 0 });
+  } catch {
+    /* 页面没有脚本：忽略 */
+  }
 }
