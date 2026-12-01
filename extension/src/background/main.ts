@@ -105,8 +105,9 @@ export async function startShot(
       } else {
         ({ bytes, truncated } = await captureFullPage(tabId));
       }
-    } catch {
-      await toastTop(top, "error", msg(errorMessageKey("unknown")));
+    } catch (e) {
+      const changed = (e as Error)?.message === "tabChanged";
+      await toastTop(top, "error", changed ? msg("shot_tabChanged") : msg(errorMessageKey("unknown")));
       return;
     }
     const tab = await chrome.tabs.get(tabId).catch(() => ({}) as chrome.Tab);

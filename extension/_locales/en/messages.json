@@ -222,5 +222,8 @@
   },
   "shot_regionHint": {
     "message": "Drag to select an area, Esc to cancel"
+  },
+  "shot_tabChanged": {
+    "message": "Tab changed during capture, cancelled"
   }
 }

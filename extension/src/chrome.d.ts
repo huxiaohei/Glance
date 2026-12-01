@@ -35,6 +35,7 @@ declare namespace chrome {
     url?: string;
     title?: string;
     windowId?: number;
+    active?: boolean;
   }
   namespace tabs {
     function sendMessage(tabId: number, message: unknown, options?: { frameId?: number }): Promise<any>;

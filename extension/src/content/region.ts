@@ -1,6 +1,7 @@
 import type { Rect } from "../shared/stitch";
 
 export const MIN_REGION = 4;
+export const REGION_TIMEOUT_MS = 60_000;
 
 /** 页面上拖框选区（CSS 像素，相对视口）。Esc 取消；宽或高小于 4 视为取消。结束时先移除选区框再返回。 */
 export function selectRegion(root: ShadowRoot, hint = ""): Promise<Rect | null> {
@@ -25,9 +26,18 @@ export function selectRegion(root: ShadowRoot, hint = ""): Promise<Rect | null> 
       const s = start!;
       return { x: Math.min(s.x, x), y: Math.min(s.y, y), w: Math.abs(x - s.x), h: Math.abs(y - s.y) };
     };
+    const timer = setTimeout(() => finish(null), REGION_TIMEOUT_MS);
+    const onHidden = () => {
+      if (document.visibilityState === "hidden") finish(null);
+    };
+    const onCancel = () => finish(null);
     const finish = (r: Rect | null) => {
       if (done) return;
       done = true;
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", onHidden);
+      document.removeEventListener("pointercancel", onCancel, true);
+      window.removeEventListener("blur", onCancel);
       document.removeEventListener("keydown", onKey, true);
       document.removeEventListener("mousemove", onMove, true);
       document.removeEventListener("mouseup", onUp, true);
@@ -54,6 +64,9 @@ export function selectRegion(root: ShadowRoot, hint = ""): Promise<Rect | null> 
       e.preventDefault();
       start = { x: e.clientX, y: e.clientY };
     });
+    document.addEventListener("visibilitychange", onHidden);
+    document.addEventListener("pointercancel", onCancel, true);
+    window.addEventListener("blur", onCancel);
     document.addEventListener("keydown", onKey, true);
     document.addEventListener("mousemove", onMove, true);
     document.addEventListener("mouseup", onUp, true);

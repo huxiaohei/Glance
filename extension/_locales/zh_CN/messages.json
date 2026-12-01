@@ -222,5 +222,8 @@
   },
   "shot_regionHint": {
     "message": "拖出要截取的区域，Esc 取消"
+  },
+  "shot_tabChanged": {
+    "message": "截图期间切换了标签页，已取消"
   }
 }

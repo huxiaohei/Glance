@@ -17,10 +17,19 @@ const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
 let lastCapture = 0;
 
-/** `captureVisibleTab` 每秒至多约两次：两次间隔不少于 500 ms，被限流时 600 ms 后重试一次。 */
-async function snap(windowId: number): Promise<ImageBitmap> {
+export const isRateLimit = (e: unknown) => String((e as { message?: string })?.message ?? e).includes("MAX_CAPTURE_VISIBLE_TAB_CALLS_PER_SECOND");
+
+/** `captureVisibleTab` 截的是窗口里当前激活的标签页：截前确认目标标签页仍在原窗口并处于激活状态，否则中止。 */
+export async function ensureTab(tabId: number, windowId: number): Promise<void> {
+  const tab = await chrome.tabs.get(tabId);
+  if (tab.active !== true || tab.windowId !== windowId) throw new Error("tabChanged");
+}
+
+/** 两次间隔不少于 500 ms；仅在被限流时 600 ms 后重试一次。 */
+async function snap(tabId: number, windowId: number): Promise<ImageBitmap> {
   const wait = lastCapture + CAPTURE_GAP_MS - Date.now();
   if (wait > 0) await sleep(wait);
+  await ensureTab(tabId, windowId);
   const shoot = async () => {
     lastCapture = Date.now();
     return chrome.tabs.captureVisibleTab(windowId, { format: "png" });
@@ -28,8 +37,10 @@ async function snap(windowId: number): Promise<ImageBitmap> {
   let url: string;
   try {
     url = await shoot();
-  } catch {
+  } catch (e) {
+    if (!isRateLimit(e)) throw e;
     await sleep(RETRY_MS);
+    await ensureTab(tabId, windowId);
     url = await shoot();
   }
   return createImageBitmap(await (await fetch(url)).blob());
@@ -51,10 +62,14 @@ export async function captureVisible(tabId: number): Promise<Uint8Array> {
   const windowId = await windowOf(tabId);
   await hideUi(tabId, true);
   try {
-    const bmp = await snap(windowId);
-    const c = new OffscreenCanvas(bmp.width, bmp.height);
-    c.getContext("2d")!.drawImage(bmp, 0, 0);
-    return await toBytes(c);
+    const bmp = await snap(tabId, windowId);
+    try {
+      const c = new OffscreenCanvas(bmp.width, bmp.height);
+      c.getContext("2d")!.drawImage(bmp, 0, 0);
+      return await toBytes(c);
+    } finally {
+      bmp.close();
+    }
   } finally {
     await hideUi(tabId, false);
   }
@@ -70,15 +85,19 @@ export async function selectRegionIn(tabId: number, hint: string): Promise<Regio
 export async function captureRegion(tabId: number, rect: Rect, dpr = 1): Promise<Uint8Array> {
   const windowId = await windowOf(tabId);
   try {
-    const bmp = await snap(windowId);
-    const r = cropRect(rect, dpr);
-    const x = Math.min(Math.max(0, r.x), bmp.width - 1);
-    const y = Math.min(Math.max(0, r.y), bmp.height - 1);
-    const w = Math.max(1, Math.min(r.w, bmp.width - x));
-    const h = Math.max(1, Math.min(r.h, bmp.height - y));
-    const c = new OffscreenCanvas(w, h);
-    c.getContext("2d")!.drawImage(bmp, x, y, w, h, 0, 0, w, h);
-    return await toBytes(c);
+    const bmp = await snap(tabId, windowId);
+    try {
+      const r = cropRect(rect, dpr);
+      const x = Math.min(Math.max(0, r.x), bmp.width - 1);
+      const y = Math.min(Math.max(0, r.y), bmp.height - 1);
+      const w = Math.max(1, Math.min(r.w, bmp.width - x));
+      const h = Math.max(1, Math.min(r.h, bmp.height - y));
+      const c = new OffscreenCanvas(w, h);
+      c.getContext("2d")!.drawImage(bmp, x, y, w, h, 0, 0, w, h);
+      return await toBytes(c);
+    } finally {
+      bmp.close();
+    }
   } finally {
     await hideUi(tabId, false);
   }
@@ -91,16 +110,22 @@ export async function captureFullPage(tabId: number): Promise<{ bytes: Uint8Arra
   const plan = planScroll(info.pageH, info.viewH, info.dpr);
   await hideUi(tabId, true);
   try {
-    const parts: { bmp: ImageBitmap; y: number }[] = [];
+    let c: OffscreenCanvas | null = null;
+    let ctx: OffscreenCanvasRenderingContext2D | null = null;
     for (const [i, off] of plan.offsets.entries()) {
       const r = await send<FullScrollReply>(tabId, { type: "glance:fullScroll", y: off, hide: i > 0 } satisfies FullScrollMsg);
-      const bmp = await snap(windowId);
-      parts.push({ bmp, y: Math.round((r?.y ?? off) * info.dpr) });
+      const bmp = await snap(tabId, windowId);
+      try {
+        if (!c) {
+          c = new OffscreenCanvas(bmp.width, plan.outHeight);
+          ctx = c.getContext("2d")!;
+        }
+        ctx!.drawImage(bmp, 0, Math.round((r?.y ?? off) * info.dpr)); // 立即画上，不攒着
+      } finally {
+        bmp.close();
+      }
     }
-    const c = new OffscreenCanvas(parts[0].bmp.width, plan.outHeight);
-    const ctx = c.getContext("2d")!;
-    for (const p of parts) ctx.drawImage(p.bmp, 0, p.y);
-    return { bytes: await toBytes(c), truncated: plan.truncated };
+    return { bytes: await toBytes(c!), truncated: plan.truncated };
   } finally {
     // 页面一侧的 try/finally 之外再兜一层：后台主动发还原
     await send<void>(tabId, { type: "glance:fullRestore" } satisfies FullRestoreMsg).catch(() => undefined);
