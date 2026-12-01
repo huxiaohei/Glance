@@ -359,6 +359,8 @@ export const en: Record<MessageKey, string> = {
   "paste.busy": "Pasting…",
   "fs.undo.paste": "Paste undone",
   "fs.undo.annotate": "Annotation change undone",
+  "fs.undo.collect": "Collection undone",
+  "fs.undo.superseded": "This step was replaced by a newer action",
   "fs.undo.partial": "Undone; couldn't restore: {m}",
   "fs.undo.nothing": "Nothing to undo",
   "fs.err.notFound": "File not found",

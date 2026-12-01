@@ -357,6 +357,8 @@ export const zhCN = {
   "paste.busy": "正在粘贴…",
   "fs.undo.paste": "已撤销粘贴",
   "fs.undo.annotate": "已撤销标注改动",
+  "fs.undo.collect": "已撤销收集",
+  "fs.undo.superseded": "这一步已被更新的操作替代",
   "fs.undo.partial": "已撤销，{m} 项未能恢复",
   "fs.undo.nothing": "没有可撤销的操作",
   "fs.err.notFound": "文件不存在",

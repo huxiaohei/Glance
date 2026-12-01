@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { annotRating } from "../ipc/api";
+import { annotRating, fsUndoToken } from "../ipc/api";
 import { setLanguage, t } from "../i18n";
 import { useCatalog } from "../stores/catalog";
 import { useLibrary } from "../stores/library";
@@ -73,6 +73,10 @@ describe("annotCommands", () => {
     const toast = useToast.getState().current!;
     expect(toast.text).toBe(t("annot.rated", { n: 3 }));
     expect(toast.actions?.[0].label).toBe(t("fs.undo"));
+    vi.mocked(fsUndoToken).mockResolvedValue({ kind: "annotate", done: 2, failed: [], superseded: false });
+    toast.actions![0].run();
+    await flush();
+    expect(fsUndoToken).toHaveBeenCalledWith(5);
   });
 
   it("英文界面 1 星用单数", async () => {

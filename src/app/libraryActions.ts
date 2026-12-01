@@ -3,12 +3,12 @@ import type { AddTarget, LibError, NoticeCode, TagOpResult, WithToken } from "..
 import { t, type MessageKey } from "../i18n";
 import { useLibrary } from "../stores/library";
 import { showToast, type ToastAction } from "../stores/toast";
-import { errorText, pickDirectory, undoLast } from "./fileOps";
+import { errorText, pickDirectory, undoToken } from "./fileOps";
 import { openFolder } from "./openFolder";
 
 const nameOf = (id: number): string => useLibrary.getState().libraries.find((l) => l.id === id)?.name ?? "";
 
-const undoAction = (): ToastAction => ({ label: t("fs.undo"), run: () => void undoLast() });
+const undoAction = (token: number): ToastAction => ({ label: t("fs.undo"), run: () => void undoToken(token) });
 
 /** LibError 的提示文字；认不出的错误用通用失败文字。 */
 function libErrorText(err: unknown): string {
@@ -45,7 +45,7 @@ export async function removeLibrary(id: number): Promise<void> {
     return;
   }
   if (token === null) showToast({ text: t("library.removeFailed", { name }) });
-  else showToast({ text: t("library.removed"), actions: [undoAction()] });
+  else showToast({ text: t("library.removed"), actions: [undoAction(token)] });
 }
 
 /** 设为默认素材库（后端会在它下面建收集箱）。 */
@@ -74,7 +74,7 @@ function reportTagOp(r: WithToken<TagOpResult>, key: "tags.renamed" | "tags.dele
   const parts = [t(key, { n: r.done })];
   if (r.skipped.length > 0) parts.push(t("tags.skipped", { names: r.skipped.join(t("tags.nameSep")) }));
   const text = parts.join(t("annot.sep"));
-  showToast(r.token !== null ? { text, actions: [undoAction()] } : { text });
+  showToast(r.token !== null ? { text, actions: [undoAction(r.token)] } : { text });
 }
 
 /** 标签改名（作用于全部素材库；改成已有标签即合并）。 */

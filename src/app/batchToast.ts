@@ -2,7 +2,7 @@ import { t } from "../i18n";
 import type { BatchEvent, BatchSummary, FailReason, SkipReason } from "../ipc/types";
 import { formatBytes } from "../lib/formatBytes";
 import { showToast, updateToast, type ToastSpec } from "../stores/toast";
-import { undoLast } from "./fileOps";
+import { undoToken } from "./fileOps";
 
 /** 任务开始这么久还没结束，才出现进度形态的提示条。 */
 const PROGRESS_DELAY_MS = 500;
@@ -94,7 +94,7 @@ export function startBatchToast(opts: { total: number; cancel(): void }): BatchT
     showToast({
       text: summaryText(e),
       sticky: true,
-      ...(e.processed > 0 && e.token !== null ? { actions: [{ label: t("fs.undo"), run: () => void undoLast() }] } : {}),
+      ...(e.processed > 0 && e.token !== null ? { actions: [{ label: t("fs.undo"), run: () => void undoToken(e.token!) }] } : {}),
       ...(details.length > 0 ? { details } : {}),
     });
   }) as BatchToastHandler;

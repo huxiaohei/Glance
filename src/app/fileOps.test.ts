@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setLanguage, t } from "../i18n";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
-import { clipboardCopyImage, clipboardCopyPaths, fsCopy, fsMove, fsRename, fsTrash, fsUndo, reveal } from "../ipc/api";
+import { clipboardCopyImage, clipboardCopyPaths, fsCopy, fsMove, fsRename, fsTrash, fsUndo, fsUndoToken, reveal } from "../ipc/api";
 import { askName } from "../views/common/NamePrompt";
 import type { OpReport } from "../ipc/types";
 import { selectOnly, toggle } from "../lib/selection";
@@ -12,12 +12,13 @@ import { useNav } from "../stores/nav";
 import { useSelection } from "../stores/selection";
 import { useToast } from "../stores/toast";
 import { useEditUi } from "../stores/editUi";
-import { copyImage, copyPaths, errorText, isBusy, opTargets, readTargets, revealFirst, pickAndTransfer, renameTo, reportOp, transferTo, transferToNewChild, trashTargets, undoLast } from "./fileOps";
+import { copyImage, copyPaths, errorText, isBusy, opTargets, readTargets, revealFirst, pickAndTransfer, renameTo, reportOp, transferTo, transferToNewChild, trashTargets, undoLast, undoToken } from "./fileOps";
 
 vi.mock("../ipc/api", () => ({
   fsRename: vi.fn(),
   fsTrash: vi.fn(),
   fsUndo: vi.fn(),
+  fsUndoToken: vi.fn(),
   fsMove: vi.fn(),
   fsCopy: vi.fn(),
   clipboardCopyImage: vi.fn(),
@@ -118,13 +119,14 @@ describe("trashTargets", () => {
       useCatalog.getState().apply({ type: "removed", generation: 1, ids });
       return report({ done: ids, token: 7 });
     });
-    vi.mocked(fsUndo).mockResolvedValue({ kind: "trash", done: 1, failed: [] });
+    vi.mocked(fsUndoToken).mockResolvedValue({ kind: "trash", done: 1, failed: [], superseded: false });
     useSelection.getState().set(selectOnly(2));
     await trashTargets();
     expect(fsTrash).toHaveBeenCalledWith([2]);
     expect(toast()?.text).toBe(t("fs.trash.one", { name: "two.png" }));
     action(t("fs.undo"))!.run();
-    expect(fsUndo).toHaveBeenCalledTimes(1);
+    expect(fsUndoToken).toHaveBeenCalledWith(7);
+    expect(fsUndo).not.toHaveBeenCalled();
   });
 
   it("trashTargets：多张成功时文字含张数", async () => {
@@ -165,21 +167,40 @@ describe("trashTargets", () => {
   });
 });
 
+describe("undoToken", () => {
+  it("undoToken_calls_backend_with_token", async () => {
+    vi.mocked(fsUndoToken).mockResolvedValue({ kind: "trash", done: 1, failed: [], superseded: false });
+    await undoToken(7);
+    expect(fsUndoToken).toHaveBeenCalledWith(7);
+    expect(fsUndo).not.toHaveBeenCalled();
+  });
+  it("undoToken_superseded_toast", async () => {
+    vi.mocked(fsUndoToken).mockResolvedValue({ kind: null, done: 0, failed: [], superseded: true });
+    await undoToken(7);
+    expect(toast()?.text).toBe(t("fs.undo.superseded"));
+  });
+  it("undoToken_collect_toast", async () => {
+    vi.mocked(fsUndoToken).mockResolvedValue({ kind: "collect", done: 2, failed: [], superseded: false });
+    await undoToken(8);
+    expect(toast()?.text).toBe(t("fs.undo.collect"));
+  });
+});
+
 describe("undoLast", () => {
   it("undoLast：成功时提示已撤销", async () => {
-    vi.mocked(fsUndo).mockResolvedValue({ kind: "trash", done: 2, failed: [] });
+    vi.mocked(fsUndo).mockResolvedValue({ kind: "trash", done: 2, failed: [], superseded: false });
     await undoLast();
     expect(toast()?.text).toBe(t("fs.undo.done"));
   });
 
   it("undoLast：撤销批量处理时提示“已撤销批量处理”", async () => {
-    vi.mocked(fsUndo).mockResolvedValue({ kind: "batch", done: 3, failed: [] });
+    vi.mocked(fsUndo).mockResolvedValue({ kind: "batch", done: 3, failed: [], superseded: false });
     await undoLast();
     expect(toast()?.text).toBe(t("fs.undo.batch"));
   });
 
   it("undoLast：撤销粘贴时提示“已撤销粘贴”（中英文）", async () => {
-    vi.mocked(fsUndo).mockResolvedValue({ kind: "paste", done: 1, failed: [] });
+    vi.mocked(fsUndo).mockResolvedValue({ kind: "paste", done: 1, failed: [], superseded: false });
     setLanguage("zh-CN");
     await undoLast();
     expect(toast()?.text).toBe("已撤销粘贴");
@@ -191,13 +212,13 @@ describe("undoLast", () => {
   });
 
   it("undoLast：没有可撤销的操作时给出提示", async () => {
-    vi.mocked(fsUndo).mockResolvedValue({ kind: null, done: 0, failed: [] });
+    vi.mocked(fsUndo).mockResolvedValue({ kind: null, done: 0, failed: [], superseded: false });
     await undoLast();
     expect(toast()?.text).toBe(t("fs.undo.nothing"));
   });
 
   it("undoLast：restoreDenied 的说明里提到从废纸篓手动恢复", async () => {
-    vi.mocked(fsUndo).mockResolvedValue({ kind: "trash", done: 1, failed: [{ name: "a.png", code: "restoreDenied" }] });
+    vi.mocked(fsUndo).mockResolvedValue({ kind: "trash", done: 1, failed: [{ name: "a.png", code: "restoreDenied" }], superseded: false });
     await undoLast();
     expect(toast()?.text).toBe(t("fs.undo.partial", { m: 1 }));
     expect(toast()?.details).toEqual([t("fs.detailLine", { name: "a.png", reason: errorText("restoreDenied") })]);
@@ -280,11 +301,11 @@ describe("进行中的操作", () => {
   });
 
   it("连续两次 undoLast 只调用一次 fsUndo", async () => {
-    const d = deferred<{ kind: "trash"; done: number; failed: [] }>();
+    const d = deferred<{ kind: "trash"; done: number; failed: []; superseded: boolean }>();
     vi.mocked(fsUndo).mockReturnValue(d.promise);
     const a = undoLast();
     await undoLast();
-    d.resolve({ kind: "trash", done: 1, failed: [] });
+    d.resolve({ kind: "trash", done: 1, failed: [], superseded: false });
     await a;
     expect(fsUndo).toHaveBeenCalledTimes(1);
     expect(toast()?.text).toBe(t("fs.undo.done"));
@@ -301,7 +322,7 @@ describe("进行中的操作", () => {
     expect(fsTrash).toHaveBeenCalledTimes(3);
     vi.mocked(fsUndo).mockRejectedValueOnce(new Error("ipc"));
     await undoLast();
-    vi.mocked(fsUndo).mockResolvedValueOnce({ kind: null, done: 0, failed: [] });
+    vi.mocked(fsUndo).mockResolvedValueOnce({ kind: null, done: 0, failed: [], superseded: false });
     await undoLast();
     expect(fsUndo).toHaveBeenCalledTimes(2);
     expect(isBusy()).toBe(false);

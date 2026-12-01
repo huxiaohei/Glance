@@ -126,6 +126,11 @@ export function fsUndo(): Promise<UndoReport> {
   return invoke<UndoReport>("fs_undo");
 }
 
+/** 只撤销带这个号的那一步；当前步骤已不是它时后端什么也不做，返回 superseded。 */
+export function fsUndoToken(token: number): Promise<UndoReport> {
+  return invoke<UndoReport>("fs_undo_token", { token });
+}
+
 export function fsRecentTargets(): Promise<string[]> {
   return invoke<string[]>("fs_recent_targets");
 }

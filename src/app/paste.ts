@@ -7,7 +7,7 @@ import { topView } from "../stores/nav";
 import { useSettings } from "../stores/settings";
 import { showToast, type ToastAction, type ToastSpec } from "../stores/toast";
 import { activeView } from "./commands";
-import { call, codeOf, errorText, pickDirectory, undoLast } from "./fileOps";
+import { call, codeOf, errorText, pickDirectory, undoToken } from "./fileOps";
 import { singleSource } from "./singleSource";
 
 type Outcome = { ok: PasteReport } | { err: string };
@@ -40,7 +40,7 @@ function ignoredText(m: number): string {
 }
 
 /** 按设计 5.6 的表把一次粘贴的结果变成提示条。 */
-export function pasteToast(r: Outcome, h: { undo(): void; elsewhere(): void }): ToastSpec {
+export function pasteToast(r: Outcome, h: { undo(token: number): void; elsewhere(): void }): ToastSpec {
   const elsewhere: ToastAction = { label: t("paste.elsewhere"), run: h.elsewhere };
   if ("err" in r) {
     const code = codeOf(r.err);
@@ -53,7 +53,7 @@ export function pasteToast(r: Outcome, h: { undo(): void; elsewhere(): void }): 
     const details = p.failed.map((f) => t("fs.detailLine", { name: f.name, reason: errorText(f.code) }));
     return {
       text: doneText(n, p.ignored),
-      ...(p.token !== null ? { actions: [{ label: t("fs.undo"), run: h.undo }] } : {}),
+      ...(p.token !== null ? { actions: [{ label: t("fs.undo"), run: () => h.undo(p.token!) }] } : {}),
       ...(details.length > 0 ? { details } : {}),
     };
   }
@@ -73,7 +73,7 @@ async function run(target: PasteTarget, view: PasteView): Promise<void> {
     ),
   );
   if (!out) return;
-  showToast(pasteToast(out, { undo: () => void undoLast(), elsewhere: () => void pasteElsewhere(view) }));
+  showToast(pasteToast(out, { undo: (token) => void undoToken(token), elsewhere: () => void pasteElsewhere(view) }));
   if ("ok" in out && out.ok.ids.length > 0 && !out.ok.outside) followFn(out.ok.ids, view);
 }
 

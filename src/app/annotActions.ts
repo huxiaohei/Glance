@@ -5,7 +5,7 @@ import { libraryOf } from "../lib/libraryScope";
 import { useCatalog } from "../stores/catalog";
 import { useLibrary } from "../stores/library";
 import { showToast, type ToastAction } from "../stores/toast";
-import { errorText, undoLast } from "./fileOps";
+import { errorText, undoToken } from "./fileOps";
 import { addLibrary } from "./libraryActions";
 
 /** 这张图属于当前打开目录里的某个素材库（按相对路径与 rootLibs 判断）。 */
@@ -68,7 +68,8 @@ export async function setRating(ids: FileId[], rating: number | null): Promise<v
   const r = await send(() => annotRating(ids, rating));
   if (!r) return;
   const base = rating === null ? t("annot.ratingCleared") : t(rating === 1 ? "annot.rated.one" : "annot.rated", { n: rating });
-  const actions: ToastAction[] = r.done > 0 && r.token !== null ? [{ label: t("fs.undo"), run: () => void undoLast() }] : [];
+  const token = r.token;
+  const actions: ToastAction[] = r.done > 0 && token !== null ? [{ label: t("fs.undo"), run: () => void undoToken(token) }] : [];
   reportSkipped(r, ids.length, base, actions);
 }
 

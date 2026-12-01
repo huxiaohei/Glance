@@ -8,7 +8,7 @@ import { currentParams, saveBlocked, useEditUi } from "../stores/editUi";
 import { topView, useNav } from "../stores/nav";
 import { useSettings } from "../stores/settings";
 import { showToast, type ToastAction } from "../stores/toast";
-import { codeOf, errorText, undoLast } from "./fileOps";
+import { codeOf, errorText, undoToken } from "./fileOps";
 import { getSingleEntry, getSingleList, singleSource } from "./singleSource";
 
 /** 保存后等新文件进列表的最长时间；等不到就停在原图。 */
@@ -149,7 +149,8 @@ async function run(requested: SaveMode): Promise<void> {
   await useEditUi.getState().commitMemory();
   if (useEditUi.getState().opened?.session === session) useEditUi.getState().close();
 
-  const actions: ToastAction[] = report.token !== null ? [{ label: t("fs.undo"), run: () => void undoLast() }] : [];
+  const token = report.token;
+  const actions: ToastAction[] = token !== null ? [{ label: t("fs.undo"), run: () => void undoToken(token) }] : [];
   showToast({ text: t("edit.toast.saved", { name: report.name }), ...(actions.length > 0 ? { actions } : {}) });
 
   if (report.outside || singleSource() !== "folder" || report.id === srcId) return;

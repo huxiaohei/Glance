@@ -29,7 +29,7 @@ vi.mock("../views/common/NamePrompt", () => ({ askName: vi.fn() }));
 const rep = (r: Partial<PasteReport>): PasteReport => ({
   source: "image", ids: [], ignored: 0, failed: [], token: null, outside: false, ...r,
 });
-const noop = { undo: vi.fn(), elsewhere: vi.fn() };
+const noop = { undo: vi.fn<(token: number) => void>(), elsewhere: vi.fn() };
 const toast = () => useToast.getState().current;
 
 beforeEach(() => {
@@ -99,7 +99,7 @@ describe("pasteToast", () => {
   }
   it("动作接到传入的处理函数", () => {
     pasteToast({ ok: rep({ ids: [1], token: 7 }) }, noop).actions![0].run();
-    expect(noop.undo).toHaveBeenCalledTimes(1);
+    expect(noop.undo).toHaveBeenCalledWith(7);
     pasteToast({ err: "denied" }, noop).actions![0].run();
     expect(noop.elsewhere).toHaveBeenCalledTimes(1);
   });

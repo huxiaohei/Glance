@@ -77,7 +77,7 @@ export interface ImageDetails {
 
 export type FsErrorCode = "notFound" | "exists" | "invalidName" | "readOnly" | "diskFull" | "denied"
   | "restoreDenied" | "notInTrash" | "tooLarge" | "notAllowed" | "other";
-export type OpKind = "trash" | "rename" | "move" | "copy" | "edit" | "batch" | "paste" | "annotate";
+export type OpKind = "trash" | "rename" | "move" | "copy" | "edit" | "batch" | "paste" | "annotate" | "collect";
 export type PasteTarget = { kind: "dir"; dir: string } | { kind: "beside"; id: FileId } | { kind: "path"; path: string };
 export interface PasteReport {
   source: "files" | "image" | "none";
@@ -96,7 +96,7 @@ export type Dest =
 export type Conflict = "skip" | "keepBoth";
 /** 撤销失败的一步：name 只是文件名（最后一级），不是路径 */
 export interface UndoFailure { name: string; code: FsErrorCode }
-export interface UndoReport { kind: OpKind | null; done: number; failed: UndoFailure[] }
+export interface UndoReport { kind: OpKind | null; done: number; failed: UndoFailure[]; superseded: boolean }
 
 export type Theme = "dark" | "light" | "system";
 export type Language = "system" | "zh-CN" | "en";

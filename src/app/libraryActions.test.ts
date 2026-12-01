@@ -9,7 +9,7 @@ vi.mock("./fileOps", async (importOriginal) => {
 });
 
 import { setLanguage, t } from "../i18n";
-import { fsUndo, libraryAdd, libraryRemove, librarySetInbox, tagDelete, tagRename } from "../ipc/api";
+import { fsUndoToken, libraryAdd, libraryRemove, librarySetInbox, tagDelete, tagRename } from "../ipc/api";
 import type { LibraryInfo } from "../ipc/types";
 import { useLibrary } from "../stores/library";
 import { useToast } from "../stores/toast";
@@ -70,16 +70,16 @@ describe("pickAndAddLibrary", () => {
 });
 
 describe("removeLibrary", () => {
-  it("提示“已移除素材库，标注仍保存在文件夹里”，撤销调用 fsUndo", async () => {
+  it("提示“已移除素材库，标注仍保存在文件夹里”，撤销按号调用 fsUndoToken", async () => {
     vi.mocked(libraryRemove).mockResolvedValue(7);
-    vi.mocked(fsUndo).mockResolvedValue({ kind: "annotate", done: 1, failed: [] });
+    vi.mocked(fsUndoToken).mockResolvedValue({ kind: "annotate", done: 1, failed: [], superseded: false });
     await removeLibrary(1);
     expect(libraryRemove).toHaveBeenCalledWith(1);
     expect(toast()?.text).toBe("已移除素材库，标注仍保存在文件夹里");
     const undo = toast()?.actions?.find((a) => a.label === t("fs.undo"));
     expect(undo).toBeDefined();
     undo!.run();
-    await vi.waitFor(() => expect(fsUndo).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(fsUndoToken).toHaveBeenCalledWith(7));
   });
 
   it("后端拒绝（返回 null）：失败提示，没有撤销", async () => {

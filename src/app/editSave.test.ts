@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { t } from "../i18n";
-import { editClose, editOpen, editParamsGet, editParamsSet, editPreview, editSave, fsUndo } from "../ipc/api";
+import { editClose, editOpen, editParamsGet, editParamsSet, editPreview, editSave, fsUndoToken } from "../ipc/api";
 import type { EditOpened, SaveReport } from "../ipc/types";
 import { useCatalog } from "../stores/catalog";
 import { useEditUi } from "../stores/editUi";
@@ -69,7 +69,7 @@ describe("saveEdit", () => {
     // 编辑已关闭：提示条上的“撤销”立即可用
     toast.actions!.find((a) => a.label === t("fs.undo"))!.run();
     await flush();
-    expect(fsUndo).toHaveBeenCalled();
+    expect(fsUndoToken).toHaveBeenCalledWith(7);
   });
 
   it("default_overwrite_setting_saves_overwrite", async () => {

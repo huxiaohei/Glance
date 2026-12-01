@@ -3,9 +3,10 @@ import { t } from "../i18n";
 import type { BatchSummary } from "../ipc/types";
 import { formatBytes } from "../lib/formatBytes";
 import { showToast, useToast } from "../stores/toast";
+import { undoLast, undoToken } from "./fileOps";
 import { startBatchToast, summaryDetails, summaryText } from "./batchToast";
 
-vi.mock("./fileOps", () => ({ undoLast: vi.fn() }));
+vi.mock("./fileOps", () => ({ undoLast: vi.fn(), undoToken: vi.fn() }));
 
 const base: BatchSummary = { processed: 3, failed: [], skipped: [], savedBytes: 2048, token: 7, cancelled: false };
 const cur = () => useToast.getState().current;
@@ -130,5 +131,15 @@ describe("startBatchToast", () => {
     expect(cur()?.details).toEqual([t("batch.detailLine", { name: "a.jpg", reason: t("batch.fail.encode") })]);
     on({ kind: "progress", done: 2, total: 2, failed: 1, savedBytes: 0 });
     expect(cur()?.progress).toBeUndefined();
+  });
+});
+
+describe("batch toast undo", () => {
+  it("batch_toast_undo_uses_token", () => {
+    const on = startBatchToast({ total: 5, cancel: vi.fn() });
+    on({ kind: "finished", ...base });
+    cur()!.actions![0].run();
+    expect(undoToken).toHaveBeenCalledWith(7);
+    expect(undoLast).not.toHaveBeenCalled();
   });
 });

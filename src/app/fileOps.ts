@@ -1,7 +1,7 @@
 import { t } from "../i18n";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
-import { clipboardCopyImage, clipboardCopyPaths, fsCopy, fsMove, fsRename, fsTrash, fsUndo, reveal } from "../ipc/api";
-import type { Dest, FileId, FsErrorCode, OpKind, OpReport } from "../ipc/types";
+import { clipboardCopyImage, clipboardCopyPaths, fsCopy, fsMove, fsRename, fsTrash, fsUndo, fsUndoToken, reveal } from "../ipc/api";
+import type { Dest, FileId, FsErrorCode, OpKind, OpReport, UndoReport } from "../ipc/types";
 import type { MessageKey } from "../i18n";
 import { lastSegment } from "../lib/lastSegment";
 import { useBasket } from "../stores/basket";
@@ -123,6 +123,7 @@ const UNDONE_TEXTS: Partial<Record<OpKind, MessageKey>> = {
   batch: "fs.undo.batch",
   paste: "fs.undo.paste",
   annotate: "fs.undo.annotate",
+  collect: "fs.undo.collect",
 };
 
 export interface ReportOpts {
@@ -145,7 +146,7 @@ export function reportOp(r: OpReport, opts: ReportOpts = {}): void {
   else text = texts.done(r, nameOf);
 
   const actions: ToastAction[] = [];
-  if (r.done.length > 0 && r.token !== null) actions.push({ label: t("fs.undo"), run: () => void undoLast() });
+  if (r.done.length > 0 && r.token !== null) actions.push({ label: t("fs.undo"), run: () => void undoToken(r.token!) });
   const conflicts = r.failed.filter((f) => f.code === "exists").map((f) => f.id);
   const retry = opts.retry;
   if (retry && conflicts.length > 0) actions.push({ label: t("fs.keepBoth"), run: () => retry(conflicts, r.token) });
@@ -209,8 +210,19 @@ export async function trashTargets(): Promise<void> {
 export async function undoLast(): Promise<void> {
   if (activeView() === "edit") return;
   const r = await call(t("fs.busy.undo"), () => fsUndo());
-  if (!r) return;
-  if (r.kind === null) showToast({ text: t("fs.undo.nothing") });
+  if (r) reportUndo(r);
+}
+
+/** 提示条上的“撤销”：只撤销自己那一步（token）；已被更新的操作顶替时只提示，不动文件。 */
+export async function undoToken(token: number): Promise<void> {
+  if (activeView() === "edit") return;
+  const r = await call(t("fs.busy.undo"), () => fsUndoToken(token));
+  if (r) reportUndo(r);
+}
+
+function reportUndo(r: UndoReport): void {
+  if (r.superseded) showToast({ text: t("fs.undo.superseded") });
+  else if (r.kind === null) showToast({ text: t("fs.undo.nothing") });
   else if (r.failed.length === 0) showToast({ text: t(UNDONE_TEXTS[r.kind] ?? "fs.undo.done") });
   else {
     const details = r.failed.map((f) => t("fs.detailLine", { name: f.name, reason: errorText(f.code) }));
