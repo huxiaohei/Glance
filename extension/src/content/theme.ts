@@ -19,6 +19,9 @@ button.primary { background: ${ACCENT}; border-color: ${ACCENT}; color: #fff; }
 .toast { position: fixed; left: 20px; bottom: 20px; max-width: 420px; display: flex; flex-direction: column; gap: 2px; }
 .toast.error { border-color: ${ERROR}; }
 .toast .detail { color: ${MUTED}; word-break: break-all; }
+.region { position: fixed; inset: 0; cursor: crosshair; background: rgba(0,0,0,.25); pointer-events: auto; }
+.region-box { position: fixed; border: 1.5px solid ${ACCENT}; background: rgba(76,154,255,.12); pointer-events: none; }
+.region-hint { position: fixed; left: 50%; top: 20px; transform: translateX(-50%); }
 .zone { position: fixed; right: 0; top: 50%; transform: translateY(-50%); width: 180px; border-radius: ${RADIUS} 0 0 ${RADIUS}; display: flex; flex-direction: column; gap: 8px; animation: slide .15s ease-out; }
 @keyframes slide { from { transform: translate(100%, -50%); } to { transform: translate(0, -50%); } }
 .zone .item { border-style: dashed; padding: 14px 10px; word-break: break-all; }

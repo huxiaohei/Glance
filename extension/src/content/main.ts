@@ -2,13 +2,15 @@
 import { MAX_BYTES, readCapped } from "../background/fetchImage";
 import { toBase64 } from "../shared/base64";
 import { newGroupId } from "../shared/groupId";
-import type { CollectMsg, CollectPageMsg, DirsMsg, FetchMsg, FetchReply, PickMsg, StateMsg, StateReply, ToastMsg } from "../shared/messages";
+import type { CollectMsg, CollectPageMsg, FullPrepareMsg, FullRestoreMsg, FullScrollMsg, HideUiMsg, RegionReply, SelectRegionMsg, DirsMsg, FetchMsg, FetchReply, PickMsg, StateMsg, StateReply, ToastMsg } from "../shared/messages";
 import { dialogTargets, targetLabel, type Target } from "../shared/targets";
 import { findCandidates, type Candidate } from "../shared/pageImages";
 import { openCollectDialog } from "./collectDialog";
 import { installDropZone } from "./dropZone";
 import { openPicker } from "./picker";
-import { mountHost } from "./shadow";
+import { restoreFull, prepareFull, scrollFull } from "./fullPage";
+import { selectRegion } from "./region";
+import { mountHost, setHostHidden } from "./shadow";
 import { showToast } from "./toast";
 
 const msg = (k: string) => chrome.i18n.getMessage(k);
@@ -86,7 +88,7 @@ async function showCollectPage() {
   }
 }
 
-chrome.runtime.onMessage.addListener((m: FetchMsg | ToastMsg | PickMsg | CollectPageMsg, _sender, sendResponse) => {
+chrome.runtime.onMessage.addListener((m: FetchMsg | ToastMsg | PickMsg | CollectPageMsg | SelectRegionMsg | HideUiMsg | FullPrepareMsg | FullScrollMsg | FullRestoreMsg, _sender, sendResponse) => {
   switch (m?.type) {
     case "glance:fetch":
       void fetchHere(m.url).then(sendResponse);
@@ -97,6 +99,43 @@ chrome.runtime.onMessage.addListener((m: FetchMsg | ToastMsg | PickMsg | Collect
       return true;
     case "glance:collectPage":
       if (isTop) void showCollectPage();
+      sendResponse();
+      return true;
+    case "glance:selectRegion": {
+      if (!isTop) return false;
+      const hint = m.hint;
+      void (async () => {
+        let rect: RegionReply["rect"] = null;
+        try {
+          rect = await selectRegion(mountHost(), hint);
+          if (rect) {
+            // 选框已移除；再隐藏扩展界面并等两帧，免得选框进了截图
+            setHostHidden(true);
+            await new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r())));
+          }
+        } finally {
+          sendResponse({ rect, dpr: window.devicePixelRatio || 1 } satisfies RegionReply);
+        }
+      })();
+      return true;
+    }
+    case "glance:hideUi":
+      if (!isTop) return false;
+      setHostHidden(m.hidden);
+      if (m.hidden) void new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r()))).then(() => sendResponse());
+      else sendResponse();
+      return true;
+    case "glance:fullPrepare":
+      if (!isTop) return false;
+      sendResponse(prepareFull());
+      return true;
+    case "glance:fullScroll":
+      if (!isTop) return false;
+      void scrollFull(m.y, m.hide).then((y) => sendResponse({ y }));
+      return true;
+    case "glance:fullRestore":
+      if (!isTop) return false;
+      restoreFull();
       sendResponse();
       return true;
     case "glance:pick": {

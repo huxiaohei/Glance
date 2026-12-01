@@ -34,9 +34,12 @@ declare namespace chrome {
     id?: number;
     url?: string;
     title?: string;
+    windowId?: number;
   }
   namespace tabs {
     function sendMessage(tabId: number, message: unknown, options?: { frameId?: number }): Promise<any>;
+    function get(tabId: number): Promise<Tab>;
+    function captureVisibleTab(windowId: number, options: { format: "png" | "jpeg" }): Promise<string>;
   }
   namespace contextMenus {
     interface CreateProperties {

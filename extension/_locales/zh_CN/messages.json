@@ -216,5 +216,11 @@
   },
   "dialog_busy": {
     "message": "正在收进，请稍候"
+  },
+  "shot_truncated": {
+    "message": "页面太长，只截了前 20000 像素"
+  },
+  "shot_regionHint": {
+    "message": "拖出要截取的区域，Esc 取消"
   }
 }

@@ -216,5 +216,11 @@
   },
   "dialog_busy": {
     "message": "Still collecting, please wait"
+  },
+  "shot_truncated": {
+    "message": "Page too long: only the first 20000 pixels were captured"
+  },
+  "shot_regionHint": {
+    "message": "Drag to select an area, Esc to cancel"
   }
 }

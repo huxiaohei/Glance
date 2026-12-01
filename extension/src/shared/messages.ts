@@ -61,4 +61,42 @@ export interface DirsMsg {
   rel: string;
 }
 
+/** 后台 → 顶层框架页面脚本：让用户拖框选区；选完（选框已移除、宿主已隐藏、画面已重绘）后回 `RegionReply`。 */
+export interface SelectRegionMsg {
+  type: "glance:selectRegion";
+  hint: string;
+}
+export interface RegionReply {
+  rect: { x: number; y: number; w: number; h: number } | null;
+  dpr: number;
+}
+
+/** 后台 → 顶层框架页面脚本：截图前隐藏、截完恢复扩展自己的界面。 */
+export interface HideUiMsg {
+  type: "glance:hideUi";
+  hidden: boolean;
+}
+
+/** 后台 → 顶层框架页面脚本：整页截图的三步（量尺寸、滚动、还原）。 */
+export interface FullPrepareMsg {
+  type: "glance:fullPrepare";
+}
+export interface FullPrepareReply {
+  pageH: number;
+  viewH: number;
+  dpr: number;
+}
+export interface FullScrollMsg {
+  type: "glance:fullScroll";
+  y: number;
+  /** 第二段起为真：隐藏 fixed / sticky 元素。 */
+  hide: boolean;
+}
+export interface FullScrollReply {
+  y: number;
+}
+export interface FullRestoreMsg {
+  type: "glance:fullRestore";
+}
+
 export type PageToBackground = CollectMsg | StateMsg | DirsMsg;

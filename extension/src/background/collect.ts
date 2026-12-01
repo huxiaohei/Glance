@@ -125,7 +125,7 @@ export async function collectBatch(m: CollectMsg, tab: TabRef, deps: Deps): Prom
   return out;
 }
 
-async function toastTop(tab: TabRef, kind: ToastMsg["kind"], text: string) {
+export async function toastTop(tab: TabRef, kind: ToastMsg["kind"], text: string) {
   const m: ToastMsg = { type: "glance:toast", kind, text };
   try {
     await chrome.tabs.sendMessage(tab.id, m, { frameId: 0 });

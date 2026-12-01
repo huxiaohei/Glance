@@ -2,7 +2,11 @@ import { HostClient } from "../shared/client";
 import type { CollectMsg, CollectPageMsg, DirsMsg, PageToBackground, PickMsg, StateReply } from "../shared/messages";
 import type { Hello, HelloInfo } from "../shared/proto";
 import type { Target } from "../shared/targets";
-import { collectBatch, collectOne, type Deps } from "./collect";
+import { errorMessageKey } from "../shared/errors";
+import { newGroupId } from "../shared/groupId";
+import { shotStamp } from "../shared/stitch";
+import { captureFullPage, captureRegion, captureVisible, selectRegionIn } from "./capture";
+import { collectBatch, collectOne, toastTop, type Deps } from "./collect";
 import { applyMenu, buildMenu, MENU_INBOX, MENU_PICK, MENU_RECENT } from "./menu";
 import { getState, setHello } from "./state";
 
@@ -76,6 +80,53 @@ export async function openCollectPage(tabId: number): Promise<void> {
 }
 
 const deps: Deps = { client, rebuildMenu, msg };
+
+let shooting = false;
+
+/** 截图并收进 Glance（弹出面板的按钮在任务 19 接上）。 */
+export async function startShot(
+  tabId: number,
+  mode: "region" | "visible" | "full",
+  target: Target = { lib: null, rel: "" },
+): Promise<void> {
+  if (shooting) return;
+  shooting = true;
+  const top = { id: tabId, frameId: 0 };
+  try {
+    let bytes: Uint8Array;
+    let truncated = false;
+    try {
+      if (mode === "region") {
+        const sel = await selectRegionIn(tabId, msg("shot_regionHint"));
+        if (!sel?.rect) return; // 取消
+        bytes = await captureRegion(tabId, sel.rect, sel.dpr);
+      } else if (mode === "visible") {
+        bytes = await captureVisible(tabId);
+      } else {
+        ({ bytes, truncated } = await captureFullPage(tabId));
+      }
+    } catch {
+      await toastTop(top, "error", msg(errorMessageKey("unknown")));
+      return;
+    }
+    const tab = await chrome.tabs.get(tabId).catch(() => ({}) as chrome.Tab);
+    const r = await collectOne(
+      { src: "", pageUrl: tab.url ?? "", title: tab.title ?? "", target, group: newGroupId(), shot: shotStamp(new Date()), bytes },
+      top,
+      deps,
+      { silent: true },
+    );
+    if (!r.ok) {
+      await toastTop(top, "error", msg(errorMessageKey(r.code)));
+      return;
+    }
+    let text = msg(r.status === "saved" ? "toast_saved" : "toast_exists", [r.place, r.name]);
+    if (truncated) text += `  ${msg("shot_truncated")}`;
+    await toastTop(top, r.status === "saved" ? "saved" : "exists", text);
+  } finally {
+    shooting = false;
+  }
+}
 
 chrome.runtime.onInstalled.addListener(() => void refresh());
 chrome.runtime.onStartup.addListener(() => void refresh());
