@@ -7,7 +7,7 @@ import { enterBatch, exitBatch } from "../../app/batchMode";
 import { t } from "../../i18n";
 import {
   appVersion, basketRestore, batchPlan, batchStart, editClose, editOpen, editParamsGet, editParamsSet, editPreview,
-  editResultUrl, onOpenRequest, takeOpenRequest, thumbsSubscribe, thumbsWant, updateCheck,
+  editResultUrl, onOpenRequest, libraryList, libraryPoke, onLibraryEvent, takeOpenRequest, thumbsSubscribe, thumbsWant, updateCheck,
 } from "../../ipc/api";
 import type { BatchPlan, EditOpened, FileId } from "../../ipc/types";
 import { useAnimated } from "../../stores/animated";
@@ -54,6 +54,9 @@ beforeEach(() => {
   vi.mocked(updateCheck).mockResolvedValue(null);
   vi.mocked(appVersion).mockResolvedValue("0.1.0");
   vi.mocked(onOpenRequest).mockResolvedValue(() => {});
+  vi.mocked(libraryList).mockResolvedValue([]);
+  vi.mocked(libraryPoke).mockResolvedValue();
+  vi.mocked(onLibraryEvent).mockResolvedValue(() => {});
   vi.mocked(thumbsWant).mockResolvedValue([]);
   vi.mocked(editParamsGet).mockRejectedValue("none");
   vi.mocked(editParamsSet).mockResolvedValue();

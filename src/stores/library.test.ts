@@ -31,4 +31,25 @@ describe("useLibrary", () => {
     useLibrary.getState().apply({ type: "tags" });
     expect(useLibrary.getState().tags).toBeNull();
   });
+  it("比当前新的 RootLibs 先缓冲（只留最新），begin 时应用", () => {
+    const s = useLibrary.getState();
+    s.begin(1);
+    s.apply({ type: "rootLibs", generation: 2, items: [{ id: 1, rel: "" }] });
+    s.apply({ type: "rootLibs", generation: 3, items: [{ id: 2, rel: "a" }] });
+    expect(useLibrary.getState().rootLibs).toEqual([]);
+    s.begin(2);
+    expect(useLibrary.getState().rootLibs).toEqual([]);
+    s.apply({ type: "rootLibs", generation: 3, items: [{ id: 2, rel: "a" }] });
+    s.begin(3);
+    expect(useLibrary.getState().rootLibs).toEqual([{ id: 2, rel: "a" }]);
+  });
+  it("keep 刷新保留 rootLibs，新代号第一条替换", () => {
+    const s = useLibrary.getState();
+    s.begin(1);
+    s.apply({ type: "rootLibs", generation: 1, items: [{ id: 1, rel: "" }] });
+    s.begin(2, true);
+    expect(useLibrary.getState().rootLibs).toEqual([{ id: 1, rel: "" }]);
+    s.apply({ type: "rootLibs", generation: 2, items: [] });
+    expect(useLibrary.getState().rootLibs).toEqual([]);
+  });
 });

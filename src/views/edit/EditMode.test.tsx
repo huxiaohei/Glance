@@ -8,7 +8,7 @@ import { saveEdit } from "../../app/editSave";
 import { t } from "../../i18n";
 import {
   appVersion, basketRestore, editClose, editOpen, editParamsGet, editPreview, editResultUrl, fsRename, fsTrash, fsUndo,
-  onOpenRequest, takeOpenRequest, thumbsSubscribe, thumbsWant, updateCheck,
+  onOpenRequest, libraryList, libraryPoke, onLibraryEvent, takeOpenRequest, thumbsSubscribe, thumbsWant, updateCheck,
 } from "../../ipc/api";
 import type { EditOpened } from "../../ipc/types";
 import { selectOnly } from "../../lib/selection";
@@ -54,6 +54,9 @@ beforeEach(() => {
   vi.mocked(updateCheck).mockResolvedValue(null);
   vi.mocked(appVersion).mockResolvedValue("0.1.0");
   vi.mocked(onOpenRequest).mockResolvedValue(() => {});
+  vi.mocked(libraryList).mockResolvedValue([]);
+  vi.mocked(libraryPoke).mockResolvedValue();
+  vi.mocked(onLibraryEvent).mockResolvedValue(() => {});
   vi.mocked(thumbsWant).mockResolvedValue([]);
   vi.mocked(editParamsGet).mockRejectedValue("none");
   vi.mocked(editOpen).mockResolvedValue(opened(1));

@@ -2,7 +2,7 @@
 import { act, fireEvent, render } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "../../App";
-import { appVersion, basketRestore, clipboardCopyCoords, imageDetails, onOpenRequest, takeOpenRequest, thumbsSubscribe, thumbsWant, updateCheck } from "../../ipc/api";
+import { appVersion, basketRestore, clipboardCopyCoords, imageDetails, onOpenRequest, libraryList, libraryPoke, onLibraryEvent, takeOpenRequest, thumbsSubscribe, thumbsWant, updateCheck } from "../../ipc/api";
 import type { ImageDetails } from "../../ipc/types";
 import { setLanguage, t } from "../../i18n";
 import { useCatalog } from "../../stores/catalog";
@@ -35,6 +35,9 @@ beforeEach(() => {
   vi.mocked(updateCheck).mockResolvedValue(null);
   vi.mocked(appVersion).mockResolvedValue("0.1.0");
   vi.mocked(onOpenRequest).mockResolvedValue(() => {});
+  vi.mocked(libraryList).mockResolvedValue([]);
+  vi.mocked(libraryPoke).mockResolvedValue();
+  vi.mocked(onLibraryEvent).mockResolvedValue(() => {});
   vi.mocked(thumbsWant).mockResolvedValue([]);
   vi.mocked(imageDetails).mockReset();
   for (const prop of ["clientWidth", "clientHeight"] as const) {

@@ -3,7 +3,7 @@ import { act, render } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "../../App";
 import { t } from "../../i18n";
-import { appVersion, basketRestore, onOpenRequest, takeOpenRequest, thumbsSubscribe, thumbsWant, updateCheck } from "../../ipc/api";
+import { appVersion, basketRestore, onOpenRequest, libraryList, libraryPoke, onLibraryEvent, takeOpenRequest, thumbsSubscribe, thumbsWant, updateCheck } from "../../ipc/api";
 import { useCatalog } from "../../stores/catalog";
 import { useListView } from "../../stores/listView";
 import { useNav } from "../../stores/nav";
@@ -27,6 +27,9 @@ beforeEach(() => {
   vi.mocked(updateCheck).mockResolvedValue(null);
   vi.mocked(appVersion).mockResolvedValue("0.1.0");
   vi.mocked(onOpenRequest).mockResolvedValue(() => {});
+  vi.mocked(libraryList).mockResolvedValue([]);
+  vi.mocked(libraryPoke).mockResolvedValue();
+  vi.mocked(onLibraryEvent).mockResolvedValue(() => {});
   vi.mocked(thumbsWant).mockResolvedValue([]);
   for (const prop of ["clientWidth", "clientHeight"] as const) {
     const desc = Object.getOwnPropertyDescriptor(Element.prototype, prop)!;

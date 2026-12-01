@@ -55,8 +55,8 @@ export const useCatalog = create<CatalogState>((set) => ({
 
   begin: (root, opts) => {
     // 标注与素材库归属跟着目录会话的代号走
-    useAnnots.getState().begin(root.generation);
-    useLibrary.getState().begin(root.generation);
+    useAnnots.getState().begin(root.generation, opts?.keep);
+    useLibrary.getState().begin(root.generation, opts?.keep);
     set((s) => {
       if (opts?.keep) {
         stale = new Set(s.entries.keys());

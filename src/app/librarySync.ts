@@ -6,21 +6,22 @@ import { useLibrary } from "../stores/library";
 export function startLibrarySync(): () => void {
   let stopped = false;
   let unlisten: (() => void) | null = null;
-  void Promise.resolve(onLibraryEvent((e) => {
+  void onLibraryEvent((e) => {
     useLibrary.getState().apply(e);
     useAnnots.getState().apply(e);
     // notice：这里先不出界面，任务 10、11 再接提示条
-  })).then((fn) => {
-    if (typeof fn !== "function") return;
-    if (stopped) fn();
-    else unlisten = fn;
-  }, () => {});
-  Promise.resolve(libraryList())
-    .then((items) => {
-      if (!stopped && Array.isArray(items)) useLibrary.getState().apply({ type: "libraries", items });
+  })
+    .then((fn) => {
+      if (stopped) fn();
+      else unlisten = fn;
     })
     .catch(() => {});
-  const onFocus = () => void Promise.resolve(libraryPoke()).catch(() => {});
+  libraryList()
+    .then((items) => {
+      if (!stopped) useLibrary.getState().apply({ type: "libraries", items });
+    })
+    .catch(() => {});
+  const onFocus = () => void libraryPoke().catch(() => {});
   window.addEventListener("focus", onFocus);
   return () => {
     stopped = true;
