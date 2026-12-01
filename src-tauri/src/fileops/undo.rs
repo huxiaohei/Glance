@@ -87,6 +87,14 @@ impl UndoLog {
             .is_some_and(|e| e.token == token && e.kind == kind)
     }
 
+    /// 当前记录是这个 token、这种操作时，返回它的步骤（副本）。
+    pub fn current_steps(&self, token: u64, kind: OpKind) -> Option<Vec<Step>> {
+        self.lock()
+            .as_ref()
+            .filter(|e| e.token == token && e.kind == kind)
+            .map(|e| e.steps.clone())
+    }
+
     pub fn take(&self) -> Option<UndoEntry> {
         self.lock().take()
     }

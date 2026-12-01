@@ -16,8 +16,6 @@ use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
 
-/// 每补算这么多个指纹回到收件口看一眼。
-pub const FP_BATCH: usize = 64;
 const DEBOUNCE: Duration = Duration::from_millis(1000);
 const CHECK_EVERY: Duration = Duration::from_secs(60);
 pub(super) const SNAPSHOTS: usize = 4;
@@ -37,6 +35,8 @@ pub(super) struct Meta {
     /// 上次读到或写出的主文件长度与修改时间。
     pub stamp: Option<FileStamp>,
     pub dirty: bool,
+    /// 有未写出的标注改动（不只是补出来的指纹）：开始补指纹前要先写出。
+    pub edited: bool,
     pub changed_at: Instant,
     /// 写失败已提示过，成功前不再重复提示。
     pub write_failed: bool,
@@ -50,6 +50,7 @@ impl Meta {
             state: LibState::Loading,
             stamp: None,
             dirty: false,
+            edited: false,
             changed_at: Instant::now(),
             write_failed: false,
             count,
@@ -91,6 +92,10 @@ pub struct Worker {
     pub(super) count_rx: Receiver<(LibraryId, u64)>,
     pub(super) counting: usize,
     pub(super) last_check: Instant,
+    /// 补指纹用的磁盘（测试换成慢的替身）。
+    pub(super) fp_disk: Box<dyn Disk + Send>,
+    /// 清单文件读不出、也没能改名留底：这次运行不写它，免得盖掉。
+    pub(super) list_frozen: bool,
 }
 
 pub(super) fn now_ms() -> i64 {
@@ -126,8 +131,12 @@ fn list_files(root: &Path) -> Vec<FileInfo> {
                 .components()
                 .map(|c| c.as_os_str().to_string_lossy().into_owned())
                 .collect();
+            let rel = rel.join("/");
+            if !store::valid_key(&rel) {
+                continue;
+            }
             out.push(FileInfo {
-                rel: rel.join("/"),
+                rel,
                 size: e.size,
                 mtime_ms: e.mtime_ms,
             });
@@ -179,6 +188,8 @@ impl Worker {
             count_rx,
             counting: 0,
             last_check: Instant::now(),
+            fp_disk: Box::new(RealDisk),
+            list_frozen: false,
         }
     }
 
@@ -232,6 +243,9 @@ impl Worker {
     }
 
     pub(super) fn save_list(&mut self) {
+        if self.list_frozen {
+            return;
+        }
         self.list.libraries = self
             .libs
             .iter()
@@ -264,6 +278,7 @@ impl Worker {
         for (id, _) in keys {
             if let Some(i) = self.idx(*id) {
                 self.meta[i].dirty = true;
+                self.meta[i].edited = true;
                 self.meta[i].changed_at = now;
             }
         }
@@ -339,6 +354,13 @@ impl Worker {
         !self.fp_queue.is_empty()
     }
 
+    /// 有能写出的标注改动还没写（写失败过的不算，免得每补一个指纹都重试一次）。
+    pub fn has_unsaved_edits(&self) -> bool {
+        self.meta
+            .iter()
+            .any(|m| m.edited && m.state == LibState::Ready && !m.write_failed)
+    }
+
     /// 补算至多 `n` 个指纹。只改 `fp`，不动 `t`（不是用户的改动，合并时不该盖过别人）。
     pub fn fill_fps(&mut self, n: usize) {
         for _ in 0..n {
@@ -354,7 +376,7 @@ impl Worker {
             let Some(rec) = self.libs[i].items.get(&key).filter(|r| r.is_live()) else {
                 continue;
             };
-            let Some((size, mtime)) = RealDisk.stat(&path) else {
+            let Some((size, mtime)) = self.fp_disk.stat(&path) else {
                 continue;
             };
             if rec
@@ -363,7 +385,7 @@ impl Worker {
             {
                 continue;
             }
-            if let Some(fp) = recover::fingerprint(&RealDisk, &path)
+            if let Some(fp) = recover::fingerprint(self.fp_disk.as_ref(), &path)
                 && let Some(r) = self.libs[i].items.get_mut(&key)
             {
                 r.fp = Some(fp);
@@ -406,7 +428,14 @@ impl Worker {
     // ---------- 加载 ----------
 
     pub fn load_all(&mut self) {
-        self.list = list::load(&self.config_dir);
+        self.list = match list::load_checked(&self.config_dir) {
+            Some(l) => l,
+            None => {
+                // 读不出的清单留底，不让下面写出的空清单盖掉；留不了底就这次不写清单。
+                self.list_frozen = list::retire_bad(&self.config_dir).is_err();
+                ListFile::default()
+            }
+        };
         let entries = std::mem::take(&mut self.list.libraries);
         for e in entries {
             let i = self.push_lib(PathBuf::from(&e.path), e.uid, e.count, Items::new());
@@ -442,10 +471,14 @@ impl Worker {
             return;
         }
         let dir = root.join(GLANCE_DIR);
+        let mut restored = false;
         let (doc, notice, read_only) = match store::load(&dir) {
             Loaded::Fresh => (None, None, false),
             Loaded::Ok(doc, _) => (Some(doc), None, false),
-            Loaded::Restored { doc, .. } => (Some(doc), Some(NoticeCode::Restored), false),
+            Loaded::Restored { doc, .. } => {
+                restored = true;
+                (Some(doc), Some(NoticeCode::Restored), false)
+            }
             Loaded::ReadOnly(doc, _) => (Some(doc), Some(NoticeCode::ReadOnly), true),
             // 主文件与备份都读不出：不写，免得把空结果写回去。
             Loaded::Unreadable => (None, Some(NoticeCode::ReadOnly), true),
@@ -454,7 +487,8 @@ impl Worker {
         if let Some(doc) = doc {
             let before = self.libs[i].items.clone();
             let merged = store::merge(&before, &doc.items);
-            if merged != doc.items {
+            // 从备份恢复的要写回主文件，否则每次启动都读坏主文件、再提示一次。
+            if merged != doc.items || restored {
                 self.meta[i].dirty = true;
             }
             self.libs[i].items = merged;
@@ -552,7 +586,10 @@ impl Worker {
             }
             match m.state {
                 LibState::Ready if force || m.changed_at.elapsed() >= DEBOUNCE => self.write_one(i),
-                LibState::ReadOnly => self.meta[i].dirty = false,
+                LibState::ReadOnly => {
+                    self.meta[i].dirty = false;
+                    self.meta[i].edited = false;
+                }
                 _ => {}
             }
         }
@@ -602,6 +639,7 @@ impl Worker {
                 let m = &mut self.meta[i];
                 m.stamp = Some(st);
                 m.dirty = false;
+                m.edited = false;
                 m.write_failed = false;
             }
             Err(_) => {
@@ -674,29 +712,31 @@ impl Worker {
     /// 主文件被别人改过：读入并合并。
     pub(super) fn reload(&mut self, i: usize, cur: Option<FileStamp>) {
         let dir = self.libs[i].root.join(GLANCE_DIR);
-        match store::load(&dir) {
-            Loaded::Ok(doc, _) | Loaded::Restored { doc, .. } => {
-                let before = self.libs[i].items.clone();
-                let merged = store::merge(&before, &doc.items);
-                if merged != doc.items {
-                    self.meta[i].dirty = true;
-                }
-                self.libs[i].items = merged;
-                self.meta[i].stamp = cur;
-                let keys = diff_keys(self.libs[i].id, &before, &self.libs[i].items);
-                self.emit_annots(&keys);
-                if !keys.is_empty() {
-                    self.emit(LibraryEvent::Tags);
-                }
-            }
+        let (doc, restored) = match store::load(&dir) {
+            Loaded::Ok(doc, _) => (doc, false),
+            // 从备份恢复的也要写回主文件。
+            Loaded::Restored { doc, .. } => (doc, true),
             Loaded::ReadOnly(doc, st) => {
                 // 已知限制：同上，内存里还没写出的改动随之作废。
                 self.libs[i].items = doc.items;
                 self.meta[i].stamp = Some(st);
                 self.set_state(i, LibState::ReadOnly);
                 self.notice(NoticeCode::ReadOnly, i);
+                return;
             }
-            Loaded::Fresh | Loaded::Unreadable => {}
+            Loaded::Fresh | Loaded::Unreadable => return,
+        };
+        let before = self.libs[i].items.clone();
+        let merged = store::merge(&before, &doc.items);
+        if merged != doc.items || restored {
+            self.meta[i].dirty = true;
+        }
+        self.libs[i].items = merged;
+        self.meta[i].stamp = cur;
+        let keys = diff_keys(self.libs[i].id, &before, &self.libs[i].items);
+        self.emit_annots(&keys);
+        if !keys.is_empty() {
+            self.emit(LibraryEvent::Tags);
         }
     }
 

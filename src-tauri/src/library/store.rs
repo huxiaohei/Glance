@@ -72,6 +72,28 @@ pub fn to_json(doc: &Doc) -> String {
     serde_json::to_string_pretty(&out).unwrap_or_default()
 }
 
+/// 键是相对素材库根目录、用 `/` 连接的普通名字：没有空段、`.`、`..`、反斜杠、绝对路径或盘符。
+/// 不合格的键会让按键拼出的路径跑到素材库以外，读的时候直接丢掉。标注文件会随网盘在两种系统间
+/// 同步，所以盘符（`C:` 开头的段）在 macOS 上也不收。
+pub fn valid_key(key: &str) -> bool {
+    !key.is_empty()
+        && !key.contains('\\')
+        && key.split('/').all(|seg| {
+            let b = seg.as_bytes();
+            if b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':' {
+                return false;
+            }
+            let mut c = Path::new(seg).components();
+            matches!(c.next(), Some(std::path::Component::Normal(n)) if n == seg)
+                && c.next().is_none()
+        })
+}
+
+fn keep_valid_keys(mut items: Items) -> Items {
+    items.retain(|k, _| valid_key(k));
+    items
+}
+
 pub fn parse(bytes: &[u8]) -> Result<Doc, ParseError> {
     let value: serde_json::Value = serde_json::from_slice(bytes).map_err(|_| ParseError::Bad)?;
     let format = value
@@ -86,7 +108,7 @@ pub fn parse(bytes: &[u8]) -> Result<Doc, ParseError> {
             Ok(d) => Doc {
                 format: d.format,
                 uid: d.uid,
-                items: d.items,
+                items: keep_valid_keys(d.items),
             },
             Err(_) => Doc {
                 format,
@@ -104,7 +126,7 @@ pub fn parse(bytes: &[u8]) -> Result<Doc, ParseError> {
     Ok(Doc {
         format: d.format,
         uid: d.uid,
-        items: d.items,
+        items: keep_valid_keys(d.items),
     })
 }
 
@@ -186,7 +208,7 @@ pub fn load(dir: &Path) -> Loaded {
                     doc,
                     stamp,
                     from: n,
-                }
+                };
             }
             Read::Doc(d, st, true) => return Loaded::ReadOnly(d, st),
             Read::Missing => {}
@@ -211,7 +233,7 @@ fn rename_if_exists(from: &Path, to: &Path) -> io::Result<()> {
 #[cfg(windows)]
 fn hide(dir: &Path) {
     use std::os::windows::ffi::OsStrExt;
-    use windows_sys::Win32::Storage::FileSystem::{SetFileAttributesW, FILE_ATTRIBUTE_HIDDEN};
+    use windows_sys::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_HIDDEN, SetFileAttributesW};
     let wide: Vec<u16> = dir.as_os_str().encode_wide().chain(Some(0)).collect();
     unsafe {
         SetFileAttributesW(wide.as_ptr(), FILE_ATTRIBUTE_HIDDEN);
@@ -357,6 +379,23 @@ mod tests {
 
     const DAY: i64 = 86_400_000;
 
+    #[test]
+    fn parse_drops_keys_that_are_not_plain_relative_names() {
+        let json = r#"{"format":1,"uid":"u","items":{
+            "a.png":{"t":1},"sub/b.png":{"t":1},
+            "../x.png":{"t":1},"sub/../../y.png":{"t":1},"./z.png":{"t":1},
+            "/etc/p.png":{"t":1},"a//b.png":{"t":1},"":{"t":1},"d/":{"t":1},
+            "C:/w.png":{"t":1},"a\\b.png":{"t":1}}}"#;
+        let doc = parse(json.as_bytes()).unwrap();
+        let keys: Vec<&str> = doc.items.keys().map(|k| k.as_str()).collect();
+        assert_eq!(keys, vec!["a.png", "sub/b.png"]);
+        let newer = json.replace(r#""format":1"#, r#""format":9"#);
+        match parse(newer.as_bytes()) {
+            Err(ParseError::Newer(d)) => assert_eq!(d.items.len(), 2),
+            _ => panic!(),
+        }
+    }
+
     fn tagged(t: i64, tags: &[&str]) -> Record {
         Record {
             t,
@@ -418,9 +457,11 @@ mod tests {
             assert!(dir.join(f).exists(), "{f}");
         }
         assert!(!dir.join("annotations.4.json").exists());
-        assert!(fs::read_to_string(dir.join("annotations.1.json"))
-            .unwrap()
-            .contains("u4"));
+        assert!(
+            fs::read_to_string(dir.join("annotations.1.json"))
+                .unwrap()
+                .contains("u4")
+        );
         assert!(fs::read_to_string(dir.join(FILE)).unwrap().contains("u5"));
         assert!(!dir.join(TMP).exists());
     }

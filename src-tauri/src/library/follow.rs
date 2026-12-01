@@ -40,7 +40,10 @@ fn strip_root(root: &Path, path: &Path) -> Option<String> {
             _ => return None,
         }
     }
-    (!parts.is_empty()).then(|| parts.join("/"))
+    // 读标注文件时会丢掉的键（如名字里带反斜杠）这里也不认，免得标注写进去、重启后丢了。
+    (!parts.is_empty())
+        .then(|| parts.join("/"))
+        .filter(|k| super::store::valid_key(k))
 }
 
 pub fn locate(libs: &[Lib], path: &Path) -> Option<(usize, String)> {

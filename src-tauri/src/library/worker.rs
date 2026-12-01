@@ -32,11 +32,14 @@ pub(super) enum Msg {
     Inbox(Sender<String>),
     SetInbox(String, Sender<Result<String, LibError>>),
     Get(FileId, Sender<Option<AnnotFull>>),
-    Edit(Vec<FileId>, EditOp, Sender<EditResult>),
+    Edit(Vec<FileId>, EditOp, Option<u64>, Sender<EditResult>),
     Tags(Option<LibraryId>, Sender<Vec<TagInfo>>),
     TagRename(String, String, Sender<TagOpResult>),
     TagDelete(String, Sender<TagOpResult>),
     Poke,
+    /// 测试用：让工作线程在处理消息时 panic。
+    #[cfg(test)]
+    Panic,
 }
 
 #[derive(Clone)]
@@ -218,7 +221,12 @@ impl Handle {
     }
 
     pub fn edit(&self, ids: Vec<FileId>, op: EditOp) -> EditResult {
-        self.ask(|r| Msg::Edit(ids, op, r), EditResult::default())
+        self.edit_into(ids, op, None)
+    }
+
+    /// 同 `edit`；`into` 是仍在的快照时，这次的旧值并进它（每个键只留第一次的旧值），返回它的号。
+    pub fn edit_into(&self, ids: Vec<FileId>, op: EditOp, into: Option<u64>) -> EditResult {
+        self.ask(|r| Msg::Edit(ids, op, into, r), EditResult::default())
     }
 
     pub fn tags(&self, lib: Option<LibraryId>) -> Vec<TagInfo> {
@@ -242,7 +250,7 @@ impl Handle {
 const TICK: Duration = Duration::from_millis(250);
 
 fn run(mut w: super::state::Worker, rx: Receiver<Msg>) {
-    w.load_all();
+    guarded(&mut w, |w| w.load_all());
     loop {
         let wait = if w.has_fp_work() {
             Duration::ZERO
@@ -250,14 +258,30 @@ fn run(mut w: super::state::Worker, rx: Receiver<Msg>) {
             TICK
         };
         match rx.recv_timeout(wait) {
-            Ok(msg) => handle(&mut w, msg),
-            Err(RecvTimeoutError::Timeout) => w.fill_fps(super::state::FP_BATCH),
+            Ok(msg) => guarded(&mut w, |w| handle(w, msg)),
+            // 一次只补一个指纹，补完回收件口看一眼：退出时的 Flush 与命令至多等一个文件。
+            // 补之前先把用户的改动写出，免得一个很慢的文件（网盘、移动硬盘）把它们拖到退出之后。
+            Err(RecvTimeoutError::Timeout) => guarded(&mut w, |w| {
+                if w.has_unsaved_edits() {
+                    w.write_dirty(true);
+                }
+                w.fill_fps(1);
+            }),
             Err(RecvTimeoutError::Disconnected) => {
-                w.write_dirty(true);
+                guarded(&mut w, |w| w.write_dirty(true));
                 return;
             }
         }
-        w.tick();
+        guarded(&mut w, |w| w.tick());
+    }
+}
+
+/// 兜住一步处理里的 panic：尽力把未写出的改动写盘，然后继续收消息，
+/// 别让线程一死、之后所有命令都静默得到中性的结果。等回信的一方随消息里的回信口被丢掉而返回。
+fn guarded(w: &mut super::state::Worker, f: impl FnOnce(&mut super::state::Worker)) {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    if catch_unwind(AssertUnwindSafe(|| f(w))).is_err() {
+        let _ = catch_unwind(AssertUnwindSafe(|| w.write_dirty(true)));
     }
 }
 
@@ -303,8 +327,8 @@ fn handle(w: &mut super::state::Worker, msg: Msg) {
         Msg::Get(id, r) => {
             let _ = r.send(w.get(id));
         }
-        Msg::Edit(ids, op, r) => {
-            let _ = r.send(w.edit(&ids, &op));
+        Msg::Edit(ids, op, into, r) => {
+            let _ = r.send(w.edit_into(&ids, &op, into));
         }
         Msg::Tags(lib, r) => {
             let _ = r.send(w.tags(lib));
@@ -316,6 +340,8 @@ fn handle(w: &mut super::state::Worker, msg: Msg) {
             let _ = r.send(w.tag_delete(&name));
         }
         Msg::Poke => w.external_check(),
+        #[cfg(test)]
+        Msg::Panic => panic!("测试用的 panic"),
     }
 }
 
@@ -953,6 +979,191 @@ mod tests {
         let lid = LibraryId(fx.h.list()[0].id);
         assert_eq!(fx.h.remove(lid), None);
         assert_eq!(fx.h.list().len(), 1);
+    }
+
+    #[test]
+    fn restored_from_backup_is_written_back_to_main_file() {
+        let mut fx = Fx::new();
+        let lib = fx.dir("lib");
+        let id = fx.img("lib/a.png", b"a");
+        fx.h.add(AddPath::Abs(lib.clone())).unwrap();
+        fx.tag(&[id], &["备份"]);
+        fx.h.flush(SEC2);
+        fx.tag(&[id], &["主"]);
+        fx.h.flush(SEC2);
+        let glance = lib.join(".glance");
+        assert!(glance.join("annotations.1.json").exists());
+        fs::write(glance.join(store::FILE), "{ 坏了").unwrap();
+        let restored = |fx: &Fx| {
+            fx.events()
+                .iter()
+                .filter(|e| {
+                    matches!(
+                        e,
+                        LibraryEvent::Notice {
+                            code: NoticeCode::Restored,
+                            ..
+                        }
+                    )
+                })
+                .count()
+        };
+        fx.restart();
+        fx.h.list();
+        assert_eq!(restored(&fx), 1);
+        assert_eq!(fx.tags_of(id), vec!["备份"]);
+        fx.restart();
+        fx.h.list();
+        assert_eq!(restored(&fx), 1, "恢复后应写回主文件，重启不再提示");
+        assert_eq!(fx.items(&lib)["a.png"].tags, vec!["备份"]);
+    }
+
+    #[test]
+    fn worker_keeps_serving_after_a_panic_and_writes_edits() {
+        let fx = Fx::new();
+        let lib = fx.dir("lib");
+        let id = fx.img("lib/a.png", b"a");
+        fx.h.add(AddPath::Abs(lib.clone())).unwrap();
+        fx.tag(&[id], &["甲"]);
+        fx.h.send(Msg::Panic);
+        // panic 之后尽力写出未写的改动，并继续处理命令。
+        assert_eq!(fx.tags_of(id), vec!["甲"]);
+        assert_eq!(fx.items(&lib)["a.png"].tags, vec!["甲"]);
+        assert_eq!(fx.tag(&[id], &["乙"]).done, 1);
+        fx.h.flush(SEC2);
+        assert_eq!(fx.items(&lib)["a.png"].tags, vec!["甲", "乙"]);
+    }
+
+    #[test]
+    fn unreadable_library_list_is_kept_not_overwritten() {
+        let mut fx = Fx::new();
+        // 等第一个工作线程读完清单（它会写出一份空清单），再把清单弄坏。
+        fx.h.list();
+        let cfg = fx.base.join("config");
+        fs::create_dir_all(&cfg).unwrap();
+        fs::write(cfg.join("libraries.json"), "{ 坏了").unwrap();
+        fx.restart();
+        assert!(fx.h.list().is_empty());
+        let kept: Vec<String> = fs::read_dir(&cfg)
+            .unwrap()
+            .filter_map(|e| {
+                let e = e.ok()?;
+                let body = fs::read_to_string(e.path()).ok()?;
+                (body == "{ 坏了").then(|| e.file_name().to_string_lossy().into_owned())
+            })
+            .collect();
+        assert_eq!(kept.len(), 1, "读不出的清单应留底，不被空清单盖掉");
+    }
+
+    /// 补指纹时每个文件要算 `0` 这么久的替身磁盘（慢网盘、移动硬盘）。
+    struct SlowDisk(Duration);
+
+    use crate::library::follow::Disk;
+
+    impl Disk for SlowDisk {
+        fn stat(&self, p: &std::path::Path) -> Option<(u64, i64)> {
+            crate::library::recover::RealDisk.stat(p)
+        }
+        fn hash(&self, p: &std::path::Path) -> Option<[u8; 16]> {
+            std::thread::sleep(self.0);
+            crate::library::recover::RealDisk.hash(p)
+        }
+    }
+
+    /// 一个补指纹很慢的真实工作线程（自己的配置目录）。
+    fn slow_handle(fx: &Fx, per_file: Duration) -> Handle {
+        let mut w = crate::library::state::Worker::new(
+            fx.base.join("config-slow"),
+            fx.base.join("home"),
+            Vec::new(),
+            fx.registry.clone(),
+            true,
+            Box::new(|_| {}),
+        );
+        w.fp_disk = Box::new(SlowDisk(per_file));
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || run(w, rx));
+        Handle {
+            inner: Inner::Chan(tx),
+        }
+    }
+
+    #[test]
+    fn flush_and_commands_are_served_while_many_fingerprints_are_pending() {
+        let fx = Fx::new();
+        let lib = fx.dir("lib");
+        let ids: Vec<FileId> = (0..20)
+            .map(|i| fx.img(&format!("lib/{i}.png"), format!("img{i}").as_bytes()))
+            .collect();
+        let h = slow_handle(&fx, Duration::from_millis(150));
+        h.add(AddPath::Abs(lib.clone())).unwrap();
+        // 20 个待补指纹，一共要 3 秒。
+        h.edit(
+            ids.clone(),
+            EditOp::Tags {
+                add: vec!["甲".into()],
+                remove: vec![],
+            },
+        );
+        let start = Instant::now();
+        assert!(h.get(ids[0]).is_some());
+        assert!(
+            start.elapsed() < Duration::from_millis(600),
+            "查询被补指纹卡住"
+        );
+        h.edit(vec![ids[0]], EditOp::Rating(Some(5)));
+        assert!(
+            start.elapsed() < Duration::from_millis(900),
+            "改动被补指纹卡住"
+        );
+        // 退出时的 Flush：先写用户的改动（之后才在期限的一半内补指纹）。
+        let fh = h.clone();
+        let t = std::thread::spawn(move || fh.flush(SEC2));
+        let main = lib.join(".glance").join(store::FILE);
+        let sent = Instant::now();
+        let mut written = false;
+        while sent.elapsed() < Duration::from_millis(600) {
+            let rated = fs::read(&main)
+                .ok()
+                .and_then(|b| store::parse(&b).ok())
+                .is_some_and(|d| d.items.get("0.png").is_some_and(|r| r.rating == Some(5)));
+            if rated {
+                written = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(written, "退出写盘被补指纹卡住");
+        t.join().unwrap();
+        let items = store::parse(&fs::read(&main).unwrap()).unwrap().items;
+        assert_eq!(items["19.png"].tags, vec!["甲"]);
+    }
+
+    #[test]
+    fn pending_edits_are_written_before_a_long_fingerprint_starts() {
+        let fx = Fx::new();
+        let lib = fx.dir("lib");
+        let id = fx.img("lib/a.png", b"a");
+        let h = slow_handle(&fx, Duration::from_secs(3));
+        h.add(AddPath::Abs(lib.clone())).unwrap();
+        h.edit(
+            vec![id],
+            EditOp::Tags {
+                add: vec!["角色".into()],
+                remove: vec![],
+            },
+        );
+        let main = lib.join(".glance").join(store::FILE);
+        let start = Instant::now();
+        let mut written = false;
+        while start.elapsed() < Duration::from_millis(800) {
+            if fs::read_to_string(&main).is_ok_and(|s| s.contains("角色")) {
+                written = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(written, "开始补一个很慢的指纹之前应先把改动写出");
     }
 
     fn hint(fx: &Fx, hints: Vec<FsHint>) {

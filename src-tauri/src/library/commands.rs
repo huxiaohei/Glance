@@ -46,12 +46,19 @@ fn resolve_target(sessions: &Sessions, target: AddTarget) -> Result<PathBuf, Lib
     }
 }
 
-/// 把快照记进撤销日志。`extend` 仍是当前的标注记录时追加到那一条；
+/// 把快照记进撤销日志。`extend` 仍是当前的标注记录时追加到那一条（那一条已含这份快照时不重复追加）；
 /// 这次没有改动而 `extend` 仍是当前的标注记录时沿用它（加标签弹层合成一步撤销靠它）。
 pub(crate) fn remember(undo: &UndoLog, snapshot: Option<u64>, extend: Option<u64>) -> Option<u64> {
     let Some(n) = snapshot else {
         return extend.filter(|t| undo.is_current(*t, OpKind::Annotate));
     };
+    if let Some(token) = extend
+        && undo
+            .current_steps(token, OpKind::Annotate)
+            .is_some_and(|steps| steps.contains(&Step::Annot(n)))
+    {
+        return Some(token);
+    }
     if let Some(token) = extend
         && undo.extend_kind(token, OpKind::Annotate, vec![Step::Annot(n)])
     {
@@ -117,9 +124,29 @@ pub fn annot_tags(
     library: State<'_, Handle>,
     undo: State<'_, UndoLog>,
 ) -> WithToken<EditResult> {
+    tags_with(&library, &undo, ids, add, remove, extend)
+}
+
+/// `annot_tags` 的主体（不依赖 Tauri 状态，测试直接调）。
+fn tags_with(
+    library: &Handle,
+    undo: &UndoLog,
+    ids: Vec<u32>,
+    add: Vec<String>,
+    remove: Vec<String>,
+    extend: Option<u64>,
+) -> WithToken<EditResult> {
     let ids = ids.into_iter().map(FileId).collect();
-    let result = library.edit(ids, EditOp::Tags { add, remove });
-    let token = remember(&undo, result.snapshot, extend);
+    // 接在弹层的撤销记录上时，这次的旧值并进那条记录的快照：一条记录只对应一份快照，
+    // 改动再多也不会因为快照只留 4 份而撤销不全。
+    let into = extend
+        .and_then(|t| undo.current_steps(t, OpKind::Annotate))
+        .and_then(|steps| match steps.as_slice() {
+            [Step::Annot(n)] => Some(*n),
+            _ => None,
+        });
+    let result = library.edit_into(ids, EditOp::Tags { add, remove }, into);
+    let token = remember(undo, result.snapshot, extend);
     WithToken { token, result }
 }
 
@@ -284,6 +311,42 @@ mod tests {
         assert_ne!(t2, fs_token);
         let e = undo.take().unwrap();
         assert_eq!((e.kind, e.steps), (OpKind::Annotate, vec![Step::Annot(2)]));
+    }
+
+    /// 按 `run_undo` 的做法倒序还原当前记录里的快照。
+    fn undo_now(fx: &Fx, undo: &UndoLog) {
+        let e = undo.take().unwrap();
+        for s in e.steps.iter().rev() {
+            if let Step::Annot(n) = s {
+                fx.h.undo_annot(*n).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn popover_with_many_edits_undoes_to_state_before_opening() {
+        let fx = Fx::new();
+        let lib = fx.dir("lib");
+        let id = fx.img("lib/a.png", b"a");
+        fx.h.add(AddPath::Abs(lib)).unwrap();
+        let undo = UndoLog::default();
+        let t = |add: &[&str], remove: &[&str], extend| {
+            let v = |x: &[&str]| x.iter().map(|s| s.to_string()).collect();
+            tags_with(&fx.h, &undo, vec![id.0], v(add), v(remove), extend).token
+        };
+        t(&["底"], &[], None);
+        // 弹层：连续 6 次改动，后几次接在第一次的撤销记录上。
+        let mut token = t(&["t0"], &[], None);
+        for i in 1..6 {
+            let name = format!("t{i}");
+            let next = t(&[&name], &["底"][..(i % 2)], token);
+            assert_eq!(next, token);
+            token = next;
+        }
+        // 没有改动、extend 仍是当前记录：沿用同一个号。
+        assert_eq!(t(&["t5"], &[], token), token);
+        undo_now(&fx, &undo);
+        assert_eq!(fx.tags_of(id), vec!["底"]);
     }
 
     #[test]

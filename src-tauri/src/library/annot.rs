@@ -97,7 +97,14 @@ impl Worker {
         out
     }
 
+    #[cfg(test)]
     pub fn edit(&mut self, ids: &[FileId], op: &EditOp) -> EditResult {
+        self.edit_into(ids, op, None)
+    }
+
+    /// 同 `edit`；`into` 是仍在的、不含移除素材库的快照时，把这次的旧值并进它（已有的键保留
+    /// 第一次的旧值），并把它挪到最新，返回它的号；否则另记一份快照。
+    pub fn edit_into(&mut self, ids: &[FileId], op: &EditOp, into: Option<u64>) -> EditResult {
         let mut res = EditResult::default();
         let Some(op) = prepare(op) else {
             return res;
@@ -136,7 +143,12 @@ impl Worker {
         }
         let keys: Vec<(LibraryId, String)> =
             records.iter().map(|(l, k, _)| (*l, k.clone())).collect();
-        res.snapshot = Some(self.push_snap(records, None));
+        res.snapshot = Some(
+            match into.and_then(|n| self.merge_snap(n, records.clone())) {
+                Some(n) => n,
+                None => self.push_snap(records, None),
+            },
+        );
         self.touched(&keys, matches!(op, Op::Tags { .. }));
         res
     }
@@ -272,6 +284,26 @@ impl Worker {
                 depth: k.len() as u32 - 1,
             })
             .collect()
+    }
+
+    /// 把 `records` 并进快照 `n`（快照里已有的键不动），并挪到最新；快照不在或含移除素材库时 `None`。
+    fn merge_snap(
+        &mut self,
+        n: u64,
+        records: Vec<(LibraryId, String, Option<Record>)>,
+    ) -> Option<u64> {
+        let pos = self
+            .snaps
+            .iter()
+            .position(|s| s.n == n && s.removed.is_none())?;
+        let mut snap = self.snaps.remove(pos)?;
+        for (id, key, old) in records {
+            if !snap.records.iter().any(|(l, k, _)| *l == id && *k == key) {
+                snap.records.push((id, key, old));
+            }
+        }
+        self.snaps.push_back(snap);
+        Some(n)
     }
 
     /// 原样写回快照里的键（`t` 取现在）；快照已不在、或一个键也还原不了时返回 `Err(())`。
