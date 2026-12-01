@@ -34,7 +34,17 @@ pub fn load_list(config_dir: &Path) -> Result<ListFile, ErrCode> {
 }
 
 fn rel_ok(rel: &str) -> bool {
-    rel.is_empty() || (store::valid_key(rel) && rel.split('/').next() != Some(GLANCE_DIR))
+    if rel.is_empty() {
+        return true;
+    }
+    if !store::valid_key(rel) || rel.contains(':') {
+        return false;
+    }
+    // Windows 会把 `.glance.`、`.glance ` 当成 `.glance`；大小写在 macOS 与 Windows 上也不分。
+    let first = rel.split('/').next().unwrap_or("");
+    !first
+        .trim_end_matches(['.', ' '])
+        .eq_ignore_ascii_case(GLANCE_DIR)
 }
 
 pub fn collect_target(
@@ -209,6 +219,16 @@ mod tests {
         }
         assert_eq!(
             collect_target(&l, true, Some("nope"), "").unwrap_err(),
+            ErrCode::BadTarget
+        );
+    }
+
+    #[test]
+    fn inbox_named_glance_rejected() {
+        let (_t, _r, mut l) = setup();
+        l.inbox = ".glance".into();
+        assert_eq!(
+            collect_target(&l, true, None, "").unwrap_err(),
             ErrCode::BadTarget
         );
     }
