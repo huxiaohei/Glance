@@ -1,6 +1,7 @@
 {
   "bundle": {
     "macOS": {
+      "signingIdentity": "-",
       "files": {
         "Resources/zh-Hans.lproj/ServicesMenu.strings": "macos/zh-Hans.lproj/ServicesMenu.strings"
       }
