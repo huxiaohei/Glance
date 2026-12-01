@@ -48,7 +48,14 @@ async function rebuildMenu() {
 }
 
 /** 安装、启动、浏览器启动时：连一次 Glance 并重建菜单。 */
-async function refresh() {
+let refreshing: Promise<void> | null = null;
+function refresh(): Promise<void> {
+  // onInstalled、onStartup 与顶层调用常同时到达：合并成一次
+  refreshing ??= doRefresh().finally(() => (refreshing = null));
+  return refreshing;
+}
+
+async function doRefresh() {
   try {
     if (current && !current.closed) await sayHello(current);
     else await client();
@@ -89,15 +96,15 @@ chrome.contextMenus.onClicked.addListener((info, tab) => {
       { id: tabId, frameId: info.frameId ?? 0 },
       deps,
     );
-  })();
+  })().catch(() => undefined);
 });
 
-async function collectBatch(m: CollectMsg, tabId: number): Promise<CollectReply> {
+async function collectBatch(m: CollectMsg, tabId: number, frameId: number): Promise<CollectReply> {
   const out: CollectReply = { saved: 0, exists: 0, failed: 0 };
   for (const it of m.items) {
     const r = await collectOne(
       { src: it.src, pageUrl: m.pageUrl, title: m.title, target: m.target, group: m.group, ...(it.shot ? { shot: it.shot } : {}) },
-      { id: tabId },
+      { id: tabId, frameId },
       deps,
       { silent: m.items.length > 1 },
     );
@@ -108,19 +115,37 @@ async function collectBatch(m: CollectMsg, tabId: number): Promise<CollectReply>
   return out;
 }
 
+const isStr = (x: unknown): x is string => typeof x === "string";
+const isTarget = (t: any): t is Target =>
+  !!t && (t.lib === null || isStr(t.lib)) && isStr(t.rel);
+const validCollect = (m: any): m is CollectMsg =>
+  Array.isArray(m.items) &&
+  m.items.every((i: any) => i && isStr(i.src) && (i.shot === undefined || isStr(i.shot))) &&
+  isTarget(m.target) &&
+  isStr(m.group) &&
+  isStr(m.pageUrl) &&
+  isStr(m.title);
+
 chrome.runtime.onMessage.addListener((m: PageToBackground, sender, sendResponse) => {
-  const tabId = (sender as { tab?: { id?: number } }).tab?.id;
+  const s = sender as { tab?: { id?: number }; frameId?: number };
+  const tabId = s.tab?.id;
   switch (m?.type) {
     case "glance:collect":
-      if (tabId === undefined) return;
-      void collectBatch(m, tabId).then(sendResponse);
+      if (tabId === undefined || !validCollect(m)) return;
+      void collectBatch(m, tabId, s.frameId ?? 0)
+        .catch(() => ({ saved: 0, exists: 0, failed: m.items.length }))
+        .then(sendResponse);
       return true;
     case "glance:state":
       void getState().then((s) => sendResponse({ hello: s.hello, recent: s.recent, tags: s.tags } satisfies StateReply));
       return true;
     case "glance:dirs": {
       const d = m as DirsMsg;
-      void client().then((c) => c.dirs(d.lib, d.rel)).then(sendResponse);
+      if (!isStr(d.lib) || !isStr(d.rel)) return;
+      void client()
+        .then((c) => c.dirs(d.lib, d.rel))
+        .catch(() => ({ ok: false, code: "disconnected" }))
+        .then(sendResponse);
       return true;
     }
   }

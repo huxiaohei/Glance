@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { fetchImage, MAX_BYTES } from "./fetchImage";
+import { fetchImage } from "./fetchImage";
 import { stubChrome } from "./chromeStub";
 
 let h: ReturnType<typeof stubChrome>;
@@ -63,13 +63,36 @@ describe("fetchImage", () => {
     await expect(fetchImage("blob:x", 1, 0)).rejects.toMatchObject({ code: "fetchFailed" });
   });
 
-  it("over 100 MiB -> tooLarge (declared length, actual length, page data)", async () => {
+  it("over the cap -> tooLarge (declared length, page data)", async () => {
     vi.stubGlobal(
       "fetch",
-      vi.fn(async () => new Response("x", { headers: { "content-length": String(MAX_BYTES + 1) } })),
+      vi.fn(async () => new Response("x", { headers: { "content-length": "11" } })),
     );
-    await expect(fetchImage("https://a/b.png", 1, 0)).rejects.toMatchObject({ code: "tooLarge" });
-    h.pageReply.current = () => ({ ok: true, data: "A".repeat(Math.ceil(((MAX_BYTES + 100) / 3) * 4)) });
-    await expect(fetchImage("blob:x", 1, 0)).rejects.toMatchObject({ code: "tooLarge" });
+    await expect(fetchImage("https://a/b.png", 1, 0, 10)).rejects.toMatchObject({ code: "tooLarge" });
+    h.pageReply.current = () => ({ ok: true, data: b64(new Array(100).fill(1)) });
+    await expect(fetchImage("blob:x", 1, 0, 10)).rejects.toMatchObject({ code: "tooLarge" });
+  });
+
+  it("no Content-Length: stops reading and cancels the stream once over the cap", async () => {
+    let pulled = 0;
+    let cancelled = false;
+    const stream = new ReadableStream<Uint8Array>({
+      pull(c) {
+        pulled++;
+        c.enqueue(new Uint8Array(4));
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(stream)));
+    await expect(fetchImage("https://a/b.png", 1, 0, 10)).rejects.toMatchObject({ code: "tooLarge" });
+    expect(cancelled).toBe(true);
+    expect(pulled).toBeLessThan(10);
+  });
+
+  it("streamed body within the cap is concatenated", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(new Uint8Array([1, 2, 3, 4, 5]))));
+    expect([...(await fetchImage("https://a/b.png", 1, 0, 10))]).toEqual([1, 2, 3, 4, 5]);
   });
 });

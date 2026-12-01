@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Hello } from "../shared/proto";
-import { buildMenu } from "./menu";
+import { applyMenu, buildMenu } from "./menu";
 
 const msg = (k: string, s?: string) => (s ? `${k}:${s}` : k);
 const hello = (libs: Hello["libs"]): Hello => ({ v: 1, min: 1, app: "1", libs, inbox: "Inbox" });
@@ -47,5 +47,29 @@ describe("buildMenu", () => {
     const recent = [0, 1, 2, 3].map((i) => ({ lib: "u1", rel: `d${i}` }));
     const m = buildMenu(hello([lib]), recent, msg);
     expect(m.filter((i) => i.id.startsWith("glance:recent:")).length).toBe(3);
+  });
+});
+
+describe("applyMenu", () => {
+  it("serializes concurrent calls: one set of items remains", async () => {
+    const live = new Map<string, any>();
+    (globalThis as any).chrome = {
+      runtime: { lastError: undefined },
+      contextMenus: {
+        removeAll: async () => {
+          await new Promise((r) => setTimeout(r, 5));
+          live.clear();
+        },
+        create: (p: any, cb?: () => void) => {
+          if (live.has(p.id)) (globalThis as any).chrome.runtime.lastError = { message: "dup" };
+          live.set(p.id, p);
+          cb?.();
+        },
+      },
+    };
+    const items = buildMenu(null, [], msg);
+    await Promise.all([applyMenu(items), applyMenu(items)]);
+    expect(live.size).toBe(2);
+    expect((globalThis as any).chrome.runtime.lastError).toBeUndefined();
   });
 });

@@ -10,8 +10,8 @@ function fromBase64(b: string): Uint8Array {
   return out;
 }
 
-function checked(bytes: Uint8Array): Uint8Array {
-  if (bytes.length > MAX_BYTES) throw new CodedError("tooLarge");
+function checked(bytes: Uint8Array, max = MAX_BYTES): Uint8Array {
+  if (bytes.length > max) throw new CodedError("tooLarge");
   return bytes;
 }
 
@@ -29,7 +29,7 @@ function decodeDataUrl(src: string): Uint8Array {
   }
 }
 
-async function viaPage(src: string, tabId: number, frameId: number): Promise<Uint8Array> {
+async function viaPage(src: string, tabId: number, frameId: number, max: number): Promise<Uint8Array> {
   let r: FetchReply | undefined;
   try {
     const msg: FetchMsg = { type: "glance:fetch", url: src };
@@ -39,31 +39,53 @@ async function viaPage(src: string, tabId: number, frameId: number): Promise<Uin
   }
   if (!r || !r.ok || typeof r.data !== "string") throw new CodedError("fetchFailed");
   // base64 解码前先按长度估算，免得为超限的数据白分配内存
-  if ((r.data.length / 4) * 3 > MAX_BYTES + 3) throw new CodedError("tooLarge");
+  if ((r.data.length / 4) * 3 > max + 3) throw new CodedError("tooLarge");
   try {
-    return checked(fromBase64(r.data));
+    return checked(fromBase64(r.data), max);
   } catch (e) {
     if (e instanceof CodedError) throw e;
     throw new CodedError("fetchFailed");
   }
 }
 
+/** 按流读取，累计超过上限立刻取消并报 tooLarge，不先把整个响应读进内存。 */
+async function readCapped(res: Response, max: number): Promise<Uint8Array> {
+  if (!res.body) return checked(new Uint8Array(await res.arrayBuffer()), max);
+  const reader = res.body.getReader();
+  const parts: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.length;
+    if (total > max) {
+      await reader.cancel().catch(() => {});
+      throw new CodedError("tooLarge");
+    }
+    parts.push(value);
+  }
+  const out = new Uint8Array(total);
+  let o = 0;
+  for (const p of parts) (out.set(p, o), (o += p.length));
+  return out;
+}
+
 /**
  * 取图：`data:` 直接解码；`blob:` 交页面脚本；其余先用后台带 cookie 的 `fetch`，
  * 失败（含非 2xx）再请页面脚本取。都失败抛 `fetchFailed`，超过 100 MiB 抛 `tooLarge`。
  */
-export async function fetchImage(src: string, tabId: number, frameId: number): Promise<Uint8Array> {
+export async function fetchImage(src: string, tabId: number, frameId: number, max = MAX_BYTES): Promise<Uint8Array> {
   if (src.startsWith("data:")) return decodeDataUrl(src);
-  if (src.startsWith("blob:")) return viaPage(src, tabId, frameId);
+  if (src.startsWith("blob:")) return viaPage(src, tabId, frameId, max);
   try {
     const res = await fetch(src, { credentials: "include" });
     if (res.ok) {
       const len = Number(res.headers.get("content-length"));
-      if (Number.isFinite(len) && len > MAX_BYTES) throw new CodedError("tooLarge");
-      return checked(new Uint8Array(await res.arrayBuffer()));
+      if (Number.isFinite(len) && len > max) throw new CodedError("tooLarge");
+      return await readCapped(res, max);
     }
   } catch (e) {
     if (e instanceof CodedError) throw e;
   }
-  return viaPage(src, tabId, frameId);
+  return viaPage(src, tabId, frameId, max);
 }

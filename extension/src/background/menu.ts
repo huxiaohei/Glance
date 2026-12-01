@@ -24,8 +24,16 @@ export function buildMenu(hello: Hello | null, recent: Target[], msg: (k: string
   return items;
 }
 
-/** 重建右键菜单。 */
-export async function applyMenu(items: MenuItem[]): Promise<void> {
-  await chrome.contextMenus.removeAll();
-  for (const it of items) chrome.contextMenus.create(it);
+let chain: Promise<unknown> = Promise.resolve();
+
+/** 重建右键菜单。调用串行执行，避免 removeAll 与 create 交错造成重复 id。 */
+export function applyMenu(items: MenuItem[]): Promise<void> {
+  const run = chain.then(async () => {
+    await chrome.contextMenus.removeAll();
+    for (const it of items) {
+      chrome.contextMenus.create(it, () => void chrome.runtime.lastError);
+    }
+  });
+  chain = run.catch(() => undefined);
+  return run;
 }
