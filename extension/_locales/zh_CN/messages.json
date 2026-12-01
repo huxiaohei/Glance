@@ -1,0 +1,65 @@
+{
+  "extName": {
+    "message": "Glance 收集器"
+  },
+  "extDesc": {
+    "message": "把网页上的图片收进 Glance 素材库"
+  },
+  "err_noLibrary": {
+    "message": "还没有素材库，请先在 Glance 里设一个"
+  },
+  "err_libraryOffline": {
+    "message": "这个素材库现在不在线"
+  },
+  "err_libraryReadOnly": {
+    "message": "这个素材库是只读的"
+  },
+  "err_badTarget": {
+    "message": "目标位置已失效，请重新选择"
+  },
+  "err_tooLarge": {
+    "message": "图片太大（超过 100 MB）"
+  },
+  "err_unsupported": {
+    "message": "不支持这种图片格式"
+  },
+  "err_empty": {
+    "message": "图片是空的"
+  },
+  "err_writeFailed": {
+    "message": "写入失败"
+  },
+  "err_diskFull": {
+    "message": "磁盘空间不足"
+  },
+  "err_denied": {
+    "message": "没有写入权限"
+  },
+  "err_version": {
+    "message": "Glance 与扩展版本不匹配，请更新"
+  },
+  "err_queueFailed": {
+    "message": "没能记下待登记的标注"
+  },
+  "err_unknownRequest": {
+    "message": "Glance 不认识这个请求，请更新 Glance"
+  },
+  "err_badRequest": {
+    "message": "请求格式不对"
+  },
+  "err_sequence": {
+    "message": "传输顺序出错，请重试"
+  },
+  "err_disconnected": {
+    "message": "与 Glance 的连接断开了"
+  },
+  "err_noHost": {
+    "message": "连不上 Glance，请确认已安装并运行过一次"
+  },
+  "err_fetchFailed": {
+    "message": "这张图读不到，试试截取选区"
+  },
+  "err_unknown": {
+    "message": "收集失败"
+  }
+}

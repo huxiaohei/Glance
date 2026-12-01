@@ -1,0 +1,65 @@
+{
+  "extName": {
+    "message": "Glance Collector"
+  },
+  "extDesc": {
+    "message": "Collect images from web pages into your Glance library"
+  },
+  "err_noLibrary": {
+    "message": "No library yet. Set one up in Glance first"
+  },
+  "err_libraryOffline": {
+    "message": "This library is offline"
+  },
+  "err_libraryReadOnly": {
+    "message": "This library is read-only"
+  },
+  "err_badTarget": {
+    "message": "The target is no longer valid. Pick another"
+  },
+  "err_tooLarge": {
+    "message": "Image is too large (over 100 MB)"
+  },
+  "err_unsupported": {
+    "message": "Unsupported image format"
+  },
+  "err_empty": {
+    "message": "The image is empty"
+  },
+  "err_writeFailed": {
+    "message": "Could not write the file"
+  },
+  "err_diskFull": {
+    "message": "Not enough disk space"
+  },
+  "err_denied": {
+    "message": "Permission denied"
+  },
+  "err_version": {
+    "message": "Glance and the extension versions do not match. Please update"
+  },
+  "err_queueFailed": {
+    "message": "Could not record the pending annotations"
+  },
+  "err_unknownRequest": {
+    "message": "Glance does not know this request. Please update Glance"
+  },
+  "err_badRequest": {
+    "message": "Malformed request"
+  },
+  "err_sequence": {
+    "message": "Transfer out of order. Try again"
+  },
+  "err_disconnected": {
+    "message": "Connection to Glance was lost"
+  },
+  "err_noHost": {
+    "message": "Cannot reach Glance. Make sure it is installed and has been run once"
+  },
+  "err_fetchFailed": {
+    "message": "Cannot read this image. Try capturing a region"
+  },
+  "err_unknown": {
+    "message": "Collecting failed"
+  }
+}
