@@ -223,6 +223,38 @@ pub fn load(dir: &Path) -> Loaded {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Probe {
+    Writable,
+    ReadOnly,
+}
+
+/// 同 `load` 的判断，但不改名、不写：收件进程用它决定能不能收。
+/// 全新、读得出的主文件或备份算可写；更新的 `format` 或主文件与备份都读不出算只读。
+pub fn probe(dir: &Path) -> Probe {
+    let mut main_missing = false;
+    match read_one(&dir.join(FILE)) {
+        Read::Missing => main_missing = true,
+        Read::Doc(_, _, false) => return Probe::Writable,
+        Read::Doc(_, _, true) => return Probe::ReadOnly,
+        Read::Bad | Read::Io => {}
+    }
+    let mut any_backup = false;
+    for n in 1..=BACKUPS {
+        match read_one(&backup_path(dir, n)) {
+            Read::Doc(_, _, false) => return Probe::Writable,
+            Read::Doc(_, _, true) => return Probe::ReadOnly,
+            Read::Missing => {}
+            _ => any_backup = true,
+        }
+    }
+    if main_missing && !any_backup {
+        Probe::Writable
+    } else {
+        Probe::ReadOnly
+    }
+}
+
 fn rename_if_exists(from: &Path, to: &Path) -> io::Result<()> {
     match fs::rename(from, to) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
@@ -738,6 +770,23 @@ mod tests {
             median(loads.clone()),
             loads
         );
+    }
+
+    #[test]
+    fn probe_matches_load_without_side_effects() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join(".glance");
+        assert_eq!(probe(&dir), Probe::Writable);
+        fs::create_dir(&dir).unwrap();
+        assert_eq!(probe(&dir), Probe::Writable);
+        fs::write(dir.join(FILE), "{broken").unwrap();
+        assert_eq!(probe(&dir), Probe::ReadOnly);
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        fs::write(backup_path(&dir, 2), to_json(&doc("u", Items::new()))).unwrap();
+        assert_eq!(probe(&dir), Probe::Writable);
+        assert_eq!(fs::read(dir.join(FILE)).unwrap(), b"{broken");
+        fs::write(dir.join(FILE), r#"{"format":99,"uid":"u","items":{}}"#).unwrap();
+        assert_eq!(probe(&dir), Probe::ReadOnly);
     }
 
     #[test]

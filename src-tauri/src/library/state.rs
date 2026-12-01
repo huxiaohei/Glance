@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 const DEBOUNCE: Duration = Duration::from_millis(1000);
 const CHECK_EVERY: Duration = Duration::from_secs(60);
 pub(super) const SNAPSHOTS: usize = 4;
-pub(super) const GLANCE_DIR: &str = ".glance";
+pub(crate) const GLANCE_DIR: &str = ".glance";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum LibState {
@@ -113,7 +113,7 @@ pub(super) fn key_path(root: &Path, key: &str) -> PathBuf {
     p
 }
 
-pub(super) fn lib_name(root: &Path) -> String {
+pub(crate) fn lib_name(root: &Path) -> String {
     root.file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| root.to_string_lossy().into_owned())
