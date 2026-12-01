@@ -3,7 +3,7 @@ import { act, fireEvent, render } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { annotNote, annotRating, annotTags, libraryAdd, tagsList } from "../../ipc/api";
 import type { AnnotFull } from "../../ipc/types";
-import { t } from "../../i18n";
+import { setLanguage, t } from "../../i18n";
 import { useAnnots } from "../../stores/annots";
 import { useCatalog } from "../../stores/catalog";
 import { useLibrary } from "../../stores/library";
@@ -65,6 +65,16 @@ describe("AnnotGroup", () => {
     expect(libraryAdd).toHaveBeenCalledWith({ kind: "root" });
   });
 
+  it("英文界面星星的说明按单复数", () => {
+    setLanguage("en");
+    try {
+      const { container } = render(<AnnotGroup id={1} full={full()} />);
+      expect(stars(container).map((s) => s.getAttribute("aria-label")).slice(0, 2)).toEqual(["1 star", "2 stars"]);
+    } finally {
+      setLanguage("system");
+    }
+  });
+
   it("点星星设置，点当前星级清除", async () => {
     const { container } = render(<AnnotGroup id={1} full={full()} />);
     await act(async () => void fireEvent.click(stars(container)[1]));
@@ -115,6 +125,33 @@ describe("AnnotGroup", () => {
     await act(async () => unmount());
     expect(annotNote).toHaveBeenCalledTimes(1);
     expect(annotNote).toHaveBeenCalledWith(1, "改了");
+  });
+
+  it("完整标注到达前备注只读，到达后可编辑并显示原文", () => {
+    const { container, rerender } = render(<AnnotGroup id={1} full={null} />);
+    expect(note(container).readOnly).toBe(true);
+    rerender(<AnnotGroup id={1} full={full()} />);
+    expect(note(container).readOnly).toBe(false);
+    expect(note(container).value).toBe("冷蓝主光");
+  });
+
+  it("应答到达前的输入不会盖掉已有备注", async () => {
+    const { container, rerender } = render(<AnnotGroup id={1} full={null} />);
+    act(() => void fireEvent.focus(note(container)));
+    act(() => void fireEvent.change(note(container), { target: { value: "x" } }));
+    rerender(<AnnotGroup id={1} full={full()} />);
+    await act(async () => void fireEvent.blur(note(container)));
+    expect(annotNote).not.toHaveBeenCalled();
+    expect(note(container).value).toBe("冷蓝主光");
+  });
+
+  it("编辑中外部改了备注、没改动就失焦：显示新的备注", async () => {
+    const { container, rerender } = render(<AnnotGroup id={1} full={full()} />);
+    act(() => void fireEvent.focus(note(container)));
+    rerender(<AnnotGroup id={1} full={full({ note: "撤销回来的" })} />);
+    await act(async () => void fireEvent.blur(note(container)));
+    expect(note(container).value).toBe("撤销回来的");
+    expect(annotNote).not.toHaveBeenCalled();
   });
 
   it("请求聚焦标签输入时聚焦并清掉请求", () => {

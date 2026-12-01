@@ -67,7 +67,7 @@ export async function setRating(ids: FileId[], rating: number | null): Promise<v
   if (ids.length === 0) return;
   const r = await send(() => annotRating(ids, rating));
   if (!r) return;
-  const base = rating === null ? t("annot.ratingCleared") : t("annot.rated", { n: rating });
+  const base = rating === null ? t("annot.ratingCleared") : t(rating === 1 ? "annot.rated.one" : "annot.rated", { n: rating });
   const actions: ToastAction[] = r.done > 0 && r.token !== null ? [{ label: t("fs.undo"), run: () => void undoLast() }] : [];
   reportSkipped(r, ids.length, base, actions);
 }

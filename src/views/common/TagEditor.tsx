@@ -5,7 +5,6 @@ import { t } from "../../i18n";
 import { tagKey } from "../../lib/tagSuggest";
 import { tagStates } from "../../lib/tagTriState";
 import { useAnnots } from "../../stores/annots";
-import { useTagEditor } from "../../stores/tagEditor";
 import TagInput from "./TagInput";
 import "./tags.css";
 
@@ -48,10 +47,8 @@ export default function TagEditor({ ids, anchor, onClose }: Props) {
     const s = session.current;
     s.queue = s.queue.then(async () => {
       const token = await work(s.token ?? undefined);
-      if (token !== null) {
-        s.token = token;
-        useTagEditor.getState().setToken(token);
-      }
+      // 撤销号只留在这次打开的弹层里（关掉后迟到的应答不碰仓库里新打开的弹层）
+      if (token !== null) s.token = token;
     });
   };
   const add = (name: string) => {

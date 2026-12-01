@@ -11,15 +11,19 @@ import { useInLibrary } from "./useAnnotFull";
 /** 备注最长字数（与后端一致）。 */
 const MAX_NOTE = 2000;
 
-/** 备注：多行输入，失焦时提交一次（没改不提交），Esc 放弃本次修改；编辑中卸载（关掉面板、切图）时也提交。 */
-function NoteBox({ id, note }: { id: FileId; note: string }) {
+/**
+ * 备注：多行输入，失焦时提交一次（没改不提交），Esc 放弃本次修改；编辑中卸载（关掉面板、切图）时也提交。
+ * `ready` 为假（annot_get 的应答还没到，不知道已有的备注）时只读，免得提交时盖掉已有备注。
+ */
+function NoteBox({ id, note, ready }: { id: FileId; note: string; ready: boolean }) {
   const [draft, setDraft] = useState(note);
   const st = useRef({ editing: false, dirty: false, draft: note, orig: note });
-  // 不在编辑时跟随外部的变化（应答到达、撤销）
+  // 没在改时跟随外部的变化（应答到达、撤销）
   useEffect(() => {
-    st.current.orig = note;
-    if (!st.current.editing) {
-      st.current.draft = note;
+    const s = st.current;
+    s.orig = note;
+    if (!s.editing || !s.dirty) {
+      s.draft = note;
       setDraft(note);
     }
   }, [note]);
@@ -53,17 +57,23 @@ function NoteBox({ id, note }: { id: FileId; note: string }) {
       placeholder={t("annot.notePlaceholder")}
       aria-label={t("annot.notePlaceholder")}
       rows={3}
+      readOnly={!ready}
       onFocus={() => {
         st.current.editing = true;
       }}
       onChange={(e) => {
+        if (!ready) return;
         st.current.draft = e.target.value;
         st.current.dirty = true;
         setDraft(e.target.value);
       }}
       onBlur={() => {
-        st.current.editing = false;
+        const s = st.current;
+        s.editing = false;
         commit();
+        // 没改动（或已提交）：显示当前的备注，不留编辑期间没跟上的旧文字
+        s.draft = s.orig;
+        setDraft(s.orig);
       }}
       onKeyDown={onKeyDown}
     />
@@ -138,7 +148,7 @@ export default function AnnotGroup({ id, full }: { id: FileId; full: AnnotFull |
             key={n}
             type="button"
             className={`annot-star${rating !== null && n <= rating ? " on" : ""}`}
-            aria-label={t("annot.star", { n })}
+            aria-label={t(n === 1 ? "annot.star.one" : "annot.star", { n })}
             aria-pressed={rating === n}
             onClick={() => void setRating([id], rating === n ? null : n)}
           >
@@ -146,7 +156,7 @@ export default function AnnotGroup({ id, full }: { id: FileId; full: AnnotFull |
           </button>
         ))}
       </div>
-      <NoteBox key={id} id={id} note={full?.note ?? ""} />
+      <NoteBox key={id} id={id} note={full?.note ?? ""} ready={full !== null} />
     </section>
   );
 }

@@ -62,10 +62,21 @@ describe("TagEditor", () => {
     act(() => void fireEvent.keyDown(input(c), { key: "Enter" }));
     await flush();
     expect(annotTags).toHaveBeenNthCalledWith(1, [1, 2], ["新标签"], [], undefined);
-    expect(useTagEditor.getState().open?.token).toBe(7);
     act(() => void fireEvent.click(row(c, "场景")));
     await flush();
     expect(annotTags).toHaveBeenNthCalledWith(2, [1, 2], ["场景"], [], 7);
+  });
+
+  it("关掉后迟到的应答不写进新打开的弹层", async () => {
+    let resolve!: (v: Awaited<ReturnType<typeof annotTags>>) => void;
+    vi.mocked(annotTags).mockReturnValueOnce(new Promise((r) => (resolve = r)));
+    const c = open([1, 2]);
+    act(() => void fireEvent.click(row(c, "场景")));
+    act(() => useTagEditor.getState().close());
+    act(() => useTagEditor.getState().show([2], { x: 5, y: 5 }));
+    await act(async () => resolve({ snapshot: 1, done: 2, notInLibrary: 0, readOnly: 0, token: 7 }));
+    await flush();
+    expect(useTagEditor.getState().open).toEqual({ ids: [2], anchor: { x: 5, y: 5 } });
   });
 
   it("all 点一下从全部去掉", async () => {

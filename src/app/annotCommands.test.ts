@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { annotRating } from "../ipc/api";
-import { t } from "../i18n";
+import { setLanguage, t } from "../i18n";
 import { useCatalog } from "../stores/catalog";
 import { useLibrary } from "../stores/library";
 import { useNav } from "../stores/nav";
@@ -73,6 +73,22 @@ describe("annotCommands", () => {
     const toast = useToast.getState().current!;
     expect(toast.text).toBe(t("annot.rated", { n: 3 }));
     expect(toast.actions?.[0].label).toBe(t("fs.undo"));
+  });
+
+  it("英文界面 1 星用单数", async () => {
+    setLanguage("en");
+    try {
+      useSelection.setState({ ids: new Set([1]), focus: 1, anchor: 1 });
+      run("annot.rate1");
+      await flush();
+      expect(useToast.getState().current!.text).toBe("Rated 1 star");
+      useSelection.setState({ ids: new Set([1]), focus: 1, anchor: 1 });
+      run("annot.rate3");
+      await flush();
+      expect(useToast.getState().current!.text).toBe("Rated 3 stars");
+    } finally {
+      setLanguage("system");
+    }
   });
 
   it("Mod+0 传 null，提示已清除星级", async () => {
