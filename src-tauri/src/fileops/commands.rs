@@ -12,6 +12,8 @@ use super::ops::{self, Conflict};
 use super::undo::{OpKind, Step, UndoLog};
 use crate::catalog::registry::{FileId, Registry};
 use crate::catalog::session::Sessions;
+use crate::library::Handle;
+use crate::library::follow::Change;
 use crate::state::session::SessionStore;
 
 #[derive(Debug, PartialEq, Serialize)]
@@ -98,8 +100,9 @@ pub fn fs_trash(
     registry: State<'_, Arc<Registry>>,
     sessions: State<'_, Sessions>,
     undo: State<'_, UndoLog>,
+    library: State<'_, Handle>,
 ) -> OpReport {
-    run_trash(&registry, &sessions, &undo, &ids)
+    run_trash(&registry, &sessions, &undo, &library, &ids)
 }
 
 #[tauri::command(async)]
@@ -109,8 +112,9 @@ pub fn fs_rename(
     registry: State<'_, Arc<Registry>>,
     sessions: State<'_, Sessions>,
     undo: State<'_, UndoLog>,
+    library: State<'_, Handle>,
 ) -> OpReport {
-    run_rename(&registry, &sessions, &undo, id, &name)
+    run_rename(&registry, &sessions, &undo, &library, id, &name)
 }
 
 #[tauri::command(async)]
@@ -124,12 +128,14 @@ pub fn fs_move(
     sessions: State<'_, Sessions>,
     undo: State<'_, UndoLog>,
     recents: State<'_, RecentTargets>,
+    library: State<'_, Handle>,
 ) -> OpReport {
     let ctx = Ctx {
         registry: &registry,
         sessions: &sessions,
         undo: &undo,
         recents: &recents,
+        library: &library,
     };
     run_transfer(&ctx, OpKind::Move, &ids, &dest, conflict, extend)
 }
@@ -145,12 +151,14 @@ pub fn fs_copy(
     sessions: State<'_, Sessions>,
     undo: State<'_, UndoLog>,
     recents: State<'_, RecentTargets>,
+    library: State<'_, Handle>,
 ) -> OpReport {
     let ctx = Ctx {
         registry: &registry,
         sessions: &sessions,
         undo: &undo,
         recents: &recents,
+        library: &library,
     };
     run_transfer(&ctx, OpKind::Copy, &ids, &dest, conflict, extend)
 }
@@ -175,12 +183,14 @@ pub struct Ctx<'a> {
     pub sessions: &'a Sessions,
     pub undo: &'a UndoLog,
     pub recents: &'a RecentTargets,
+    pub library: &'a Handle,
 }
 
 pub fn run_trash(
     registry: &Registry,
     sessions: &Sessions,
     undo: &UndoLog,
+    library: &Handle,
     ids: &[u32],
 ) -> OpReport {
     let lookup = Lookup::new(registry, ids);
@@ -188,6 +198,7 @@ pub fn run_trash(
     finish(
         sessions,
         undo,
+        library,
         OpKind::Trash,
         &lookup,
         outcome,
@@ -201,6 +212,7 @@ pub fn run_rename(
     registry: &Registry,
     sessions: &Sessions,
     undo: &UndoLog,
+    library: &Handle,
     id: u32,
     name: &str,
 ) -> OpReport {
@@ -212,6 +224,7 @@ pub fn run_rename(
     finish(
         sessions,
         undo,
+        library,
         OpKind::Rename,
         &lookup,
         outcome,
@@ -257,6 +270,7 @@ pub fn run_transfer(
     finish(
         ctx.sessions,
         ctx.undo,
+        ctx.library,
         kind,
         &lookup,
         outcome,
@@ -266,11 +280,7 @@ pub fn run_transfer(
     )
 }
 
-pub fn run_undo(
-    sessions: &Sessions,
-    undo: &UndoLog,
-    library: &crate::library::Handle,
-) -> UndoReport {
+pub fn run_undo(sessions: &Sessions, undo: &UndoLog, library: &Handle) -> UndoReport {
     let Some(entry) = undo.take() else {
         return UndoReport {
             kind: None,
@@ -281,6 +291,8 @@ pub fn run_undo(
     let is_annot = |s: &Step| matches!(s, Step::Annot(_) | Step::LibraryReAdd(_));
     let (annot, files): (Vec<Step>, Vec<Step>) = entry.steps.into_iter().partition(is_annot);
     let outcome = ops::undo(&files);
+    let failed_paths: Vec<PathBuf> = outcome.failed.iter().map(|(p, _)| p.clone()).collect();
+    library.notify(undo_changes(entry.kind, &files, &failed_paths));
     send_hints(sessions, outcome.hints);
     let mut done = outcome.done;
     let mut failed: Vec<UndoFailure> = outcome
@@ -315,6 +327,90 @@ pub fn run_undo(
         done,
         failed,
     }
+}
+
+/// 一次操作对素材库的变动。`inputs[i]` 与 `items[i]` 一一对应（未登记的 id 不在其中）；失败项不报。
+pub(crate) fn op_changes(
+    kind: OpKind,
+    inputs: &[PathBuf],
+    items: &[Result<PathBuf, FsError>],
+) -> Vec<Change> {
+    inputs
+        .iter()
+        .zip(items)
+        .filter_map(|(input, item)| {
+            let out = item.as_ref().ok()?;
+            match kind {
+                OpKind::Trash => Some(Change::Removed {
+                    path: input.clone(),
+                }),
+                OpKind::Rename | OpKind::Move => Some(Change::Moved {
+                    from: input.clone(),
+                    to: out.clone(),
+                }),
+                OpKind::Copy => Some(Change::Copied {
+                    from: input.clone(),
+                    to: out.clone(),
+                }),
+                _ => None,
+            }
+        })
+        .collect()
+}
+
+/// 一次撤销对素材库的变动。`failed` 是没能撤销的步骤所针对的路径，这些步骤不报。
+/// 覆盖保存（`OpKind::Edit`）的撤销里，放回的原图（Restore y）与删掉的新文件（Trash x）成对：
+/// x 换回成 y（x 与 y 不同时 Moved，让标注跟回去），y 的内容也变了（Replaced）。
+pub(crate) fn undo_changes(kind: OpKind, steps: &[Step], failed: &[PathBuf]) -> Vec<Change> {
+    let ok = |p: &Path| !failed.iter().any(|f| f == p);
+    let mut paired: Option<(&Path, &Path)> = None; // (x, y)
+    if kind == OpKind::Edit {
+        let restore = steps.iter().find_map(|s| match s {
+            Step::Restore(h) => Some(h.original.as_path()),
+            _ => None,
+        });
+        let trash = steps.iter().find_map(|s| match s {
+            Step::Trash(p) => Some(p.as_path()),
+            _ => None,
+        });
+        if let (Some(y), Some(x)) = (restore, trash)
+            && ok(x)
+            && ok(y)
+        {
+            paired = Some((x, y));
+        }
+    }
+    let mut out = Vec::new();
+    if let Some((x, y)) = paired {
+        if x != y {
+            out.push(Change::Moved {
+                from: x.to_path_buf(),
+                to: y.to_path_buf(),
+            });
+        }
+        out.push(Change::Replaced {
+            path: y.to_path_buf(),
+        });
+    }
+    for step in steps.iter().rev() {
+        match step {
+            Step::Restore(h) if ok(&h.original) && paired.is_none_or(|(_, y)| y != h.original) => {
+                out.push(Change::Appeared {
+                    path: h.original.clone(),
+                    restored: true,
+                });
+            }
+            Step::MoveBack { from, to } if ok(from) => out.push(Change::Moved {
+                from: from.clone(),
+                to: to.clone(),
+            }),
+            Step::Trash(p) if ok(p) && paired.is_none_or(|(x, _)| x != p.as_path()) => {
+                out.push(Change::Removed { path: p.clone() });
+            }
+            _ => {}
+        }
+    }
+    out
 }
 
 /// 目标目录，以及新建目录时的撤销步骤。
@@ -420,6 +516,7 @@ impl Lookup {
 fn finish(
     sessions: &Sessions,
     undo: &UndoLog,
+    library: &Handle,
     kind: OpKind,
     lookup: &Lookup,
     outcome: ops::Outcome,
@@ -427,6 +524,7 @@ fn finish(
     extend: Option<u64>,
     dest: Option<String>,
 ) -> OpReport {
+    library.notify(op_changes(kind, &lookup.paths(), &outcome.items));
     let mut done = Vec::new();
     let mut failed = Vec::new();
     let mut items = outcome.items.into_iter();
@@ -533,6 +631,7 @@ mod tests {
                 sessions: &self.sessions,
                 undo: &self.undo,
                 recents: &self.recents,
+                library: &self.library,
             }
         }
 
@@ -603,7 +702,7 @@ mod tests {
         let w = World::new();
         let a = w.file("a.png", b"a");
 
-        let report = run_rename(&w.registry, &w.sessions, &w.undo, a, "b.png");
+        let report = run_rename(&w.registry, &w.sessions, &w.undo, &w.library, a, "b.png");
         assert_eq!(report.kind, OpKind::Rename);
         assert_eq!(report.done, vec![a]);
         assert!(report.failed.is_empty());
@@ -620,7 +719,7 @@ mod tests {
 
         // 与原名相同：成功但没有可撤销的步骤，也不发提示。
         let b = w.registry.register(&w.root().join("b.png")).0;
-        let same = run_rename(&w.registry, &w.sessions, &w.undo, b, "b.png");
+        let same = run_rename(&w.registry, &w.sessions, &w.undo, &w.library, b, "b.png");
         assert_eq!(same.done, vec![b]);
         assert_eq!(same.token, None);
         assert!(w.hints().is_empty());
@@ -632,7 +731,7 @@ mod tests {
         let dest = w.mkdir("dest");
         let a = w.file("a.png", b"a");
 
-        let renamed = run_rename(&w.registry, &w.sessions, &w.undo, 999, "x.png");
+        let renamed = run_rename(&w.registry, &w.sessions, &w.undo, &w.library, 999, "x.png");
         assert_eq!(renamed.done, Vec::<u32>::new());
         assert_eq!(renamed.failed, vec![fail(999, FsError::NotFound)]);
         assert_eq!(renamed.token, None);
@@ -741,7 +840,7 @@ mod tests {
         let first = w.mv(&[a, b], to_path(&dest), Conflict::Skip, None);
         let stale = first.token.unwrap();
         // 中间又做了别的操作，原 token 失效。
-        let renamed = run_rename(&w.registry, &w.sessions, &w.undo, c, "d.png");
+        let renamed = run_rename(&w.registry, &w.sessions, &w.undo, &w.library, c, "d.png");
         assert!(renamed.token.is_some());
 
         let second = w.mv(&[b], to_path(&dest), Conflict::KeepBoth, Some(stale));
@@ -1064,7 +1163,7 @@ mod tests {
     fn undo_clears_the_log_even_when_a_step_fails() {
         let w = World::new();
         let a = w.file("a.png", b"a");
-        run_rename(&w.registry, &w.sessions, &w.undo, a, "b.png");
+        run_rename(&w.registry, &w.sessions, &w.undo, &w.library, a, "b.png");
         w.hints();
         fs::remove_file(w.root().join("b.png")).unwrap();
 
@@ -1088,7 +1187,7 @@ mod tests {
     fn undo_sends_hints_to_the_session() {
         let w = World::new();
         let a = w.file("a.png", b"a");
-        run_rename(&w.registry, &w.sessions, &w.undo, a, "b.png");
+        run_rename(&w.registry, &w.sessions, &w.undo, &w.library, a, "b.png");
         w.hints();
         run_undo(&w.sessions, &w.undo, &w.library);
         assert_eq!(
@@ -1214,5 +1313,197 @@ mod tests {
         let r = RecentTargets::new(Arc::new(SessionStore::memory()));
         r.remember("/x".into());
         assert_eq!(r.list(), vec!["/x".to_string()]);
+    }
+
+    fn pb(s: &str) -> PathBuf {
+        PathBuf::from(s)
+    }
+
+    fn handle(original: &str) -> Step {
+        Step::Restore(super::super::trash::TrashHandle {
+            original: pb(original),
+            trashed_at: None,
+        })
+    }
+
+    #[test]
+    fn op_changes_map_each_kind() {
+        let inputs = [pb("/r/a.png"), pb("/r/b.png"), pb("/r/c.png")];
+        let items = [Ok(pb("/d/a.png")), Err(FsError::Exists), Ok(pb("/d/c.png"))];
+        let moved = |f: &str, t: &str| Change::Moved {
+            from: pb(f),
+            to: pb(t),
+        };
+        let want = vec![moved("/r/a.png", "/d/a.png"), moved("/r/c.png", "/d/c.png")];
+        assert_eq!(op_changes(OpKind::Move, &inputs, &items), want);
+        assert_eq!(op_changes(OpKind::Rename, &inputs, &items), want);
+        assert_eq!(
+            op_changes(OpKind::Copy, &inputs, &items),
+            vec![
+                Change::Copied {
+                    from: pb("/r/a.png"),
+                    to: pb("/d/a.png")
+                },
+                Change::Copied {
+                    from: pb("/r/c.png"),
+                    to: pb("/d/c.png")
+                }
+            ]
+        );
+        assert_eq!(
+            op_changes(OpKind::Trash, &inputs, &items),
+            vec![
+                Change::Removed {
+                    path: pb("/r/a.png")
+                },
+                Change::Removed {
+                    path: pb("/r/c.png")
+                }
+            ]
+        );
+        assert!(op_changes(OpKind::Paste, &inputs, &items).is_empty());
+    }
+
+    #[test]
+    fn undo_changes_for_move_and_trash() {
+        let steps = [
+            Step::MoveBack {
+                from: pb("/d/a.png"),
+                to: pb("/r/a.png"),
+            },
+            handle("/r/b.png"),
+            Step::Trash(pb("/d/c.png")),
+            Step::RemoveEmptyDir(pb("/d")),
+            Step::Annot(1),
+            Step::LibraryReAdd(2),
+        ];
+        let got = undo_changes(OpKind::Move, &steps, &[]);
+        assert_eq!(got.len(), 3);
+        assert!(got.contains(&Change::Moved {
+            from: pb("/d/a.png"),
+            to: pb("/r/a.png")
+        }));
+        assert!(got.contains(&Change::Appeared {
+            path: pb("/r/b.png"),
+            restored: true
+        }));
+        assert!(got.contains(&Change::Removed {
+            path: pb("/d/c.png")
+        }));
+    }
+
+    #[test]
+    fn undo_changes_for_overwrite_edit_pairs_trash_and_restore() {
+        let steps = [handle("/r/a.jpg"), Step::Trash(pb("/r/a.png"))];
+        assert_eq!(
+            undo_changes(OpKind::Edit, &steps, &[]),
+            vec![
+                Change::Moved {
+                    from: pb("/r/a.png"),
+                    to: pb("/r/a.jpg")
+                },
+                Change::Replaced {
+                    path: pb("/r/a.jpg")
+                }
+            ]
+        );
+        let same = [handle("/r/a.png"), Step::Trash(pb("/r/a.png"))];
+        assert_eq!(
+            undo_changes(OpKind::Edit, &same, &[]),
+            vec![Change::Replaced {
+                path: pb("/r/a.png")
+            }]
+        );
+        // 只有副本（没有 Restore）：就是删除。
+        assert_eq!(
+            undo_changes(OpKind::Edit, &[Step::Trash(pb("/r/a_c.png"))], &[]),
+            vec![Change::Removed {
+                path: pb("/r/a_c.png")
+            }]
+        );
+    }
+
+    #[test]
+    fn undo_changes_skip_failed_paths() {
+        let steps = [
+            Step::MoveBack {
+                from: pb("/d/a.png"),
+                to: pb("/r/a.png"),
+            },
+            Step::MoveBack {
+                from: pb("/d/b.png"),
+                to: pb("/r/b.png"),
+            },
+        ];
+        assert_eq!(
+            undo_changes(OpKind::Move, &steps, &[pb("/d/a.png")]),
+            vec![Change::Moved {
+                from: pb("/d/b.png"),
+                to: pb("/r/b.png")
+            }]
+        );
+        // 成对的一步失败：配对作废，剩下的单独报。
+        let edit = [handle("/r/a.jpg"), Step::Trash(pb("/r/a.png"))];
+        assert_eq!(
+            undo_changes(OpKind::Edit, &edit, &[pb("/r/a.png")]),
+            vec![Change::Appeared {
+                path: pb("/r/a.jpg"),
+                restored: true
+            }]
+        );
+    }
+
+    #[test]
+    fn run_transfer_notifies_library() {
+        let w = World::new();
+        let dest = w.mkdir("dest");
+        let a = w.file("a.png", b"a");
+        let (library, rec) = Handle::recording();
+        let ctx = Ctx {
+            library: &library,
+            ..w.ctx()
+        };
+        run_transfer(
+            &ctx,
+            OpKind::Move,
+            &[a],
+            &to_path(&dest),
+            Conflict::Skip,
+            None,
+        );
+        assert_eq!(
+            *rec.lock().unwrap(),
+            vec![Change::Moved {
+                from: w.root().join("a.png"),
+                to: dest.join("a.png")
+            }]
+        );
+    }
+
+    #[test]
+    fn run_rename_and_failed_ops_notify_correctly() {
+        let w = World::new();
+        let (library, rec) = Handle::recording();
+        let a = w.file("a.png", b"a");
+        let b = w.file("b.png", b"b");
+        run_rename(&w.registry, &w.sessions, &w.undo, &library, a, "b.png"); // 冲突
+        assert!(rec.lock().unwrap().is_empty());
+        run_rename(&w.registry, &w.sessions, &w.undo, &library, a, "c.png");
+        let _ = b;
+        assert_eq!(
+            *rec.lock().unwrap(),
+            vec![Change::Moved {
+                from: w.root().join("a.png"),
+                to: w.root().join("c.png")
+            }]
+        );
+        run_undo(&w.sessions, &w.undo, &library);
+        assert_eq!(
+            rec.lock().unwrap().last(),
+            Some(&Change::Moved {
+                from: w.root().join("c.png"),
+                to: w.root().join("a.png")
+            })
+        );
     }
 }

@@ -14,6 +14,8 @@ use crate::catalog::session::Sessions;
 use crate::fileops::edit_save::{SaveTarget, save_bytes};
 use crate::fileops::fsx::{FsError, validate_name};
 use crate::fileops::undo::{OpKind, UndoLog};
+use crate::library::Handle;
+use crate::library::follow::Change;
 use crate::state::session::{EditParamsMemory, SessionStore};
 
 /// 打开编辑会话（先关旧的）。动图返回 `Animated`，不建会话。
@@ -97,7 +99,10 @@ pub async fn edit_save(
         let registry = app.state::<Arc<Registry>>();
         let sessions = app.state::<Sessions>();
         let undo = app.state::<UndoLog>();
-        run_save(&edit, &registry, &sessions, &undo, session, &params, &mode)
+        let library = app.state::<crate::library::Handle>();
+        run_save(
+            &edit, &registry, &sessions, &undo, &library, session, &params, &mode,
+        )
     })
     .await
     .map_err(|_| FsError::Other)?
@@ -169,13 +174,38 @@ fn canonical_dir(dir: &Path) -> Result<PathBuf, FsError> {
     Ok(dir.to_path_buf())
 }
 
+/// 保存产生的素材库变动：副本与另存是派生；覆盖同路径是内容替换；覆盖时扩展名变了，
+/// 原路径的文件已被换走（先 Moved 让标注跟到新路径），新路径上的是新内容（Replaced）。
+fn save_changes(mode: &SaveMode, src: &Path, out: &Path) -> Vec<Change> {
+    match mode {
+        SaveMode::Copy | SaveMode::SaveAs { .. } => vec![Change::Derived {
+            from: src.to_path_buf(),
+            to: out.to_path_buf(),
+        }],
+        SaveMode::Overwrite if out == src => vec![Change::Replaced {
+            path: src.to_path_buf(),
+        }],
+        SaveMode::Overwrite => vec![
+            Change::Moved {
+                from: src.to_path_buf(),
+                to: out.to_path_buf(),
+            },
+            Change::Replaced {
+                path: out.to_path_buf(),
+            },
+        ],
+    }
+}
+
 /// 保存的主体：取全尺寸结果（参数相同则复用或等进行中的那次，否则现算）、按方式落盘、记撤销、投提示、登记新文件。
 /// 在调用方线程上编码与写文件，调用方不得是主线程。
+#[allow(clippy::too_many_arguments)]
 pub fn run_save(
     edit: &EditState,
     registry: &Registry,
     sessions: &Sessions,
     undo: &UndoLog,
+    library: &Handle,
     session: u32,
     params: &EditParams,
     mode: &SaveMode,
@@ -199,6 +229,7 @@ pub fn run_save(
     if !out.hints.is_empty() {
         sessions.hint(out.hints);
     }
+    library.notify(save_changes(mode, &src, &out.path));
     let new_id = registry.register(&out.path);
     Ok(SaveReport {
         id: new_id.0,
@@ -228,6 +259,8 @@ mod tests {
         registry: Registry,
         sessions: Sessions,
         undo: UndoLog,
+        library: Handle,
+        recorded: Arc<std::sync::Mutex<Vec<Change>>>,
         edit: EditState,
         rx: Receiver<SessionMsg>,
         session: u32,
@@ -269,12 +302,15 @@ mod tests {
             .open(&registry, registry.register(&path))
             .unwrap()
             .session;
+        let (library, recorded) = Handle::recording();
         World {
             _dir: dir,
             root,
             registry,
             sessions,
             undo: UndoLog::default(),
+            library,
+            recorded,
             edit,
             rx,
             session,
@@ -288,6 +324,7 @@ mod tests {
                 &self.registry,
                 &self.sessions,
                 &self.undo,
+                &self.library,
                 self.session,
                 params,
                 &mode,
@@ -320,6 +357,60 @@ mod tests {
             fill: [255; 3],
             svg_size: Default::default(),
         }
+    }
+
+    #[test]
+    fn copy_save_reports_derived_to_library() {
+        let w = world();
+        w.save(&compress(), SaveMode::Copy).unwrap();
+        assert_eq!(
+            *w.recorded.lock().unwrap(),
+            vec![Change::Derived {
+                from: w.root.join("hero.png"),
+                to: w.root.join("hero_compressed.png"),
+            }]
+        );
+    }
+
+    #[test]
+    fn failed_save_reports_nothing() {
+        let w = world();
+        let rel = SaveMode::SaveAs {
+            path: "rel/x.png".into(),
+        };
+        assert!(w.save(&compress(), rel).is_err());
+        assert!(w.recorded.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn overwrite_changes_follow_the_rule() {
+        let src = PathBuf::from("/r/a.jpg");
+        assert_eq!(
+            save_changes(&SaveMode::Overwrite, &src, &src),
+            vec![Change::Replaced { path: src.clone() }]
+        );
+        let out = PathBuf::from("/r/a.png");
+        assert_eq!(
+            save_changes(&SaveMode::Overwrite, &src, &out),
+            vec![
+                Change::Moved {
+                    from: src.clone(),
+                    to: out.clone()
+                },
+                Change::Replaced { path: out.clone() }
+            ]
+        );
+        let other = PathBuf::from("/x/b.png");
+        let save_as = SaveMode::SaveAs {
+            path: "/x/b.png".into(),
+        };
+        assert_eq!(
+            save_changes(&save_as, &src, &other),
+            vec![Change::Derived {
+                from: src,
+                to: other
+            }]
+        );
     }
 
     #[test]

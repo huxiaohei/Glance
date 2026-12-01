@@ -23,6 +23,7 @@ use crate::edit::render::render_path;
 use crate::fileops::edit_save::write_new;
 use crate::fileops::fsx::FsError;
 use crate::fileops::undo::{OpKind, Step, UndoLog};
+use crate::library::follow::Change;
 use crate::state::settings::{SettingsState, batch_dir_name};
 
 /// 进度推送的最小间隔（最后一次必发）。
@@ -89,6 +90,8 @@ pub enum BatchError {
 pub trait JobEnv: Send + Sync + 'static {
     fn hint(&self, hints: Vec<FsHint>);
     fn record(&self, kind: OpKind, steps: Vec<Step>) -> Option<u64>;
+    /// 成功产出的 `(源路径, 输出路径)`，通知素材库把标注带到输出文件上。
+    fn derived(&self, pairs: Vec<(PathBuf, PathBuf)>);
     /// 测试钩子：工作线程每次取下一张之前调用（在查取消标志之前）。
     #[cfg(test)]
     fn before_item(&self) {}
@@ -150,6 +153,14 @@ impl JobEnv for AppEnv {
 
     fn record(&self, kind: OpKind, steps: Vec<Step>) -> Option<u64> {
         self.0.state::<UndoLog>().record(kind, steps)
+    }
+
+    fn derived(&self, pairs: Vec<(PathBuf, PathBuf)>) {
+        let changes = pairs
+            .into_iter()
+            .map(|(from, to)| Change::Derived { from, to })
+            .collect();
+        self.0.state::<crate::library::Handle>().notify(changes);
     }
 }
 
@@ -372,6 +383,9 @@ impl Job {
                 Ok(done) => {
                     let _ = std::panic::catch_unwind(AssertUnwindSafe(|| {
                         self.ctx.env.hint(vec![FsHint::Touched(done.path.clone())]);
+                        if let Some(src) = self.ctx.registry.path(id) {
+                            self.ctx.env.derived(vec![(src, done.path.clone())]);
+                        }
                         self.ctx.registry.register(&done.path);
                         #[cfg(test)]
                         self.ctx.env.after_item();
@@ -552,6 +566,7 @@ mod tests {
         blocked: Sender<()>,
         /// 在哪个出口上 panic（模拟任务里意外的 panic）。
         panic_at: Option<Hook>,
+        derived: Mutex<Vec<(PathBuf, PathBuf)>>,
     }
 
     #[derive(Clone, Copy, PartialEq, Eq)]
@@ -582,6 +597,10 @@ mod tests {
         fn record(&self, kind: OpKind, steps: Vec<Step>) -> Option<u64> {
             self.maybe_panic(Hook::Record);
             self.undo.record(kind, steps)
+        }
+
+        fn derived(&self, pairs: Vec<(PathBuf, PathBuf)>) {
+            lock(&self.derived).extend(pairs);
         }
 
         fn before_plan(&self) {
@@ -628,6 +647,7 @@ mod tests {
                     gate: Gate::default(),
                     blocked: btx,
                     panic_at,
+                    derived: Mutex::new(Vec::new()),
                 }),
                 touched,
                 blocked,
@@ -824,6 +844,30 @@ mod tests {
         assert!(h.out("sub/b.jpg").is_file());
         assert_eq!(fs::read(t.path().join("a.png")).unwrap(), a_bytes);
         assert_eq!(fs::read(t.path().join("sub/b.jpg")).unwrap(), b_bytes);
+    }
+
+    #[test]
+    fn batch_reports_derived_only_for_successful_outputs() {
+        let t = tempfile::tempdir().unwrap();
+        let h = Harness::new(t.path(), None);
+        let a = h.put("a.png", &png(16, 12));
+        let b = h.put("sub/b.jpg", &jpeg(16, 12));
+        // GIF 压缩时被跳过，不产出。
+        let g = h.put("c.gif", b"GIF89a\x01\x00\x01\x00\x00\x00\x00;");
+        let st = BatchState::default();
+        let (r, rx) = h.start(&st, vec![a, b, g], compress());
+        r.unwrap();
+        let (_, s) = finish(&rx);
+        assert_eq!(s.processed, 2);
+        let mut got = lock(&h.env.derived).clone();
+        got.sort();
+        assert_eq!(
+            got,
+            vec![
+                (t.path().join("a.png"), h.out("a.png")),
+                (t.path().join("sub/b.jpg"), h.out("sub/b.jpg")),
+            ]
+        );
     }
 
     #[test]
