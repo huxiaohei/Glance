@@ -9,7 +9,7 @@ use super::types::*;
 use std::path::PathBuf;
 
 impl Worker {
-    fn inbox_name(&mut self) -> String {
+    pub(super) fn inbox_name(&mut self) -> String {
         if self.list.inbox.is_empty() {
             self.list.inbox = if self.lang_is_zh {
                 "收集箱"
@@ -42,8 +42,14 @@ impl Worker {
         if !paths::valid_inbox_name(name) {
             return Err(LibError::InvalidName);
         }
+        let before = self.inbox_unread();
+        let renamed = self.inbox() != name;
         self.list.inbox = name.to_string();
         self.save_list();
+        if renamed {
+            // 改名后旧文件夹不再是收集箱：计数清零。
+            self.reset_inbox(before);
+        }
         Ok(self.list.inbox.clone())
     }
 
@@ -141,8 +147,13 @@ impl Worker {
 
     pub fn set_default(&mut self, id: LibraryId) {
         let Some(i) = self.idx(id) else { return };
+        let before = self.inbox_unread();
+        let changed = self.list.default.as_deref() != Some(self.meta[i].uid.as_str());
         self.list.default = Some(self.meta[i].uid.clone());
         self.save_list();
+        if changed {
+            self.reset_inbox(before);
+        }
         self.ensure_inbox();
         self.emit_libraries();
     }
@@ -193,12 +204,15 @@ impl Worker {
             count: self.meta[i].count,
         };
         let was_default = self.list.default.as_deref() == Some(entry.uid.as_str());
+        let unread = self.inbox_unread();
         self.libs.remove(i);
         self.meta.remove(i);
         self.fp_queue.retain(|(l, _)| *l != id);
         self.fp_set.retain(|(l, _)| *l != id);
         if was_default {
             self.list.default = self.meta.first().map(|m| m.uid.clone());
+            // 默认库换了：原来的收集箱计数作废。
+            self.reset_inbox(unread);
         }
         self.save_list();
         let n = self.push_snap(Vec::new(), Some(Removed { entry, was_default }));

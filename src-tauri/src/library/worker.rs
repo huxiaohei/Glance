@@ -7,6 +7,8 @@ use super::types::*;
 use crate::catalog::reconcile::FsHint;
 use crate::catalog::registry::{FileId, Registry};
 use crate::collect::queue::QueueRecord;
+use crate::fileops::undo::UndoLog;
+use crate::state::session::SessionStore;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
@@ -38,8 +40,12 @@ pub(super) enum Msg {
     TagRename(String, String, Sender<TagOpResult>),
     TagDelete(String, Sender<TagOpResult>),
     Poke,
-    /// 收件进程写下的待登记记录（队列文件路径与内容）；`live` 为真表示运行中新到的。
-    Collected(Vec<(PathBuf, QueueRecord)>, bool),
+    /// 收件进程写下的待登记记录（队列文件路径与内容）与本次启动的时刻：
+    /// `ms` 不早于它的记录是运行中新到的（逐条判断）。
+    Collected(Vec<(PathBuf, QueueRecord)>, i64),
+    InboxUnread(Sender<u32>),
+    InboxSeen,
+    InboxPath(Sender<Option<PathBuf>>),
     /// 测试用：让工作线程在处理消息时 panic。
     #[cfg(test)]
     Panic,
@@ -51,6 +57,8 @@ enum Inner {
     Rec {
         changes: Arc<Mutex<Vec<Change>>>,
         undos: Arc<Mutex<Vec<u64>>>,
+        /// 收到的待登记记录：队列文件与是否运行中新到的。
+        collected: Arc<Mutex<Vec<(PathBuf, bool)>>>,
     },
 }
 
@@ -61,6 +69,7 @@ pub struct Handle {
 }
 
 impl Handle {
+    #[allow(clippy::too_many_arguments)] // 接口按计划定：撤销日志与会话状态在启动时交给工作线程。
     pub fn start(
         config_dir: PathBuf,
         home: PathBuf,
@@ -68,12 +77,14 @@ impl Handle {
         registry: Arc<Registry>,
         lang_is_zh: bool,
         emit: Emit,
+        undo: UndoLog,
+        session: Arc<SessionStore>,
     ) -> Handle {
         let (tx, rx) = mpsc::channel();
         let spawned = std::thread::Builder::new()
             .name("glance-library".into())
             .spawn(move || {
-                let w = super::state::Worker::new(
+                let mut w = super::state::Worker::new(
                     config_dir,
                     home,
                     extra_forbidden,
@@ -81,6 +92,8 @@ impl Handle {
                     lang_is_zh,
                     emit,
                 );
+                w.undo = undo;
+                w.session_store = session;
                 run(w, rx);
             });
         if spawned.is_err() {
@@ -99,9 +112,18 @@ impl Handle {
             inner: Inner::Rec {
                 changes: changes.clone(),
                 undos: Arc::new(Mutex::new(Vec::new())),
+                collected: Arc::new(Mutex::new(Vec::new())),
             },
         };
         (h, changes)
+    }
+
+    /// 记录型入口收到过的待登记记录（队列文件、是否运行中新到的），测试用。
+    pub fn recorded_collected(&self) -> Vec<(PathBuf, bool)> {
+        match &self.inner {
+            Inner::Rec { collected, .. } => collected.lock().unwrap().clone(),
+            Inner::Chan(_) => Vec::new(),
+        }
     }
 
     /// 记录型入口收到过的 `undo_annot` 编号（测试用）。
@@ -248,11 +270,35 @@ impl Handle {
         self.send(Msg::Poke);
     }
 
-    /// 交来待登记记录（按文件名排好序）；不等回信。记录型入口忽略。
-    pub fn collected(&self, items: Vec<(PathBuf, QueueRecord)>, live: bool) {
-        if !items.is_empty() {
-            self.send(Msg::Collected(items, live));
+    /// 交来待登记记录（按文件名排好序）；`started_ms` 是本次启动的时刻，
+    /// 逐条按 `ms` 判断是不是运行中新到的。不等回信。记录型入口只记下来。
+    pub fn collected(&self, items: Vec<(PathBuf, QueueRecord)>, started_ms: i64) {
+        if items.is_empty() {
+            return;
         }
+        match &self.inner {
+            Inner::Rec { collected, .. } => collected.lock().unwrap().extend(
+                items
+                    .into_iter()
+                    .map(|(q, r)| (q, super::collected::is_live(&r, started_ms))),
+            ),
+            Inner::Chan(_) => self.send(Msg::Collected(items, started_ms)),
+        }
+    }
+
+    /// 收集箱里还没看过的新图数（默认库换过时为 0）。
+    pub fn inbox_unread(&self) -> u32 {
+        self.ask(Msg::InboxUnread, 0)
+    }
+
+    /// 看过收集箱了：计数清零。
+    pub fn inbox_seen(&self) {
+        self.send(Msg::InboxSeen);
+    }
+
+    /// 默认素材库的收集箱路径（没有就建）；没有默认库、库不在或建不出来时为 `None`。
+    pub fn inbox_path(&self) -> Option<PathBuf> {
+        self.ask(Msg::InboxPath, None)
     }
 }
 
@@ -350,8 +396,13 @@ fn handle(w: &mut super::state::Worker, msg: Msg) {
             let _ = r.send(w.tag_delete(&name));
         }
         Msg::Poke => w.external_check(),
-        Msg::Collected(items, live) => {
-            let _ = w.apply_collected(items, live);
+        Msg::Collected(items, started_ms) => w.collected(items, started_ms),
+        Msg::InboxUnread(r) => {
+            let _ = r.send(w.inbox_unread());
+        }
+        Msg::InboxSeen => w.inbox_seen(),
+        Msg::InboxPath(r) => {
+            let _ = r.send(w.inbox_path());
         }
         #[cfg(test)]
         Msg::Panic => panic!("测试用的 panic"),
@@ -372,6 +423,8 @@ pub(crate) mod testkit {
         pub base: PathBuf,
         pub registry: Arc<Registry>,
         pub events: Arc<Mutex<Vec<LibraryEvent>>>,
+        pub undo: UndoLog,
+        pub session: Arc<SessionStore>,
         pub h: Handle,
     }
 
@@ -386,37 +439,39 @@ pub(crate) mod testkit {
             fs::create_dir_all(base.join("home")).unwrap();
             let registry = Arc::new(Registry::default());
             let events = Arc::new(Mutex::new(Vec::new()));
-            let h = Self::start(&base, &registry, &events, zh);
-            Fx {
+            let undo = UndoLog::default();
+            let session = Arc::new(SessionStore::load(&base.join("config")));
+            let mut fx = Fx {
                 _tmp: tmp,
                 base,
                 registry,
                 events,
-                h,
-            }
+                undo,
+                session,
+                h: Handle::recording().0,
+            };
+            fx.h = fx.start(zh);
+            fx
         }
 
-        fn start(
-            base: &Path,
-            registry: &Arc<Registry>,
-            events: &Arc<Mutex<Vec<LibraryEvent>>>,
-            zh: bool,
-        ) -> Handle {
-            let sink = events.clone();
+        fn start(&self, zh: bool) -> Handle {
+            let sink = self.events.clone();
             Handle::start(
-                base.join("config"),
-                base.join("home"),
-                vec![base.join("config")],
-                registry.clone(),
+                self.base.join("config"),
+                self.base.join("home"),
+                vec![self.base.join("config")],
+                self.registry.clone(),
                 zh,
                 Box::new(move |ev| sink.lock().unwrap().push(ev)),
+                self.undo.clone(),
+                self.session.clone(),
             )
         }
 
         /// 新起一个读同一配置目录的工作线程（模拟重启）。
         pub fn restart(&mut self) {
             self.h.flush(Duration::from_secs(2));
-            self.h = Self::start(&self.base, &self.registry, &self.events, true);
+            self.h = self.start(true);
         }
 
         pub fn dir(&self, rel: &str) -> PathBuf {

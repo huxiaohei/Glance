@@ -10,6 +10,7 @@ use glance_lib::fileops::ops::Conflict;
 use glance_lib::fileops::undo::{OpKind, UndoLog};
 use glance_lib::library::model::Items;
 use glance_lib::library::{AddPath, EditOp, Handle, LibraryEvent, store};
+use glance_lib::state::session::SessionStore;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -41,6 +42,7 @@ impl World {
         let registry = Arc::new(Registry::default());
         let events = Arc::new(Mutex::new(Vec::new()));
         let sink = events.clone();
+        let undo = UndoLog::default();
         let library = Handle::start(
             base.join("config"),
             base.join("home"),
@@ -48,6 +50,8 @@ impl World {
             registry.clone(),
             true,
             Box::new(move |ev| sink.lock().unwrap().push(ev)),
+            undo.clone(),
+            Arc::new(SessionStore::memory()),
         );
         library.add(AddPath::Abs(lib.clone())).unwrap();
         World {
@@ -55,7 +59,7 @@ impl World {
             lib,
             registry,
             sessions: Sessions::default(),
-            undo: UndoLog::default(),
+            undo,
             recents: RecentTargets::memory(),
             library,
             events,

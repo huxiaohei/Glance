@@ -2,17 +2,28 @@
 
 use super::follow;
 use super::model::{LibraryId, RETENTION_MS, Record, add_tags, normalize_tag};
+use super::paths;
 use super::state::{LibState, Worker, now_ms};
+use super::types::{LibraryEvent, NoticeCode};
 use crate::collect::queue::{QueueRecord, RecordKind};
+use crate::fileops::undo::Step;
+use crate::state::session::InboxUnread;
 use std::path::{Path, PathBuf};
 
 /// 应用了的 `new` 记录（供撤销与收集箱计数）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CollectedNew {
+    /// 待登记记录文件。
+    pub queue: PathBuf,
     pub path: PathBuf,
     pub group: String,
     pub live: bool,
     pub lib: LibraryId,
+}
+
+/// `ms` 不早于本次启动时刻的记录是运行中新到的（逐条判断，不按批）。
+pub fn is_live(rec: &QueueRecord, started_ms: i64) -> bool {
+    rec.ms >= started_ms
 }
 
 /// 记录文件已处理完：删掉。已经不在算成功（另一次送来时删过了）；
@@ -75,12 +86,13 @@ impl Worker {
     pub fn apply_collected(
         &mut self,
         items: Vec<(PathBuf, QueueRecord)>,
-        live: bool,
+        started_ms: i64,
     ) -> Vec<CollectedNew> {
         let mut out = Vec::new();
         let mut keys: Vec<(LibraryId, String)> = Vec::new();
         let mut tags_changed = false;
         let mut libs_changed = false;
+        let mut landed: Vec<PathBuf> = Vec::new();
         let now = now_ms();
         for (qpath, rec) in items {
             // 已应用、等写盘的同一份，或已删掉的迟到的一份：不再应用。
@@ -131,9 +143,10 @@ impl Worker {
             let id = self.libs[i].id;
             if rec.kind == RecordKind::New {
                 out.push(CollectedNew {
+                    queue: qpath.clone(),
                     path: rec.path.clone(),
                     group: rec.group.clone(),
-                    live,
+                    live: is_live(&rec, started_ms),
                     lib: id,
                 });
             }
@@ -142,11 +155,13 @@ impl Worker {
                 if self.meta[i].dirty || keys.iter().any(|(l, _)| *l == id) {
                     // 内存里已有这些内容但还没落盘（可能正来自上一条待删的记录）：
                     // 跟着这次写盘一起删，免得写失败后退出时它的来源与标签无处可找。
-                    self.meta[i].collect_pending.push(qpath.clone());
-                    self.applied.insert(qpath);
+                    self.pend(i, qpath, &rec);
                 } else if !remove_queue_file(&qpath) {
                     // 内容已在库里：删不掉也别再应用。
                     self.stuck.insert(qpath);
+                } else if rec.kind == RecordKind::New {
+                    // 上次写盘成功、删记录前退出了：这时才算落进收集箱。
+                    landed.push(rec.path.clone());
                 }
                 continue;
             };
@@ -165,30 +180,148 @@ impl Worker {
             self.libs[i].items.insert(key.clone(), new);
             keys.extend(aside);
             keys.push((id, key));
-            self.meta[i].collect_pending.push(qpath.clone());
-            self.applied.insert(qpath);
+            self.pend(i, qpath, &rec);
         }
         keys.dedup();
         self.touched(&keys, tags_changed);
         if libs_changed {
             self.emit_libraries();
         }
+        self.count_landed(&landed);
         out
+    }
+
+    /// 记下等第 `i` 个库写盘后才删的记录文件；`new` 记录另记图片路径，删掉时算收集箱计数。
+    fn pend(&mut self, i: usize, qpath: PathBuf, rec: &QueueRecord) {
+        if rec.kind == RecordKind::New {
+            self.pending_new.insert(qpath.clone(), rec.path.clone());
+        }
+        self.meta[i].collect_pending.push(qpath.clone());
+        self.applied.insert(qpath);
+    }
+
+    /// 应用一批记录，并为运行中新到的 `new` 记录记撤销（同一 `group` 并成一步）。
+    /// 撤销日志里最新一步仍是同一批时并进去；同一份记录文件这次运行里只记一次
+    /// （改动作废后再送来、再应用时不再记）。启动前的积压不记。
+    pub fn collected(&mut self, items: Vec<(PathBuf, QueueRecord)>, started_ms: i64) {
+        for c in self.apply_collected(items, started_ms) {
+            if c.live && self.undo_recorded.insert(c.queue) {
+                self.undo
+                    .record_collect(&c.group, vec![Step::Trash(c.path)]);
+            }
+        }
+    }
+
+    // ---------- 收集箱计数（设计 8 节） ----------
+
+    /// 默认素材库的 uid 与收集箱目录。
+    fn inbox_dir(&self) -> Option<(String, PathBuf)> {
+        let uid = self.list.default.clone()?;
+        let i = self.meta.iter().position(|m| m.uid == uid)?;
+        let dir = self.libs[i].root.join(self.inbox());
+        Some((uid, dir))
+    }
+
+    /// 两个目录是同一个（规范化后按组件比较；Windows 上不分大小写）。
+    fn same_dir(a: &Path, b: &Path) -> bool {
+        let n = |p: &Path| paths::norm(p).unwrap_or_else(|_| p.to_path_buf());
+        let (a, b) = (n(a), n(b));
+        paths::contains(&a, &b) && paths::contains(&b, &a)
+    }
+
+    /// 是不是默认库的收集箱目录本身。
+    pub(super) fn is_inbox_dir(&self, dir: &Path) -> bool {
+        self.inbox_dir()
+            .is_some_and(|(_, inbox)| Self::same_dir(&inbox, dir))
+    }
+
+    /// 收集箱里还没看过的新图数；存的是别的库（默认库换过）时为 0。
+    pub fn inbox_unread(&self) -> u32 {
+        let Some((uid, _)) = self.inbox_dir() else {
+            return 0;
+        };
+        self.session_store
+            .inbox_unread()
+            .filter(|u| u.lib == uid)
+            .map_or(0, |u| u.count)
+    }
+
+    /// 这些新图的记录已删（标注已落盘）：落在默认库收集箱里的计数加一。
+    fn count_landed(&mut self, images: &[PathBuf]) {
+        if images.is_empty() {
+            return;
+        }
+        let Some((uid, inbox)) = self.inbox_dir() else {
+            return;
+        };
+        let n = images
+            .iter()
+            .filter(|p| p.parent().is_some_and(|d| Self::same_dir(d, &inbox)))
+            .count() as u32;
+        if n == 0 {
+            return;
+        }
+        let count = self.inbox_unread().saturating_add(n);
+        self.session_store
+            .set_inbox_unread(Some(InboxUnread { lib: uid, count }));
+        self.emit(LibraryEvent::Inbox { count });
+    }
+
+    /// 计数清零；`before` 是改动之前的计数（换默认库后已读不到原来的）。
+    pub(super) fn reset_inbox(&mut self, before: u32) {
+        if self.session_store.inbox_unread().is_some() {
+            self.session_store.set_inbox_unread(None);
+        }
+        if before > 0 {
+            self.emit(LibraryEvent::Inbox { count: 0 });
+        }
+    }
+
+    /// 用户看过收集箱了。
+    pub fn inbox_seen(&mut self) {
+        let before = self.inbox_unread();
+        self.reset_inbox(before);
+    }
+
+    /// 默认素材库的收集箱路径（没有就建）。没有默认库、库根目录不在或建不出来时为 `None`。
+    pub fn inbox_path(&mut self) -> Option<PathBuf> {
+        let uid = self.list.default.clone()?;
+        let i = self.meta.iter().position(|m| m.uid == uid)?;
+        if !matches!(self.meta[i].state, LibState::Ready | LibState::ReadOnly)
+            || !self.libs[i].root.is_dir()
+        {
+            return None;
+        }
+        let name = self.inbox_name();
+        match paths::ensure_inbox(&self.libs[i].root, &name) {
+            Ok(dir) => Some(dir),
+            Err(_) => {
+                self.notice(NoticeCode::InboxFailed, i);
+                None
+            }
+        }
     }
 
     /// 标注已写盘：删掉这个库待删的记录文件。
     pub(super) fn drop_collected(&mut self, i: usize) {
+        let mut landed = Vec::new();
         for p in std::mem::take(&mut self.meta[i].collect_pending) {
+            let image = self.pending_new.remove(&p);
             if !remove_queue_file(&p) {
                 self.stuck.insert(p.clone());
+            } else if let Some(image) = image {
+                landed.push(image);
             }
             self.applied.remove(&p);
         }
+        // 记录删掉时才计数：重启或改动作废后再送来的同一份不会算两次。
+        self.count_landed(&landed);
     }
 
     /// 内存里的改动作废（库转为只读）：记录文件留着，下次再送来时重新应用。
     pub(super) fn release_collected(&mut self, i: usize) {
         for p in std::mem::take(&mut self.meta[i].collect_pending) {
+            self.pending_new.remove(&p);
             self.applied.remove(&p);
         }
     }
@@ -210,6 +343,9 @@ mod tests {
 
     const SEC2: Duration = Duration::from_secs(2);
     const DAY_MS: i64 = 86_400_000;
+    /// 本次启动时刻：0 让所有记录都算运行中新到的，`i64::MAX` 让所有记录都算积压。
+    const LIVE: i64 = 0;
+    const BACKLOG: i64 = i64::MAX;
 
     fn now_ms() -> i64 {
         std::time::SystemTime::now()
@@ -268,7 +404,7 @@ mod tests {
             ),
         );
         let q = item.0.clone();
-        fx.h.collected(vec![item], true);
+        fx.h.collected(vec![item], LIVE);
         let a = fx.h.get(id).unwrap();
         assert_eq!(a.tags, vec!["角色"]);
         assert_eq!(a.source, Some(src("https://e.com/p", ms)));
@@ -300,7 +436,7 @@ mod tests {
             ),
         );
         let q = item.0.clone();
-        fx.h.collected(vec![item], true);
+        fx.h.collected(vec![item], LIVE);
         assert_eq!(fx.tags_of(id), vec!["x"]);
         fx.h.flush(SEC2);
         assert!(q.exists(), "写盘失败不得删待登记记录");
@@ -332,13 +468,13 @@ mod tests {
             ),
         );
         let q = item.0.clone();
-        fx.h.collected(vec![item.clone()], true);
+        fx.h.collected(vec![item.clone()], LIVE);
         fx.h.flush(SEC2);
         assert!(q.exists(), "库离线时记录保留");
         // 库回来后重新送来：没有记成“已应用”，这次生效。
         fs::rename(&away, &lib).unwrap();
         fx.h.poke();
-        fx.h.collected(vec![item], false);
+        fx.h.collected(vec![item], BACKLOG);
         assert_eq!(fx.tags_of(id), vec!["x"]);
         fx.h.flush(SEC2);
         assert!(!q.exists());
@@ -356,7 +492,7 @@ mod tests {
             &fx,
             &rec(RecordKind::New, &p, "https://e.com/first", &["甲"], 1000),
         );
-        fx.h.collected(vec![first], true);
+        fx.h.collected(vec![first], LIVE);
         let again = enqueue(
             &fx,
             &rec(
@@ -367,7 +503,7 @@ mod tests {
                 2000,
             ),
         );
-        fx.h.collected(vec![again], true);
+        fx.h.collected(vec![again], LIVE);
         let a = fx.h.get(id).unwrap();
         assert_eq!(a.source.unwrap().page, "https://e.com/first");
         assert_eq!(a.tags, vec!["甲", "乙"]);
@@ -385,7 +521,7 @@ mod tests {
                 3000,
             ),
         );
-        fx.h.collected(vec![b], true);
+        fx.h.collected(vec![b], LIVE);
         let b = fx.h.get(id_b).unwrap();
         assert_eq!(b.source.unwrap().page, "https://e.com/b");
         assert_eq!(b.tags, vec!["旧"]);
@@ -407,7 +543,7 @@ mod tests {
             ),
         );
         let q = item.0.clone();
-        fx.h.collected(vec![item], true);
+        fx.h.collected(vec![item], LIVE);
         fx.h.flush(SEC2);
         assert!(!q.exists());
         assert!(fx.items(&lib).get("gone.png").is_none());
@@ -434,7 +570,7 @@ mod tests {
             ),
         );
         let (qr, qo) = (recent.0.clone(), old.0.clone());
-        fx.h.collected(vec![recent, old], false);
+        fx.h.collected(vec![recent, old], BACKLOG);
         fx.h.flush(SEC2);
         assert!(qr.exists());
         assert!(!qo.exists());
@@ -457,7 +593,7 @@ mod tests {
             ),
         );
         let q = item.0.clone();
-        fx.h.collected(vec![item.clone()], true);
+        fx.h.collected(vec![item.clone()], LIVE);
         // 用户在两次之间去掉了标签：第二次送来不应再加回来。
         fx.h.edit(
             vec![id],
@@ -466,12 +602,12 @@ mod tests {
                 remove: vec!["x".into()],
             },
         );
-        fx.h.collected(vec![item.clone()], true);
+        fx.h.collected(vec![item.clone()], LIVE);
         assert!(fx.tags_of(id).is_empty());
         fx.h.flush(SEC2);
         assert!(!q.exists());
         // 删掉之后迟到的同一批：文件已不在，什么也不做、不出错。
-        fx.h.collected(vec![item], true);
+        fx.h.collected(vec![item], LIVE);
         assert!(fx.tags_of(id).is_empty());
         fx.h.flush(SEC2);
         assert!(fx.items(&lib)["a.png"].tags.is_empty());
@@ -488,7 +624,7 @@ mod tests {
             &fx,
             &rec(RecordKind::New, &p, "https://e.com/p", &["x"], 1000),
         );
-        fx.h.collected(vec![first], true);
+        fx.h.collected(vec![first], LIVE);
         fx.h.flush(SEC2);
         let main = lib.join(".glance").join(store::FILE);
         let before = fs::read(&main).unwrap();
@@ -499,7 +635,7 @@ mod tests {
             &rec(RecordKind::Existing, &p, "https://e.com/q", &["X"], 2000),
         );
         let q = same.0.clone();
-        fx.h.collected(vec![same], true);
+        fx.h.collected(vec![same], LIVE);
         // 同步一下：get 排在 collected 之后。
         assert_eq!(fx.tags_of(id), vec!["x"]);
         assert!(!q.exists(), "无改动时立即删记录");
@@ -526,7 +662,7 @@ mod tests {
                 now_ms(),
             ),
         );
-        fx.h.collected(vec![item], true);
+        fx.h.collected(vec![item], LIVE);
         assert_eq!(fx.tags_of(id).len(), 50);
     }
 
@@ -562,7 +698,7 @@ mod tests {
             now_ms(),
         );
         let q = queue::write_record(&base.join("config"), &r).unwrap();
-        let out = w.apply_collected(vec![(q.clone(), r)], true);
+        let out = w.apply_collected(vec![(q.clone(), r)], LIVE);
         assert_eq!(out.len(), 1);
         assert_eq!((out[0].group.as_str(), out[0].live), ("g1", true));
         assert_eq!(w.libs[0].items["a.png"].tags, vec!["x"]);
@@ -589,7 +725,7 @@ mod tests {
         );
         let q = queue::write_record(&base.join("config"), &r).unwrap();
         fs::rename(&lib, base.join("away")).unwrap();
-        assert!(w.apply_collected(vec![(q.clone(), r)], true).is_empty());
+        assert!(w.apply_collected(vec![(q.clone(), r)], LIVE).is_empty());
         assert!(q.exists());
         assert!(!w.applied.contains(&q));
     }
@@ -604,7 +740,7 @@ mod tests {
         let r2 = rec(RecordKind::Existing, &p, "https://e.com/q", &["x"], 2000);
         let q1 = queue::write_record(&cfg, &r1).unwrap();
         let q2 = queue::write_record(&cfg, &r2).unwrap();
-        w.apply_collected(vec![(q1.clone(), r1), (q2.clone(), r2)], true);
+        w.apply_collected(vec![(q1.clone(), r1), (q2.clone(), r2)], LIVE);
         assert!(q1.exists() && q2.exists());
         w.write_dirty(true);
         assert!(!q1.exists() && !q2.exists());
@@ -622,7 +758,7 @@ mod tests {
             now_ms(),
         );
         let q = queue::write_record(&base.join("config"), &r).unwrap();
-        w.apply_collected(vec![(q.clone(), r)], true);
+        w.apply_collected(vec![(q.clone(), r)], LIVE);
         assert!(w.applied.contains(&q));
         // 写盘前别的机器写出了更新的格式：内存里的改动作废，记录必须留着、可以再试。
         let newer = r#"{"format":2,"uid":"u","items":{},"extra":1}"#;
@@ -646,7 +782,7 @@ mod tests {
             now_ms(),
         );
         let q = queue::write_record(&base.join("config"), &r).unwrap();
-        w.apply_collected(vec![(q.clone(), r.clone())], true);
+        w.apply_collected(vec![(q.clone(), r.clone())], LIVE);
         let qdir = q.parent().unwrap().to_path_buf();
         fs::set_permissions(&qdir, fs::Permissions::from_mode(0o555)).unwrap();
         w.write_dirty(true);
@@ -656,7 +792,7 @@ mod tests {
         assert!(!w.applied.contains(&q));
         // 用户随后去掉了标签；再扫到这份记录不能把标签加回来。
         w.libs[0].items.get_mut("a.png").unwrap().tags.clear();
-        assert!(w.apply_collected(vec![(q.clone(), r)], false).is_empty());
+        assert!(w.apply_collected(vec![(q.clone(), r)], BACKLOG).is_empty());
         assert!(w.libs[0].items["a.png"].tags.is_empty());
     }
 
@@ -677,7 +813,7 @@ mod tests {
             items.push((queue::write_record(&cfg, &r).unwrap(), r));
         }
         let qs: Vec<PathBuf> = items.iter().map(|(q, _)| q.clone()).collect();
-        assert!(w.apply_collected(items, true).is_empty());
+        assert!(w.apply_collected(items, LIVE).is_empty());
         for q in &qs {
             assert!(!q.exists(), "{q:?}");
         }
@@ -700,13 +836,280 @@ mod tests {
         );
         let q = queue::write_record(&base.join("config"), &r).unwrap();
         assert!(
-            w.apply_collected(vec![(q.clone(), r.clone())], true)
+            w.apply_collected(vec![(q.clone(), r.clone())], LIVE)
                 .is_empty()
         );
         assert!(q.exists(), "库里的记录不按 30 天规则删");
         assert!(w.libs[0].items.is_empty());
         // 再送一次：照样保留（只记一行日志）。
-        w.apply_collected(vec![(q.clone(), r)], false);
+        w.apply_collected(vec![(q.clone(), r)], BACKLOG);
         assert!(q.exists());
+    }
+
+    // ---------- 撤销与收集箱计数（Task 10） ----------
+
+    use crate::fileops::undo::{OpKind, Step, UndoLog};
+    use crate::library::model::LibraryId;
+    use crate::state::session::{InboxUnread, SessionStore};
+
+    fn grouped(kind: RecordKind, path: &Path, group: &str, ms: i64) -> QueueRecord {
+        let mut r = rec(kind, path, "https://e.com/p", &[], ms);
+        r.group = group.into();
+        r
+    }
+
+    fn uid_of(lib: &Path) -> String {
+        store::parse(&fs::read(lib.join(".glance").join(store::FILE)).unwrap())
+            .unwrap()
+            .uid
+    }
+
+    fn inbox_counts(fx: &Fx) -> Vec<u32> {
+        fx.events()
+            .into_iter()
+            .filter_map(|e| match e {
+                LibraryEvent::Inbox { count } => Some(count),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn live_new_records_one_undo_per_group() {
+        let (_tmp, base, mut w) = sync_worker();
+        let log = UndoLog::default();
+        w.undo = log.clone();
+        let lib = base.join("lib");
+        fs::write(lib.join("b.png"), b"b").unwrap();
+        let cfg = base.join("config");
+        let mut items = Vec::new();
+        for n in ["a.png", "b.png"] {
+            let r = grouped(RecordKind::New, &lib.join(n), "page-1", now_ms());
+            items.push((queue::write_record(&cfg, &r).unwrap(), r));
+        }
+        w.collected(items.clone(), LIVE);
+        // 库转为只读、改动作废后同一批再送来：不再记第二遍。
+        w.release_collected(0);
+        w.collected(items, LIVE);
+        let e = log.take().unwrap();
+        assert_eq!(e.kind, OpKind::Collect);
+        assert_eq!(
+            e.steps,
+            vec![
+                Step::Trash(lib.join("a.png")),
+                Step::Trash(lib.join("b.png"))
+            ]
+        );
+        assert!(log.take().is_none());
+    }
+
+    #[test]
+    fn backlog_records_no_undo() {
+        let (_tmp, base, mut w) = sync_worker();
+        let log = UndoLog::default();
+        w.undo = log.clone();
+        let r = grouped(RecordKind::New, &base.join("lib/a.png"), "page-1", now_ms());
+        let q = queue::write_record(&base.join("config"), &r).unwrap();
+        w.collected(vec![(q, r)], BACKLOG);
+        assert_eq!(
+            w.libs[0].items["a.png"].source.as_ref().unwrap().page,
+            "https://e.com/p"
+        );
+        assert!(log.take().is_none());
+    }
+
+    #[test]
+    fn live_decided_per_record() {
+        let (_tmp, base, mut w) = sync_worker();
+        let log = UndoLog::default();
+        w.undo = log.clone();
+        let lib = base.join("lib");
+        for n in ["b.png", "c.png"] {
+            fs::write(lib.join(n), n.as_bytes()).unwrap();
+        }
+        let cfg = base.join("config");
+        let started = 5_000;
+        let recs = [
+            grouped(RecordKind::New, &lib.join("a.png"), "g", started - 1),
+            grouped(RecordKind::New, &lib.join("b.png"), "g", started),
+            grouped(RecordKind::Existing, &lib.join("c.png"), "g", started + 1),
+        ];
+        let items: Vec<(PathBuf, QueueRecord)> = recs
+            .iter()
+            .map(|r| (queue::write_record(&cfg, r).unwrap(), r.clone()))
+            .collect();
+        let out = w.apply_collected(items.clone(), started);
+        let flags: Vec<bool> = out.iter().map(|c| c.live).collect();
+        assert_eq!(flags, vec![false, true]);
+        w.release_collected(0);
+        w.collected(items, started);
+        let e = log.take().unwrap();
+        assert_eq!(e.steps, vec![Step::Trash(lib.join("b.png"))]);
+    }
+
+    #[test]
+    fn inbox_count_increments_and_persists() {
+        let fx = Fx::new();
+        let lib = fx.dir("lib");
+        fx.h.add(AddPath::Abs(lib.clone())).unwrap();
+        let inbox = lib.join("收集箱");
+        assert!(inbox.is_dir());
+        fx.img("lib/收集箱/a.png", b"a");
+        fx.img("lib/收集箱/b.png", b"b");
+        fx.img("lib/other/c.png", b"c");
+        let items: Vec<(PathBuf, QueueRecord)> = [
+            inbox.join("a.png"),
+            inbox.join("b.png"),
+            lib.join("other/c.png"),
+        ]
+        .iter()
+        .map(|p| enqueue(&fx, &grouped(RecordKind::New, p, "g", now_ms())))
+        .collect();
+        fx.h.collected(items, BACKLOG);
+        fx.h.flush(SEC2);
+        assert_eq!(fx.h.inbox_unread(), 2);
+        assert_eq!(inbox_counts(&fx).last(), Some(&2));
+        let want = Some(InboxUnread {
+            lib: uid_of(&lib),
+            count: 2,
+        });
+        assert_eq!(fx.session.inbox_unread(), want);
+        assert_eq!(SessionStore::load(&config(&fx)).inbox_unread(), want);
+        // 同一张图又被收了一次（命中已有）：不再计数。
+        let again = enqueue(
+            &fx,
+            &grouped(RecordKind::Existing, &inbox.join("a.png"), "g", now_ms()),
+        );
+        fx.h.collected(vec![again], LIVE);
+        fx.h.flush(SEC2);
+        assert_eq!(fx.h.inbox_unread(), 2);
+    }
+
+    #[test]
+    fn inbox_counted_once_after_write_even_if_reapplied() {
+        let (_tmp, base, mut w) = sync_worker();
+        let inbox = base.join("lib").join("收集箱");
+        assert!(inbox.is_dir());
+        fs::write(inbox.join("n.png"), b"n").unwrap();
+        let r = grouped(RecordKind::New, &inbox.join("n.png"), "g", now_ms());
+        let q = queue::write_record(&base.join("config"), &r).unwrap();
+        w.collected(vec![(q.clone(), r.clone())], LIVE);
+        assert_eq!(w.inbox_unread(), 0, "写盘成功前不计数");
+        // 改动作废后再送来：只在最终删掉记录时计一次。
+        w.release_collected(0);
+        w.collected(vec![(q.clone(), r.clone())], LIVE);
+        w.write_dirty(true);
+        assert!(!q.exists());
+        assert_eq!(w.inbox_unread(), 1);
+        // 迟到的同一份（文件已删）：不再计数。
+        w.collected(vec![(q, r)], LIVE);
+        w.write_dirty(true);
+        assert_eq!(w.inbox_unread(), 1);
+    }
+
+    #[test]
+    fn inbox_cleared_on_open_and_seen() {
+        let fx = Fx::new();
+        let lib = fx.dir("lib");
+        fx.h.add(AddPath::Abs(lib.clone())).unwrap();
+        let inbox = lib.join("收集箱");
+        let put = |name: &str| {
+            fx.img(&format!("lib/收集箱/{name}"), name.as_bytes());
+            let item = enqueue(
+                &fx,
+                &grouped(RecordKind::New, &inbox.join(name), "g", now_ms()),
+            );
+            fx.h.collected(vec![item], LIVE);
+            fx.h.flush(SEC2);
+        };
+        put("a.png");
+        put("b.png");
+        assert_eq!(fx.h.inbox_unread(), 2);
+        // 打开的是别的目录：不清零。
+        fx.h.session_opened(1, lib.clone(), true, Vec::new());
+        assert_eq!(fx.h.inbox_unread(), 2);
+        fx.h.session_opened(2, inbox.clone(), true, Vec::new());
+        assert_eq!(fx.h.inbox_unread(), 0);
+        assert_eq!(inbox_counts(&fx).last(), Some(&0));
+        assert_eq!(fx.session.inbox_unread().map_or(0, |u| u.count), 0);
+        put("c.png");
+        assert_eq!(fx.h.inbox_unread(), 1);
+        fx.h.inbox_seen();
+        assert_eq!(fx.h.inbox_unread(), 0);
+        assert_eq!(inbox_counts(&fx).last(), Some(&0));
+    }
+
+    #[test]
+    fn inbox_cleared_on_default_change() {
+        let fx = Fx::new();
+        let lib = fx.dir("lib");
+        let other = fx.dir("other");
+        fx.h.add(AddPath::Abs(lib.clone())).unwrap();
+        let second = fx.h.add(AddPath::Abs(other.clone())).unwrap();
+        let put = |name: &str| {
+            fx.img(&format!("lib/收集箱/{name}"), name.as_bytes());
+            let item = enqueue(
+                &fx,
+                &grouped(
+                    RecordKind::New,
+                    &lib.join("收集箱").join(name),
+                    "g",
+                    now_ms(),
+                ),
+            );
+            fx.h.collected(vec![item], LIVE);
+            fx.h.flush(SEC2);
+        };
+        put("a.png");
+        assert_eq!(fx.h.inbox_unread(), 1);
+        fx.h.set_default(LibraryId(second.id));
+        assert_eq!(fx.h.inbox_unread(), 0);
+        assert_eq!(inbox_counts(&fx).last(), Some(&0));
+        // 新默认库的收集箱以外（原来的收集箱）再到图：不计数。
+        put("b.png");
+        assert_eq!(fx.h.inbox_unread(), 0);
+
+        // 改收集箱名字也清零。
+        let first = fx.h.list().into_iter().find(|l| !l.is_default).unwrap();
+        fx.h.set_default(LibraryId(first.id));
+        put("c.png");
+        assert_eq!(fx.h.inbox_unread(), 1);
+        fx.h.set_inbox("收件".into()).unwrap();
+        assert_eq!(fx.h.inbox_unread(), 0);
+        assert_eq!(inbox_counts(&fx).last(), Some(&0));
+    }
+
+    #[test]
+    fn inbox_path_created_on_demand() {
+        let fx = Fx::new();
+        assert_eq!(fx.h.inbox_path(), None, "没有默认库");
+        let lib = fx.dir("lib");
+        fx.h.add(AddPath::Abs(lib.clone())).unwrap();
+        fs::remove_dir(lib.join("收集箱")).unwrap();
+        assert_eq!(fx.h.inbox_path(), Some(lib.join("收集箱")));
+        assert!(lib.join("收集箱").is_dir());
+    }
+
+    #[test]
+    fn external_check_rescans_queue() {
+        let fx = Fx::new();
+        let lib = fx.dir("lib");
+        fx.h.add(AddPath::Abs(lib.clone())).unwrap();
+        let id = fx.img("lib/a.png", b"a");
+        let mut r = rec(
+            RecordKind::New,
+            &lib.join("a.png"),
+            "https://e.com/p",
+            &["x"],
+            1,
+        );
+        r.group = "g".into();
+        let q = queue::write_record(&config(&fx), &r).unwrap();
+        fx.h.poke();
+        assert_eq!(fx.tags_of(id), vec!["x"]);
+        fx.h.flush(SEC2);
+        assert!(!q.exists());
+        // 启动前就有的记录（积压）：不记撤销。
+        assert!(fx.undo.take().is_none());
     }
 }

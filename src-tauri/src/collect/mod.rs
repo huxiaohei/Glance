@@ -8,3 +8,5 @@ pub mod queue;
 pub mod b64;
 pub mod ids;
 pub mod host;
+pub mod consume;
+pub mod commands;

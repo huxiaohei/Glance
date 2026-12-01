@@ -98,6 +98,10 @@ pub enum LibraryEvent {
         code: NoticeCode,
         library: u32,
     },
+    /// 默认素材库收集箱里新到的图片数（侧栏蓝点）。
+    Inbox {
+        count: u32,
+    },
 }
 
 /// `rel` 相对会话根，`""` 表示整个根都在这个库里。
@@ -161,6 +165,10 @@ mod tests {
         assert_eq!(
             serde_json::to_string(&LibraryEvent::Tags).unwrap(),
             r#"{"type":"tags"}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&LibraryEvent::Inbox { count: 2 }).unwrap(),
+            r#"{"type":"inbox","count":2}"#
         );
     }
 }

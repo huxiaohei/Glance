@@ -90,6 +90,11 @@ impl Worker {
         self.session = Some((generation, root.clone()));
         self.session_recursive = recursive;
         self.emit_root_libs();
+        // 打开的就是收集箱：新图看到了，蓝点清零（设计 8 节）。
+        if self.is_inbox_dir(&root) {
+            let before = self.inbox_unread();
+            self.reset_inbox(before);
+        }
 
         let mut list_changed = false;
         for i in self.involved(&root) {

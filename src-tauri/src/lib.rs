@@ -16,7 +16,7 @@ mod lab;
 mod macos_service;
 pub mod protocol;
 mod shell;
-mod state;
+pub mod state;
 mod system;
 pub mod thumbs;
 mod update;
@@ -62,7 +62,7 @@ pub fn run() {
         .manage(undo.clone())
         .manage(batch::job::BatchState::default())
         .manage(shell::OpenRequests::default())
-        .setup(|app| {
+        .setup(move |app| {
             // 启动参数只记下，不发事件：前端挂载后主动取。
             let argv: Vec<String> = std::env::args().collect();
             let cwd = std::env::current_dir().unwrap_or_default();
@@ -91,19 +91,30 @@ pub fn run() {
             // 素材库清单与标注在工作线程里读，不占主线程。
             let config_dir = app.path().app_config_dir()?;
             let emitter = app.handle().clone();
-            app.manage(library::Handle::start(
+            // session.json 的唯一写入方：素材库工作线程（收集箱计数）也经它写。
+            let session_store = Arc::new(state::session::SessionStore::load(&config_dir));
+            // 本次启动的时刻：比它早的待登记记录是积压，不记撤销。
+            let started_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_millis() as i64);
+            let library = library::Handle::start(
                 config_dir.clone(),
                 app.path().home_dir()?,
-                vec![config_dir, app.path().app_cache_dir()?],
+                vec![config_dir.clone(), app.path().app_cache_dir()?],
                 registry,
                 lang_is_zh,
                 Box::new(move |ev| {
                     let _ = emitter.emit("library", ev);
                 }),
-            ));
-            let session_store = Arc::new(state::session::SessionStore::load(
-                &app.path().app_config_dir()?,
-            ));
+                undo,
+                session_store.clone(),
+            );
+            // 收件进程写下的待登记记录：启动时扫一遍，之后监听。起不来时由工作线程的定时检查兜底。
+            if let Some(consumer) = collect::consume::start(config_dir, library.clone(), started_ms)
+            {
+                app.manage(consumer);
+            }
+            app.manage(library);
             app.manage(RecentTargets::new(session_store.clone()));
             app.manage(session_store);
             app.manage(state::recents::RecentsState::load(
@@ -188,6 +199,9 @@ pub fn run() {
         library::commands::tag_delete,
         library::commands::library_poke,
         library::commands::annot_open_source,
+        collect::commands::inbox_unread,
+        collect::commands::inbox_seen,
+        collect::commands::library_open_inbox,
         state::settings::settings_get,
         state::settings::settings_set,
         lab::lab_register_dir,
@@ -258,6 +272,9 @@ pub fn run() {
         library::commands::tag_delete,
         library::commands::library_poke,
         library::commands::annot_open_source,
+        collect::commands::inbox_unread,
+        collect::commands::inbox_seen,
+        collect::commands::library_open_inbox,
         state::settings::settings_get,
         state::settings::settings_set
     ]);

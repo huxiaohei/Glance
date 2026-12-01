@@ -14,6 +14,29 @@ pub struct SessionFile {
     pub recent_targets: Vec<String>,
     pub basket: Vec<String>,
     pub edit_params: EditParamsMemory,
+    /// 默认素材库收集箱里新到的图片数（侧栏蓝点）；字段坏了按没有处理。
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient"
+    )]
+    pub inbox_unread: Option<InboxUnread>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InboxUnread {
+    /// 默认素材库的 uid；与当前默认库不同时这份计数作废。
+    pub lib: String,
+    pub count: u32,
+}
+
+/// 解析不了就是 `None`，不让一个坏字段把整个文件变成读不出。
+fn lenient<'de, D: Deserializer<'de>, T: serde::de::DeserializeOwned>(
+    d: D,
+) -> Result<Option<T>, D::Error> {
+    let v = Value::deserialize(d)?;
+    Ok(serde_json::from_value(v).ok())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -292,6 +315,14 @@ impl SessionStore {
         self.update(|f| f.edit_params = p);
     }
 
+    pub fn inbox_unread(&self) -> Option<InboxUnread> {
+        self.lock().inbox_unread.clone()
+    }
+
+    pub fn set_inbox_unread(&self, v: Option<InboxUnread>) {
+        self.update(|f| f.inbox_unread = v);
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, SessionFile> {
         self.file.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -321,6 +352,49 @@ mod tests {
         let s = SessionStore::load(dir.path());
         assert!(s.basket().is_empty());
         assert_eq!(s.recent_targets(), vec!["/a".to_string()]);
+    }
+
+    #[test]
+    fn session_file_old_without_field_loads() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("session.json"),
+            r#"{"recentTargets":["/a"],"basket":["/b"]}"#,
+        )
+        .unwrap();
+        let s = SessionStore::load(dir.path());
+        assert_eq!(s.inbox_unread(), None);
+        assert_eq!(s.basket(), vec!["/b".to_string()]);
+    }
+
+    #[test]
+    fn inbox_unread_roundtrip_and_bad_field() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = SessionStore::load(dir.path());
+        s.set_basket(vec!["/b".into()]);
+        let v = InboxUnread {
+            lib: "u1".into(),
+            count: 3,
+        };
+        s.set_inbox_unread(Some(v.clone()));
+        let text = std::fs::read_to_string(dir.path().join("session.json")).unwrap();
+        let json: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(
+            json["inboxUnread"],
+            serde_json::json!({"lib": "u1", "count": 3})
+        );
+        let again = SessionStore::load(dir.path());
+        assert_eq!(again.inbox_unread(), Some(v));
+        assert_eq!(again.basket(), vec!["/b".to_string()]);
+        // 坏的字段不连累其他字段。
+        std::fs::write(
+            dir.path().join("session.json"),
+            r#"{"basket":["/b"],"inboxUnread":{"lib":5}}"#,
+        )
+        .unwrap();
+        let bad = SessionStore::load(dir.path());
+        assert_eq!(bad.inbox_unread(), None);
+        assert_eq!(bad.basket(), vec!["/b".to_string()]);
     }
 
     #[test]

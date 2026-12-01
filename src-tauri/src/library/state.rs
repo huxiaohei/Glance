@@ -9,7 +9,9 @@ use super::recover::{self, FileInfo, RealDisk};
 use super::store::{self, Doc, FileStamp, Loaded};
 use super::types::*;
 use crate::catalog::registry::{FileId, Registry};
-use std::collections::{HashSet, VecDeque};
+use crate::fileops::undo::UndoLog;
+use crate::state::session::SessionStore;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -105,6 +107,16 @@ pub struct Worker {
     pub(super) stuck: HashSet<PathBuf>,
     /// 已为之记过日志的、在素材库里但键不合规的记录文件（只记一次）。
     pub(super) warned: HashSet<PathBuf>,
+    /// 与文件操作共用的撤销日志：运行中收到的图记一步 `Collect`。
+    pub(super) undo: UndoLog,
+    /// `session.json` 的唯一写入方：收集箱计数存在这里。
+    pub(super) session_store: Arc<SessionStore>,
+    /// 本次启动的时刻：定时重扫队列时，`ms` 不早于它的记录算运行中新到的。
+    pub(super) started_ms: i64,
+    /// 这次运行里已经记过撤销的队列文件：同一份再应用时不再记。
+    pub(super) undo_recorded: HashSet<PathBuf>,
+    /// 待删的 `new` 记录文件 → 它的图片路径；删掉记录时才算进收集箱计数。
+    pub(super) pending_new: HashMap<PathBuf, PathBuf>,
 }
 
 pub(super) fn now_ms() -> i64 {
@@ -202,6 +214,11 @@ impl Worker {
             applied: HashSet::new(),
             stuck: HashSet::new(),
             warned: HashSet::new(),
+            undo: UndoLog::default(),
+            session_store: Arc::new(SessionStore::memory()),
+            started_ms: now_ms(),
+            undo_recorded: HashSet::new(),
+            pending_new: HashMap::new(),
         }
     }
 
@@ -722,6 +739,11 @@ impl Worker {
         }
         if list_changed {
             self.emit_libraries();
+        }
+        // 库上线后补登记：收件进程写下、当时没能应用的记录（设计 8 节）。
+        let items = crate::collect::queue::read_all(&self.config_dir);
+        if !items.is_empty() {
+            self.collected(items, self.started_ms);
         }
     }
 
