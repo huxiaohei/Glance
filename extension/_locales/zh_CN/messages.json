@@ -103,5 +103,23 @@
         "content": "$2"
       }
     }
+  },
+  "picker_noLibrary": {
+    "message": "还没有素材库"
+  },
+  "picker_back": {
+    "message": "‹ 返回"
+  },
+  "picker_here": {
+    "message": "收进这里"
+  },
+  "picker_cancel": {
+    "message": "取消"
+  },
+  "picker_noDirs": {
+    "message": "没有子文件夹"
+  },
+  "picker_unknown": {
+    "message": "不可用"
   }
 }

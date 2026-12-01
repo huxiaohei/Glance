@@ -103,5 +103,23 @@
         "content": "$2"
       }
     }
+  },
+  "picker_noLibrary": {
+    "message": "No library yet"
+  },
+  "picker_back": {
+    "message": "‹ Back"
+  },
+  "picker_here": {
+    "message": "Collect here"
+  },
+  "picker_cancel": {
+    "message": "Cancel"
+  },
+  "picker_noDirs": {
+    "message": "No subfolders"
+  },
+  "picker_unknown": {
+    "message": "Unavailable"
   }
 }

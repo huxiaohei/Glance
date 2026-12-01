@@ -81,7 +81,7 @@ chrome.contextMenus.onClicked.addListener((info, tab) => {
     if (id === MENU_PICK) {
       const m: PickMsg = { type: "glance:pick", src };
       try {
-        await chrome.tabs.sendMessage(tabId, m, { frameId: info.frameId ?? 0 });
+        await chrome.tabs.sendMessage(tabId, m, { frameId: 0 }); // 界面只在顶层框架
       } catch {
         /* 页面没有脚本 */
       }
