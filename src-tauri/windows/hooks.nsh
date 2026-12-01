@@ -2,6 +2,37 @@
 ; 只写 OpenWithProgids 与“应用能力”登记，不写扩展名键的默认值，不碰用户已选的默认程序。
 ; 根键一律 SHCTX：当前用户安装写 HKCU，所有用户安装写 HKLM。
 
+; 浏览器扩展的本机通道（Native Messaging）：主机名、清单文件与 Chrome / Edge 的登记。
+; 与 src/collect/register.rs 的 HOST_NAME 一致；清单里的 allowed_origins 与 collect/ids.rs 的商店 ID 一致（上架前为空）。
+!ifndef HOST_NAME
+  !define HOST_NAME "app.glance.collector"
+!endif
+
+; 把 $0 里的每个反斜杠写成两个（JSON 转义），结果放回 $0。
+Function GlanceEscapeBackslash
+  Push $1
+  Push $2
+  Push $3
+  StrCpy $1 ""
+  StrCpy $2 0
+  glance_esc_loop:
+    StrCpy $3 $0 1 $2
+    StrCmp $3 "" glance_esc_done
+    StrCmp $3 "\" glance_esc_bs 0
+    StrCpy $1 "$1$3"
+    Goto glance_esc_next
+  glance_esc_bs:
+    StrCpy $1 "$1\\"
+  glance_esc_next:
+    IntOp $2 $2 + 1
+    Goto glance_esc_loop
+  glance_esc_done:
+  StrCpy $0 $1
+  Pop $3
+  Pop $2
+  Pop $1
+FunctionEnd
+
 !macro NSIS_HOOK_POSTINSTALL
   ; 菜单文字随安装语言：简体中文 2052，其余英文
   Push $0
@@ -56,12 +87,28 @@
   WriteRegStr SHCTX "Software\Classes\Directory\Background\shell\Glance" "Icon" '$INSTDIR\${MAINBINARYNAME}.exe,0'
   WriteRegStr SHCTX "Software\Classes\Directory\Background\shell\Glance\command" "" '"$INSTDIR\${MAINBINARYNAME}.exe" "%V"'
 
+  ; 浏览器扩展的本机通道：写清单，再让 Chrome / Edge 指向它
+  Push $0
+  Push $1
+  StrCpy $0 "$INSTDIR\${MAINBINARYNAME}.exe"
+  Call GlanceEscapeBackslash
+  FileOpen $1 "$INSTDIR\${HOST_NAME}.json" w
+  FileWrite $1 '{"name": "${HOST_NAME}", "description": "Glance", "path": "$0", "type": "stdio", "allowed_origins": []}$\r$\n'
+  FileClose $1
+  WriteRegStr SHCTX "Software\Google\Chrome\NativeMessagingHosts\${HOST_NAME}" "" "$INSTDIR\${HOST_NAME}.json"
+  WriteRegStr SHCTX "Software\Microsoft\Edge\NativeMessagingHosts\${HOST_NAME}" "" "$INSTDIR\${HOST_NAME}.json"
+  Pop $1
+  Pop $0
+
   Pop $0
   ; 通知资源管理器刷新关联
   System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
 !macroend
 
 !macro NSIS_HOOK_PREUNINSTALL
+  DeleteRegKey SHCTX "Software\Google\Chrome\NativeMessagingHosts\${HOST_NAME}"
+  DeleteRegKey SHCTX "Software\Microsoft\Edge\NativeMessagingHosts\${HOST_NAME}"
+  Delete "$INSTDIR\${HOST_NAME}.json"
   DeleteRegKey SHCTX "Software\Classes\Glance.Image"
   DeleteRegValue SHCTX "Software\RegisteredApplications" "Glance"
   DeleteRegKey SHCTX "Software\Glance\Capabilities"

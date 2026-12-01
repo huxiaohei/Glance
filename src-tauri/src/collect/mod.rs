@@ -10,3 +10,4 @@ pub mod ids;
 pub mod host;
 pub mod consume;
 pub mod commands;
+pub mod register;

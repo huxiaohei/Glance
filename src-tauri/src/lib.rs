@@ -110,6 +110,17 @@ pub fn run() {
                 session_store.clone(),
                 started_ms,
             );
+            // 浏览器本机通道的登记：后台线程里检查、缺了就补，失败静默。
+            if let (Ok(home), Ok(exe)) = (app.path().home_dir(), std::env::current_exe()) {
+                let env = collect::register::RegEnv {
+                    home,
+                    config_dir: config_dir.clone(),
+                    exe,
+                };
+                let _ = std::thread::Builder::new()
+                    .name("glance-collector-reg".into())
+                    .spawn(move || collect::register::ensure(&env));
+            }
             // 收件进程写下的待登记记录：启动时扫一遍，之后监听。起不来时由工作线程的定时检查兜底。
             if let Some(consumer) = collect::consume::start(config_dir, library.clone(), started_ms)
             {
@@ -203,6 +214,9 @@ pub fn run() {
         collect::commands::inbox_unread,
         collect::commands::inbox_seen,
         collect::commands::library_open_inbox,
+        collect::commands::collector_status,
+        collect::commands::collector_repair,
+        collect::commands::collector_open_store,
         state::settings::settings_get,
         state::settings::settings_set,
         lab::lab_register_dir,
@@ -276,6 +290,9 @@ pub fn run() {
         collect::commands::inbox_unread,
         collect::commands::inbox_seen,
         collect::commands::library_open_inbox,
+        collect::commands::collector_status,
+        collect::commands::collector_repair,
+        collect::commands::collector_open_store,
         state::settings::settings_get,
         state::settings::settings_set
     ]);

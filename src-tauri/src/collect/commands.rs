@@ -1,7 +1,69 @@
 //! 收集箱的命令：未看过的新图数、看过了、打开收集箱。
 
+use super::register::{self, Browser, CollectorInfo, RegEnv, StoreReady};
 use crate::library::Handle;
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Manager, State};
+
+/// 商店地址：上架后填，地址只写在这里，前端传不进。
+pub const CHROME_STORE_URL: Option<&str> = None;
+pub const EDGE_STORE_URL: Option<&str> = None;
+
+fn store_url(browser: Browser) -> Option<&'static str> {
+    match browser {
+        Browser::Chrome => CHROME_STORE_URL,
+        Browser::Edge => EDGE_STORE_URL,
+    }
+}
+
+pub fn store_ready() -> StoreReady {
+    StoreReady {
+        chrome: CHROME_STORE_URL.is_some(),
+        edge: EDGE_STORE_URL.is_some(),
+    }
+}
+
+/// 登记环境：Tauri 路径解不出来时返回 `None`。
+pub fn reg_env(app: &AppHandle) -> Option<RegEnv> {
+    Some(RegEnv {
+        home: app.path().home_dir().ok()?,
+        config_dir: app.path().app_config_dir().ok()?,
+        exe: std::env::current_exe().ok()?,
+    })
+}
+
+fn info(app: &AppHandle) -> CollectorInfo {
+    let status = match reg_env(app) {
+        Some(env) => register::status(&env),
+        None => register::CollectorStatus::NoBrowser,
+    };
+    CollectorInfo {
+        status,
+        store_ready: store_ready(),
+    }
+}
+
+/// 设置里“浏览器扩展”一组的连接状态。
+#[tauri::command(async)]
+pub fn collector_status(app: AppHandle) -> CollectorInfo {
+    info(&app)
+}
+
+/// “修复连接”：重写清单（Windows 上还有注册表项），返回修复后的状态。
+#[tauri::command(async)]
+pub fn collector_repair(app: AppHandle) -> CollectorInfo {
+    if let Some(env) = reg_env(&app) {
+        let _ = register::repair(&env);
+    }
+    info(&app)
+}
+
+/// 打开浏览器的扩展商店页。没有地址（还没上架）时返回 `Err`。
+#[allow(clippy::result_unit_err)]
+#[tauri::command(async)]
+pub fn collector_open_store(browser: Browser) -> Result<(), ()> {
+    let url = store_url(browser).ok_or(())?;
+    tauri_plugin_opener::open_url(url, None::<&str>).map_err(|_| ())
+}
 
 /// 默认素材库收集箱里还没看过的新图数（侧栏蓝点）。
 #[tauri::command(async)]
@@ -25,5 +87,24 @@ pub fn library_open_inbox(app: AppHandle, library: State<'_, Handle>) -> bool {
             true
         }
         None => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn open_store_unavailable() {
+        assert!(CHROME_STORE_URL.is_none() && EDGE_STORE_URL.is_none());
+        assert!(collector_open_store(Browser::Chrome).is_err());
+        assert!(collector_open_store(Browser::Edge).is_err());
+        assert_eq!(
+            store_ready(),
+            StoreReady {
+                chrome: false,
+                edge: false
+            }
+        );
     }
 }

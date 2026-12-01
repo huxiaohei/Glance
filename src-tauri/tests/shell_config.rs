@@ -22,9 +22,11 @@ fn macos_关联的扩展名与扫描一致() {
         assert_eq!(a["rank"], "Alternate");
         assert_eq!(a["role"], "Viewer");
     }
-    assert!(assocs.iter().any(|a| a["contentTypes"]
-        .as_array()
-        .is_some_and(|c| c.iter().any(|t| t == "public.folder"))));
+    assert!(assocs.iter().any(|a| {
+        a["contentTypes"]
+            .as_array()
+            .is_some_and(|c| c.iter().any(|t| t == "public.folder"))
+    }));
 }
 
 #[test]
@@ -119,10 +121,47 @@ fn windows_钩子覆盖全部扩展名且装卸对称() {
 fn windows_钩子登记应用能力且卸载时删除() {
     let hooks = 读钩子();
     for ext in IMAGE_EXTS {
-        let line = format!("\"Software\\Glance\\Capabilities\\FileAssociations\" \".{ext}\" \"Glance.Image\"");
-        assert_eq!(hooks.matches(&line).count(), 1, "{ext} 的能力登记应恰好一次");
+        let line = format!(
+            "\"Software\\Glance\\Capabilities\\FileAssociations\" \".{ext}\" \"Glance.Image\""
+        );
+        assert_eq!(
+            hooks.matches(&line).count(),
+            1,
+            "{ext} 的能力登记应恰好一次"
+        );
     }
     assert!(hooks.contains("WriteRegStr SHCTX \"Software\\RegisteredApplications\" \"Glance\" \"Software\\Glance\\Capabilities\""));
     assert!(hooks.contains("DeleteRegValue SHCTX \"Software\\RegisteredApplications\" \"Glance\""));
     assert!(hooks.contains("DeleteRegKey SHCTX \"Software\\Glance\\Capabilities\""));
+}
+
+#[test]
+fn nsis_registers_collector() {
+    use glance_lib::collect::ids::{CHROME_STORE_ID, EDGE_STORE_ID};
+    let hooks = 读钩子();
+    assert!(hooks.contains("!define HOST_NAME \"app.glance.collector\""));
+    for key in [
+        "Software\\Google\\Chrome\\NativeMessagingHosts\\${HOST_NAME}",
+        "Software\\Microsoft\\Edge\\NativeMessagingHosts\\${HOST_NAME}",
+    ] {
+        let write = format!("WriteRegStr SHCTX \"{key}\" \"\" ");
+        let del = format!("DeleteRegKey SHCTX \"{key}\"");
+        assert_eq!(hooks.matches(&write).count(), 1, "{key} 应写一次");
+        assert_eq!(hooks.matches(&del).count(), 1, "{key} 应删一次");
+    }
+    assert!(hooks.contains("Delete \"$INSTDIR\\${HOST_NAME}.json\""));
+    assert!(hooks.contains("\"type\": \"stdio\""));
+    // 白名单与 ids.rs 的商店 ID 一致（两个都没填时是空数组；开发 ID 不进安装器）。
+    let ids: Vec<&str> = [CHROME_STORE_ID, EDGE_STORE_ID]
+        .into_iter()
+        .flatten()
+        .collect();
+    if ids.is_empty() {
+        assert!(hooks.contains("\"allowed_origins\": []"));
+    } else {
+        for id in ids {
+            assert!(hooks.contains(&format!("chrome-extension://{id}/")));
+        }
+    }
+    assert!(!hooks.contains(glance_lib::collect::ids::DEV_ID));
 }
