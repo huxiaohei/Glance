@@ -61,5 +61,47 @@
   },
   "err_unknown": {
     "message": "收集失败"
+  },
+  "menu_root": {
+    "message": "收进 Glance"
+  },
+  "menu_default": {
+    "message": "$p1$（默认）",
+    "placeholders": {
+      "p1": {
+        "content": "$1"
+      }
+    }
+  },
+  "menu_pick": {
+    "message": "选择其他位置…"
+  },
+  "menu_noHost": {
+    "message": "连不上 Glance：请先打开一次 Glance"
+  },
+  "menu_noLibrary": {
+    "message": "Glance 里还没有素材库"
+  },
+  "toast_saved": {
+    "message": "已收进 $p1$  $p2$",
+    "placeholders": {
+      "p1": {
+        "content": "$1"
+      },
+      "p2": {
+        "content": "$2"
+      }
+    }
+  },
+  "toast_exists": {
+    "message": "已在 $p1$  $p2$",
+    "placeholders": {
+      "p1": {
+        "content": "$1"
+      },
+      "p2": {
+        "content": "$2"
+      }
+    }
   }
 }

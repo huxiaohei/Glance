@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { HostClient, type Port } from "./client";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { HostClient, IDLE_MS, IMAGE_MS, type Port } from "./client";
 import { CHUNK } from "./proto";
 
 class FakePort implements Port {
@@ -128,6 +128,47 @@ describe("HostClient", () => {
     expect(await c.hello({ ext: "1", browser: "chrome", lang: "en" })).toEqual({
       ok: false,
       code: "noHost",
+    });
+  });
+
+  describe("timeouts", () => {
+    afterEach(() => vi.useRealTimers());
+
+    it("hello with no reply for 60 s disconnects the port", async () => {
+      vi.useFakeTimers();
+      const port = new FakePort();
+      const spy = vi.spyOn(port, "disconnect");
+      const c = new HostClient(() => port);
+      const p = c.hello({ ext: "1", browser: "chrome", lang: "en" });
+      await vi.advanceTimersByTimeAsync(IDLE_MS - 1);
+      expect(spy).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(2);
+      expect(await p).toEqual({ ok: false, code: "disconnected" });
+      expect(spy).toHaveBeenCalled();
+      expect(c.closed).toBe(true);
+    });
+
+    it("an image with no reply for 120 s disconnects and ends the queue", async () => {
+      vi.useFakeTimers();
+      const port = new FakePort();
+      const c = new HostClient(() => port);
+      const p1 = c.collect(meta, new Uint8Array(5));
+      const p2 = c.collect(meta, new Uint8Array(5));
+      await vi.advanceTimersByTimeAsync(IMAGE_MS + 1);
+      expect(await p1).toEqual({ ok: false, code: "disconnected" });
+      expect(await p2).toEqual({ ok: false, code: "disconnected" });
+    });
+
+    it("a timely reply cancels the timer", async () => {
+      vi.useFakeTimers();
+      const port = new FakePort();
+      const c = new HostClient(() => port);
+      const p = c.dirs("u", "");
+      await vi.advanceTimersByTimeAsync(10);
+      port.reply({ id: port.sent[0].id, ok: true, dirs: [] });
+      expect((await p).ok).toBe(true);
+      await vi.advanceTimersByTimeAsync(IDLE_MS * 2);
+      expect(c.closed).toBe(false);
     });
   });
 });

@@ -1,0 +1,31 @@
+import type { Hello } from "../shared/proto";
+import { targetLabel, type Target } from "../shared/targets";
+
+export type MenuItem = chrome.contextMenus.CreateProperties;
+
+export const MENU_ROOT = "glance";
+export const MENU_INBOX = "glance:inbox";
+export const MENU_PICK = "glance:pick";
+export const MENU_INFO = "glance:info";
+export const MENU_RECENT = "glance:recent:";
+
+/** 纯函数：按连接状态与最近目标给出右键菜单。 */
+export function buildMenu(hello: Hello | null, recent: Target[], msg: (k: string, s?: string) => string = (k, s) => chrome.i18n.getMessage(k, s)): MenuItem[] {
+  const root: MenuItem = { id: MENU_ROOT, title: msg("menu_root"), contexts: ["image"] };
+  const child = (i: Partial<MenuItem> & { id: string }): MenuItem => ({ parentId: MENU_ROOT, contexts: ["image"], ...i });
+  if (!hello) return [root, child({ id: MENU_INFO, title: msg("menu_noHost") })];
+  if (hello.libs.length === 0) return [root, child({ id: MENU_INFO, title: msg("menu_noLibrary") })];
+  const items: MenuItem[] = [root, child({ id: MENU_INBOX, title: msg("menu_default", hello.inbox) })];
+  recent.slice(0, 3).forEach((t, i) => {
+    const title = targetLabel(t, hello, msg);
+    if (title) items.push(child({ id: MENU_RECENT + i, title }));
+  });
+  items.push(child({ id: "glance:sep", type: "separator" }), child({ id: MENU_PICK, title: msg("menu_pick") }));
+  return items;
+}
+
+/** 重建右键菜单。 */
+export async function applyMenu(items: MenuItem[]): Promise<void> {
+  await chrome.contextMenus.removeAll();
+  for (const it of items) chrome.contextMenus.create(it);
+}

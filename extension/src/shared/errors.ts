@@ -23,3 +23,10 @@ export const ERR_CODES = [
 export function errorMessageKey(code: string): string {
   return (ERR_CODES as readonly string[]).includes(code) ? `err_${code}` : "err_unknown";
 }
+
+/** 带错误码的异常；码与 `ERR_CODES` 一致。 */
+export class CodedError extends Error {
+  constructor(public code: string) {
+    super(code);
+  }
+}

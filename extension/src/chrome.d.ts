@@ -30,4 +30,31 @@ declare namespace chrome {
     }
     const local: Area;
   }
+  interface Tab {
+    id?: number;
+    url?: string;
+    title?: string;
+  }
+  namespace tabs {
+    function sendMessage(tabId: number, message: unknown, options?: { frameId?: number }): Promise<any>;
+  }
+  namespace contextMenus {
+    interface CreateProperties {
+      id: string;
+      title?: string;
+      parentId?: string;
+      contexts?: string[];
+      type?: "normal" | "separator";
+      enabled?: boolean;
+    }
+    interface OnClickData {
+      menuItemId: string | number;
+      srcUrl?: string;
+      pageUrl?: string;
+      frameId?: number;
+    }
+    function create(props: CreateProperties, cb?: () => void): void;
+    function removeAll(): Promise<void>;
+    const onClicked: { addListener(cb: (info: OnClickData, tab?: Tab) => void): void };
+  }
 }

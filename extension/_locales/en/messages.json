@@ -61,5 +61,47 @@
   },
   "err_unknown": {
     "message": "Collecting failed"
+  },
+  "menu_root": {
+    "message": "Collect to Glance"
+  },
+  "menu_default": {
+    "message": "$p1$ (default)",
+    "placeholders": {
+      "p1": {
+        "content": "$1"
+      }
+    }
+  },
+  "menu_pick": {
+    "message": "Choose another location…"
+  },
+  "menu_noHost": {
+    "message": "Cannot reach Glance: open Glance once first"
+  },
+  "menu_noLibrary": {
+    "message": "No library in Glance yet"
+  },
+  "toast_saved": {
+    "message": "Saved to $p1$  $p2$",
+    "placeholders": {
+      "p1": {
+        "content": "$1"
+      },
+      "p2": {
+        "content": "$2"
+      }
+    }
+  },
+  "toast_exists": {
+    "message": "Already in $p1$  $p2$",
+    "placeholders": {
+      "p1": {
+        "content": "$1"
+      },
+      "p2": {
+        "content": "$2"
+      }
+    }
   }
 }

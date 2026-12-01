@@ -22,6 +22,11 @@ export interface Port {
 
 const fail = (code: string): Failure => ({ ok: false, code });
 
+/** 请求在这么久内没有应答就断开连接，当作 `disconnected`。 */
+export const IDLE_MS = 60_000;
+/** 单张图在途（`begin`、`end` 各自等应答）的上限。 */
+export const IMAGE_MS = 120_000;
+
 type Waiter = (r: any) => void;
 
 /**
@@ -71,17 +76,27 @@ export class HostClient {
   }
 
   /** 发一条请求并等同 id 的应答。 */
-  private ask(req: Request): Promise<any> {
+  private ask(req: Request, limit: number = IDLE_MS): Promise<any> {
     if (this.dead || !this.port) return Promise.resolve(fail(this.dead ?? "disconnected"));
     return new Promise((resolve) => {
-      this.waiters.set(req.id, resolve);
+      const timer = setTimeout(() => this.close(), limit);
+      this.waiters.set(req.id, (r) => {
+        clearTimeout(timer);
+        resolve(r);
+      });
       try {
         this.send(req);
       } catch {
+        clearTimeout(timer);
         this.waiters.delete(req.id);
         resolve(fail("disconnected"));
       }
     });
+  }
+
+  /** 连接已断开或超时关闭；之后要重新建一个客户端。 */
+  get closed(): boolean {
+    return this.dead !== null;
   }
 
   private queue<T>(job: () => Promise<T>): Promise<T> {
@@ -100,7 +115,7 @@ export class HostClient {
 
   collect(meta: CollectMeta, bytes: Uint8Array): Promise<Reply<CollectResult>> {
     return this.queue(async () => {
-      const begin = await this.ask({ type: "begin", id: this.id(), v: PROTO, size: bytes.length, ...meta });
+      const begin = await this.ask({ type: "begin", id: this.id(), v: PROTO, size: bytes.length, ...meta }, IMAGE_MS);
       if (!begin.ok) return begin as Failure;
       let seq = 0;
       try {
@@ -110,10 +125,10 @@ export class HostClient {
         }
       } catch {
         // 传到一半出错：补一个 end 让主机丢弃在途数据，再报断开。
-        void this.ask({ type: "end", id: this.id() });
+        void this.ask({ type: "end", id: this.id() }, IMAGE_MS);
         return fail("disconnected");
       }
-      return (await this.ask({ type: "end", id: this.id() })) as Reply<CollectResult>;
+      return (await this.ask({ type: "end", id: this.id() }, IMAGE_MS)) as Reply<CollectResult>;
     });
   }
 
