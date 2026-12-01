@@ -14,6 +14,7 @@ import { opTargets, pickAndTransfer, readTargets, transferTo, transferToNewChild
 import { popup } from "./nativeMenu";
 import { canPaste } from "./paste";
 import { singleSource } from "./singleSource";
+import { batchTargets } from "../views/grid/gridCommands";
 
 export type MenuNode =
   | { kind: "item"; label: string; accelerator?: string; enabled: boolean; run(): void }
@@ -137,9 +138,21 @@ export async function showImageMenu(): Promise<void> {
   }
 }
 
-/** 网格空白处的菜单：只有“粘贴”，是否可用与快捷键一致（canPaste）。 */
+/** 网格空白处的菜单：“粘贴”（是否可用与快捷键一致，canPaste），网格里另有批量压缩 / 批量转格式。 */
 export function buildBlankMenu(): MenuNode[] {
-  return commandItem("file.paste", canPaste());
+  const out = commandItem("file.paste", canPaste());
+  // 网格里（命令已注册）才有：处理对象同工具栏的“批量压缩”，没有选中时是当前列表里的全部图片
+  const targets = batchTargets();
+  const { entries } = useCatalog.getState();
+  const names = targets.map((id) => entries.get(id)?.name ?? "");
+  const unavailable = targets.length > 0 && allUnavailable(useThumbs.getState().unavailable, targets);
+  const ok = targets.length > 0 && !batchRunning() && !unavailable;
+  const batch = [
+    ...commandItem("grid.batchCompress", ok && !allNoCompressNames(names)),
+    ...commandItem("grid.batchConvert", ok),
+  ];
+  if (out.length > 0 && batch.length > 0) out.push({ kind: "separator" });
+  return [...out, ...batch];
 }
 
 /** 弹出空白处菜单；弹出出错不向外抛。 */

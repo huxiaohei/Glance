@@ -10,9 +10,38 @@ import { needsShotTime } from "../../lib/effectiveListing";
 import { CELL_MAX, CELL_MIN, useListView } from "../../stores/listView";
 import CompareButton from "../common/CompareButton";
 import { loadRecents, useRecents } from "../../stores/recents";
+import { allCommands } from "../../app/commands";
+import { useBatch } from "../../stores/batch";
+import { useGridCtx } from "../../stores/gridCtx";
+import { useSelection } from "../../stores/selection";
 
 const SORTS: SortKey[] = ["name", "mtime", "size", "shotTime"];
 const GROUPS: GroupBy[] = ["dir", "day"];
+
+/** 常驻的“批量压缩”：有选中时处理选中的图，没有选中时处理当前列表里的全部图片（对象由 grid.batchCompress 决定）。 */
+function CompressButton() {
+  const selected = useSelection((s) => s.ids.size);
+  const total = useGridCtx((s) => s.list.ids.length);
+  const busy = useBatch((s) => s.progress !== null);
+  const empty = selected === 0 && total === 0;
+  const title = busy
+    ? t("batch.running")
+    : empty
+      ? t("toolbar.compress.empty")
+      : selected > 0
+        ? t("toolbar.compress.selected", { n: selected })
+        : t("toolbar.compress.all", { n: total });
+  return (
+    <button
+      type="button"
+      disabled={busy || empty}
+      title={title}
+      onClick={() => allCommands().find((c) => c.id === "grid.batchCompress")?.run({ shift: false, repeat: false })}
+    >
+      {t("toolbar.compress")}
+    </button>
+  );
+}
 
 function GridToolbar() {
   const root = useCatalog((s) => s.root);
@@ -83,6 +112,7 @@ function GridToolbar() {
           onChange={(e) => useListView.getState().setCell(Number(e.target.value))}
         />
       </label>
+      <CompressButton />
       <CompareButton />
       <button type="button" onClick={() => void pickAndOpenFolder()}>{t("grid.openOther")}</button>
       <button

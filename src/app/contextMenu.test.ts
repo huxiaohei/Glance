@@ -30,6 +30,7 @@ import { registerEditCommands } from "../views/edit/editCommands";
 import { opTargets, pickAndTransfer, transferTo, transferToNewChild } from "./fileOps";
 import { popup } from "./nativeMenu";
 import { useSettings } from "../stores/settings";
+import { useGridCtx } from "../stores/gridCtx";
 
 let unregister: Array<() => void> = [];
 beforeEach(() => {
@@ -262,14 +263,18 @@ describe("showImageMenu", () => {
 });
 
 describe("buildBlankMenu / showBlankMenu", () => {
+  const list = (ids: number[]) => ({ ids, groups: [{ key: "", start: 0, count: ids.length, total: ids.length }], groupBy: "dir" as const });
+  beforeEach(() => {
+    useGridCtx.setState({ list: list([]) });
+    useCatalog.setState({ entries: new Map() });
+  });
   afterEach(() => setLanguage("system"));
 
-  it("恰好一项“粘贴”（中文），网格视图下可用；设置对话框打开时置灰", () => {
+  it("“粘贴”（中文），网格视图下可用；设置对话框打开时置灰", () => {
     setLanguage("zh-CN");
     useCatalog.setState({ root: { path: "/r" } as never });
     useNav.getState().reset();
     const m = buildBlankMenu();
-    expect(m).toHaveLength(1);
     expect(m[0].kind).toBe("item");
     expect((m[0] as Item).label).toBe("粘贴");
     expect((m[0] as Item).enabled).toBe(true);
@@ -286,10 +291,27 @@ describe("buildBlankMenu / showBlankMenu", () => {
     expect((buildBlankMenu()[0] as Item).label).toBe("Paste");
   });
 
-  it("showBlankMenu 把这一项交给 popup", () => {
+  it("网格里另有批量压缩与批量转格式，处理当前列表；列表为空时置灰", () => {
+    setLanguage("zh-CN");
+    expect(labels(buildBlankMenu())).toEqual(["粘贴", "-", "批量压缩…", "批量转格式…"]);
+    expect((find(buildBlankMenu(), "批量压缩…") as Item).enabled).toBe(false);
+    useGridCtx.setState({ list: list([1, 2]) });
+    expect((find(buildBlankMenu(), "批量压缩…") as Item).enabled).toBe(true);
+    expect((find(buildBlankMenu(), "批量转格式…") as Item).enabled).toBe(true);
+  });
+
+  it("列表里全是不能压缩的格式：批量压缩置灰，转格式可用", () => {
+    setLanguage("zh-CN");
+    useGridCtx.setState({ list: list([1, 2]) });
+    useCatalog.setState({ entries: new Map([[1, { id: 1, name: "a.gif" }], [2, { id: 2, name: "b.heic" }]]) as never });
+    expect((find(buildBlankMenu(), "批量压缩…") as Item).enabled).toBe(false);
+    expect((find(buildBlankMenu(), "批量转格式…") as Item).enabled).toBe(true);
+  });
+
+  it("showBlankMenu 把菜单交给 popup", () => {
     setLanguage("zh-CN");
     showBlankMenu();
     expect(popup).toHaveBeenCalledTimes(1);
-    expect(labels(vi.mocked(popup).mock.calls[0][0])).toEqual(["粘贴"]);
+    expect(labels(vi.mocked(popup).mock.calls[0][0])[0]).toBe("粘贴");
   });
 });

@@ -12,6 +12,10 @@ import { useBasket } from "../../stores/basket";
 import { topView, useNav } from "../../stores/nav";
 import { useHelp } from "../../app/useKeyboard";
 import GridToolbar from "./GridToolbar";
+import { registerCommands } from "../../app/commands";
+import { useGridCtx } from "../../stores/gridCtx";
+import { useSelection } from "../../stores/selection";
+import { useBatch } from "../../stores/batch";
 
 vi.mock("../../app/openFolder", () => ({
   openFolder: vi.fn(),
@@ -19,11 +23,7 @@ vi.mock("../../app/openFolder", () => ({
 }));
 
 vi.mock("../../app/nativeMenu", () => ({ popup: vi.fn() }));
-vi.mock("../../ipc/api", () => ({
-  recentsList: vi.fn(),
-  recentsPin: vi.fn(),
-  recentsRemove: vi.fn(),
-}));
+vi.mock("../../ipc/api");
 
 describe("GridToolbar", () => {
   beforeEach(() => {
@@ -103,6 +103,48 @@ describe("GridToolbar", () => {
     expect(fireEvent.mouseDown(btn)).toBe(false);
     fireEvent.click(btn);
     expect(topView().kind).toBe("compare");
+  });
+
+  describe("“批量压缩”按钮", () => {
+    const list = (ids: number[]) => ({ ids, groups: [{ key: "", start: 0, count: ids.length, total: ids.length }], groupBy: "dir" as const });
+    const btn = () => screen.getByRole("button", { name: t("toolbar.compress") }) as HTMLButtonElement;
+    beforeEach(() => {
+      useSelection.getState().clear();
+      useBatch.setState({ job: null, progress: null });
+      useCatalog.setState({ entries: new Map() });
+    });
+
+    it("常驻显示；没选中时提示处理全部，点击执行 grid.batchCompress", () => {
+      const run = vi.fn();
+      const off = registerCommands([{ id: "grid.batchCompress", title: "cmd.grid.batchCompress", category: "cmd.cat.edit", keys: [], views: ["grid"], run }]);
+      useGridCtx.setState({ list: list([1, 2, 3]) });
+      render(<GridToolbar />);
+      expect(btn().textContent).toBe(t("toolbar.compress"));
+      expect(btn().title).toBe(t("toolbar.compress.all", { n: 3 }));
+      expect(btn().disabled).toBe(false);
+      fireEvent.click(btn());
+      expect(run).toHaveBeenCalledTimes(1);
+      off();
+    });
+
+    it("有选中时提示处理选中的张数", () => {
+      useGridCtx.setState({ list: list([1, 2, 3]) });
+      useSelection.getState().set({ ids: new Set([1, 3]), focus: 3, anchor: 3 });
+      render(<GridToolbar />);
+      expect(btn().title).toBe(t("toolbar.compress.selected", { n: 2 }));
+    });
+
+    it("列表为空或批量进行中时禁用", () => {
+      useGridCtx.setState({ list: list([]) });
+      const { rerender } = render(<GridToolbar />);
+      expect(btn().disabled).toBe(true);
+      expect(btn().title).toBe(t("toolbar.compress.empty"));
+      useGridCtx.setState({ list: list([1, 2]) });
+      useBatch.setState({ job: 1, progress: { done: 0, total: 2, failed: 0 } });
+      rerender(<GridToolbar />);
+      expect(btn().disabled).toBe(true);
+      expect(btn().title).toBe(t("batch.running"));
+    });
   });
 
   describe("排序、分组与读取进度", () => {

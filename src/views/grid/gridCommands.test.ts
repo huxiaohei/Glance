@@ -209,9 +209,31 @@ describe("gridCommands：批量入口", () => {
     expect(enterBatch).not.toHaveBeenCalled();
   });
 
-  it("没有选中时不做事；批量命令没有快捷键", () => {
+  it("没有选中时 E 不做事；批量命令没有快捷键", () => {
+    run("grid.edit");
+    expect(enterBatch).not.toHaveBeenCalled();
+    expect(enterEdit).not.toHaveBeenCalled();
+    expect(allCommands().find((c) => c.id === "grid.batchCompress")!.keys).toEqual([]);
+  });
+
+  it("没有选中时批量命令处理当前列表里的全部图片，从第一张开始", () => {
+    run("grid.batchCompress");
+    expect(enterBatch).toHaveBeenLastCalledWith([1, 2, 3, 4, 5, 6], 1, "compress");
+    run("grid.batchConvert");
+    expect(enterBatch).toHaveBeenLastCalledWith([1, 2, 3, 4, 5, 6], 1, "convert");
+  });
+
+  it("没有选中、列表里只有一张：进入单张编辑", () => {
+    useGridCtx.setState({ list: { ids: [7], groups: [{ key: "", start: 0, count: 1, total: 1 }], groupBy: "dir" } });
     run("grid.batchCompress");
     expect(enterBatch).not.toHaveBeenCalled();
-    expect(allCommands().find((c) => c.id === "grid.batchCompress")!.keys).toEqual([]);
+    expect(enterEdit).toHaveBeenCalledWith(7, "compress");
+  });
+
+  it("没有选中、列表为空：不做事", () => {
+    useGridCtx.setState({ list: { ids: [], groups: [], groupBy: "dir" } });
+    run("grid.batchCompress");
+    expect(enterBatch).not.toHaveBeenCalled();
+    expect(enterEdit).not.toHaveBeenCalled();
   });
 });

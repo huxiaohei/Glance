@@ -10,7 +10,7 @@ import { useSelection } from "../../stores/selection";
 import { unavailableTip } from "../../lib/unavailableTip";
 import { allUnavailable, useThumbs } from "../../stores/thumbs";
 import { showToast } from "../../stores/toast";
-import type { EditTab } from "../../ipc/types";
+import type { EditTab, FileId } from "../../ipc/types";
 import { enterEdit } from "../edit/editCommands";
 
 /** 没有焦点（或焦点不在当前布局里）时落到第一张；否则按布局移动。extend 时从锚点扩展选中。 */
@@ -33,10 +33,16 @@ const navCommand = (move: Move, key: string): Command => ({
   run: (ctx) => navigate(move, ctx),
 });
 
-/** 选中 ≥ 2 张：批量（进行中不做事）；1 张：单张编辑（tab 为空时用上次的页签）。
+/** 批量入口（工具栏、状态栏、右键菜单）的处理对象：有选中时是选中的图，没有选中时是当前列表里的全部图片
+ *  （折叠的分组不算）。E 键不走这里，没有选中时不做事。 */
+export function batchTargets(): FileId[] {
+  if (useSelection.getState().ids.size > 0) return opTargets();
+  return [...useGridCtx.getState().list.ids];
+}
+
+/** 对象 ≥ 2 张：批量（进行中不做事）；1 张：单张编辑（tab 为空时用上次的页签）。
  *  操作对象全都不能显示（缺系统解码组件或没有预览图）时不进入，给提示条。 */
-function startEdit(tab: EditTab | undefined): void {
-  const targets = opTargets();
+function startEdit(tab: EditTab | undefined, targets: FileId[] = opTargets()): void {
   const { unavailable } = useThumbs.getState();
   if (allUnavailable(unavailable, targets)) {
     showToast({ text: unavailableTip(unavailable, targets) });
@@ -112,7 +118,7 @@ const gridCommands: Command[] = [
     category: "cmd.cat.edit",
     keys: [],
     views: ["grid"],
-    run: () => startEdit("compress"),
+    run: () => startEdit("compress", batchTargets()),
   },
   {
     id: "grid.batchConvert",
@@ -120,7 +126,7 @@ const gridCommands: Command[] = [
     category: "cmd.cat.edit",
     keys: [],
     views: ["grid"],
-    run: () => startEdit("convert"),
+    run: () => startEdit("convert", batchTargets()),
   },
 ];
 
