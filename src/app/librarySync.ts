@@ -1,6 +1,8 @@
 import { libraryList, libraryPoke, onLibraryEvent } from "../ipc/api";
 import { useAnnots } from "../stores/annots";
 import { useLibrary } from "../stores/library";
+import { showToast } from "../stores/toast";
+import { noticeText } from "./libraryActions";
 
 /** 取一次素材库清单；订阅后端的 "library" 事件分发给两个仓库；窗口获得焦点时让后端检查外部改动。返回取消函数。 */
 export function startLibrarySync(): () => void {
@@ -9,7 +11,7 @@ export function startLibrarySync(): () => void {
   void onLibraryEvent((e) => {
     useLibrary.getState().apply(e);
     useAnnots.getState().apply(e);
-    // notice：这里先不出界面，任务 10、11 再接提示条
+    if (e.type === "notice") showToast({ text: noticeText(e.code, e.library) });
   })
     .then((fn) => {
       if (stopped) fn();

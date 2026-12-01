@@ -1,0 +1,58 @@
+/* 标签管理面板：从右侧滑入的侧滑面板，背后是半透明遮罩，点遮罩关闭 */
+.tagm-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 105;
+  display: flex;
+  justify-content: flex-end;
+  background: var(--scrim);
+}
+.tagm-panel {
+  width: 340px;
+  max-width: 100vw;
+  height: 100%;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  background: var(--panel);
+  border-left: 1px solid var(--line);
+  box-shadow: var(--shadow);
+  animation: tagm-in 160ms ease-out;
+}
+.tagm-panel:focus { outline: none; }
+@keyframes tagm-in {
+  from { transform: translateX(24px); opacity: 0; }
+  to { transform: none; opacity: 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .tagm-panel { animation: none; }
+}
+.tagm-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: calc(2 * var(--gap));
+  border-bottom: 1px solid var(--line);
+}
+.tagm-title { margin: 0; font-size: 15px; }
+.tagm-empty { margin: calc(2 * var(--gap)); color: var(--text-dim); }
+.tagm-list { flex: 1; min-height: 0; overflow-y: auto; padding: var(--gap) 0; }
+.tagm-row {
+  display: flex;
+  align-items: center;
+  gap: var(--gap);
+  min-height: 30px;
+  padding-right: calc(2 * var(--gap));
+}
+.tagm-row:hover { background: var(--bg); }
+.tagm-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tagm-count { flex: none; font-size: 12px; color: var(--text-dim); }
+/* 悬停或键盘聚焦到这一行时才出现“改名”“删除” */
+.tagm-actions { flex: none; display: flex; gap: 4px; visibility: hidden; }
+.tagm-row:hover .tagm-actions, .tagm-row:focus-within .tagm-actions { visibility: visible; }
+.tagm-actions button { font-size: 12px; }
+.tagm-edit { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; padding: 4px 0; }
+.tagm-edit input { width: 100%; box-sizing: border-box; }
+.tagm-merge { font-size: 12px; color: var(--accent); }
+.tagm-invalid { font-size: 12px; color: var(--danger); }

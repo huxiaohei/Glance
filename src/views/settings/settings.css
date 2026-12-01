@@ -73,3 +73,15 @@
 .settings-error { margin: 2px 0 var(--gap); font-size: 12px; color: var(--danger); }
 .settings-default-app { justify-content: space-between; gap: var(--gap); }
 .settings-default-ok { color: var(--accent); }
+
+/* 素材库一组 */
+.settings-libs { display: flex; flex-direction: column; gap: var(--gap); margin-bottom: var(--gap); }
+.settings-lib { display: flex; align-items: center; gap: var(--gap); }
+.settings-lib-main { flex: 1; min-width: 0; }
+.settings-lib-name { display: flex; align-items: center; gap: var(--gap); }
+.settings-lib-badge { font-size: 11px; color: var(--accent); }
+.settings-lib-path, .settings-lib-meta { font-size: 12px; color: var(--text-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.settings-lib-offline .settings-lib-name { color: var(--text-dim); }
+.settings-lib-actions { flex: none; display: flex; gap: 4px; }
+.settings-lib-empty { margin: 0 0 var(--gap); color: var(--text-dim); }
+.settings-lib-buttons { justify-content: flex-start; gap: var(--gap); }

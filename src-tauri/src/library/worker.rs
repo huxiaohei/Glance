@@ -29,6 +29,8 @@ pub(super) enum Msg {
     Add(AddPath, Sender<Result<LibraryInfo, LibError>>),
     Remove(LibraryId, Sender<Option<u64>>),
     SetDefault(LibraryId, Sender<()>),
+    Inbox(Sender<String>),
+    SetInbox(String, Sender<Result<String, LibError>>),
     Get(FileId, Sender<Option<AnnotFull>>),
     Edit(Vec<FileId>, EditOp, Sender<EditResult>),
     Tags(Option<LibraryId>, Sender<Vec<TagInfo>>),
@@ -201,6 +203,16 @@ impl Handle {
         self.ask(|r| Msg::SetDefault(id, r), ())
     }
 
+    /// 收集箱名字。
+    pub fn inbox(&self) -> String {
+        self.ask(Msg::Inbox, String::new())
+    }
+
+    /// 改收集箱名字；返回去掉首尾空白后的新名字。
+    pub fn set_inbox(&self, name: String) -> Result<String, LibError> {
+        self.ask(|r| Msg::SetInbox(name, r), Err(LibError::Unavailable))
+    }
+
     pub fn get(&self, id: FileId) -> Option<AnnotFull> {
         self.ask(|r| Msg::Get(id, r), None)
     }
@@ -281,6 +293,12 @@ fn handle(w: &mut super::state::Worker, msg: Msg) {
         Msg::SetDefault(id, r) => {
             w.set_default(id);
             let _ = r.send(());
+        }
+        Msg::Inbox(r) => {
+            let _ = r.send(w.inbox());
+        }
+        Msg::SetInbox(name, r) => {
+            let _ = r.send(w.set_inbox(&name));
         }
         Msg::Get(id, r) => {
             let _ = r.send(w.get(id));
@@ -660,6 +678,42 @@ mod tests {
         assert!(l2.join("收集箱").is_dir());
         let infos = fx.h.list();
         assert!(!infos[0].is_default && infos[1].is_default);
+    }
+
+    #[test]
+    fn set_inbox_persists_validates_and_does_not_touch_folders() {
+        let fx = Fx::new();
+        // 没登记过素材库时按界面语言给默认名。
+        assert_eq!(fx.h.inbox(), "收集箱");
+        let l1 = fx.dir("lib1");
+        fx.h.add(AddPath::Abs(l1.clone())).unwrap();
+        assert!(l1.join("收集箱").is_dir());
+
+        for bad in ["", "  ", ".", "..", "a/b", "a\\b", "a:b"] {
+            assert_eq!(
+                fx.h.set_inbox(bad.into()),
+                Err(LibError::InvalidName),
+                "{bad:?}"
+            );
+        }
+        assert_eq!(fx.h.inbox(), "收集箱");
+
+        assert_eq!(
+            fx.h.set_inbox("  参考 收件 ".into()),
+            Ok("参考 收件".into())
+        );
+        assert_eq!(fx.h.inbox(), "参考 收件");
+        let list = crate::library::list::load(&fx.base.join("config"));
+        assert_eq!(list.inbox, "参考 收件");
+        // 不改名旧文件夹，也不立刻建新文件夹。
+        assert!(l1.join("收集箱").is_dir());
+        assert!(!l1.join("参考 收件").exists());
+
+        // 下次需要时（换默认素材库）按新名字建。
+        let l2 = fx.dir("lib2");
+        let i2 = fx.h.add(AddPath::Abs(l2.clone())).unwrap();
+        fx.h.set_default(LibraryId(i2.id));
+        assert!(l2.join("参考 收件").is_dir());
     }
 
     #[test]

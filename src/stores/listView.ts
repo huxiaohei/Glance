@@ -13,12 +13,15 @@ export interface ListViewState {
   collapsedFor: GroupBy;           // 折叠集合属于哪种分组
   cell: number;
   treeVisible: boolean;
+  /** 侧栏两段（素材库、目录树）各自是否收起 */
+  sidebarCollapsed: { libraries: boolean; tree: boolean };
   setSort(s: SortKey): void;
   setGroupBy(g: GroupBy): void;
   setIncludeSubdirs(v: boolean): void;
   setDirFilter(dir: string | null): void;
   toggleCollapsed(key: string, groupBy: GroupBy): void;
   toggleTree(): void;
+  toggleSidebarSection(key: "libraries" | "tree"): void;
   setCell(px: number): void;       // 取整并夹到 [CELL_MIN, CELL_MAX]
   resetForNewRoot(includeSubdirs: boolean, sort?: SortKey): void;   // 清空筛选、折叠与分组方式，保留格子大小；sort 给出时一并设为新排序（最近目录恢复），省略则保留当前排序
 }
@@ -33,6 +36,7 @@ export const useListView = create<ListViewState>((set) => ({
   collapsedFor: "dir",
   cell: CELL_DEFAULT,
   treeVisible: true,
+  sidebarCollapsed: { libraries: false, tree: false },
 
   setSort: (sort) => set(sort === "shotTime" ? { sort } : { sort, fallbackSort: sort }),
   setGroupBy: (groupBy) => set({ groupBy }),
@@ -46,6 +50,7 @@ export const useListView = create<ListViewState>((set) => ({
       return { collapsed, collapsedFor: groupBy };
     }),
   toggleTree: () => set((s) => ({ treeVisible: !s.treeVisible })),
+  toggleSidebarSection: (key) => set((s) => ({ sidebarCollapsed: { ...s.sidebarCollapsed, [key]: !s.sidebarCollapsed[key] } })),
   setCell: (px) => set({ cell: Math.min(CELL_MAX, Math.max(CELL_MIN, Math.round(px))) }),
   resetForNewRoot: (includeSubdirs, sort) => set((s) => {
     const next = sort ?? s.sort;

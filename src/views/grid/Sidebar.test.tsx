@@ -1,0 +1,119 @@
+// @vitest-environment jsdom
+import { act, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("../../ipc/api");
+vi.mock("../../app/openFolder", () => ({ openFolder: vi.fn(async () => null) }));
+vi.mock("../../app/nativeMenu", () => ({ popup: vi.fn(async () => {}) }));
+
+import { openFolder } from "../../app/openFolder";
+import { popup } from "../../app/nativeMenu";
+import { setLanguage, t } from "../../i18n";
+import { libraryAdd, libraryRemove, librarySetDefault } from "../../ipc/api";
+import type { LibraryInfo } from "../../ipc/types";
+import { useLibrary } from "../../stores/library";
+import { useListView } from "../../stores/listView";
+import Sidebar from "./Sidebar";
+
+const lib = (o: Partial<LibraryInfo>): LibraryInfo => ({ id: 1, name: "参考", path: "/r/参考", count: 2341, state: "ready", isDefault: true, ...o });
+
+beforeEach(() => {
+  setLanguage("zh-CN");
+  vi.clearAllMocks();
+  vi.mocked(libraryAdd).mockResolvedValue(lib({}));
+  vi.mocked(libraryRemove).mockResolvedValue(3);
+  useLibrary.setState({ libraries: [], rootLibs: [] });
+  useListView.setState({ treeVisible: true, sidebarCollapsed: { libraries: false, tree: false } });
+});
+afterEach(() => useLibrary.setState({ libraries: [], rootLibs: [] }));
+
+describe("Sidebar", () => {
+  it("两段：素材库在目录树之上；目录树行仍带 data-drop-dir", () => {
+    const { container } = render(<Sidebar nodes={[{ dir: "a", name: "a", depth: 0, count: 1, total: 1 }]} total={1} />);
+    const titles = [...container.querySelectorAll(".sidebar-title")].map((e) => e.textContent);
+    expect(titles).toEqual([t("sidebar.libraries"), t("tree.title")]);
+    expect(container.querySelector('[data-drop-dir="a"]')).not.toBeNull();
+    expect(container.querySelector(".dir-tree-list")).not.toBeNull();
+  });
+
+  it("隐藏目录树（treeVisible 为假）时整个侧栏不出现", () => {
+    useListView.setState({ treeVisible: false });
+    const { container } = render(<Sidebar nodes={[]} total={0} />);
+    expect(container.querySelector(".dir-tree")).toBeNull();
+  });
+
+  it("没有素材库：只有一行“＋ 设为素材库”，点击调用 libraryAdd({kind:'root'})", async () => {
+    render(<Sidebar nodes={[]} total={0} />);
+    const btn = screen.getByRole("button", { name: t("sidebar.addLibrary") });
+    await act(async () => void fireEvent.click(btn));
+    expect(libraryAdd).toHaveBeenCalledWith({ kind: "root" });
+  });
+
+  it("每项显示名字与张数；点一下打开它；当前根所在的库高亮", async () => {
+    useLibrary.setState({ libraries: [lib({}), lib({ id: 2, name: "UI", path: "/r/UI", count: 860, isDefault: false })], rootLibs: [{ id: 2, rel: "" }] });
+    const { container } = render(<Sidebar nodes={[]} total={0} />);
+    const rows = [...container.querySelectorAll(".lib-item")];
+    expect(rows.map((r) => r.querySelector(".dir-name")?.textContent)).toEqual(["参考", "UI"]);
+    expect(rows[0].querySelector(".dir-count")?.textContent).toBe("2341");
+    expect(rows[1].classList.contains("dir-item-active")).toBe(true);
+    expect(rows[0].classList.contains("dir-item-active")).toBe(false);
+    await act(async () => void fireEvent.click(rows[0]));
+    expect(openFolder).toHaveBeenCalledWith("/r/参考");
+  });
+
+  it("只打开了素材库的上级（rel 非空）：不高亮", () => {
+    useLibrary.setState({ libraries: [lib({})], rootLibs: [{ id: 1, rel: "参考" }] });
+    const { container } = render(<Sidebar nodes={[]} total={0} />);
+    expect(container.querySelector(".lib-item.dir-item-active")).toBeNull();
+  });
+
+  it("离线库：aria-disabled、点击不打开，有“移除”按钮", async () => {
+    useLibrary.setState({ libraries: [lib({ state: "offline" })] });
+    const { container } = render(<Sidebar nodes={[]} total={0} />);
+    const row = container.querySelector(".lib-item")!;
+    expect(row.getAttribute("aria-disabled")).toBe("true");
+    await act(async () => void fireEvent.click(row));
+    expect(openFolder).not.toHaveBeenCalled();
+    const remove = screen.getByRole("button", { name: t("sidebar.removeOffline", { name: "参考" }) });
+    await act(async () => void fireEvent.click(remove));
+    expect(libraryRemove).toHaveBeenCalledWith(1);
+  });
+
+  it("右键：设为默认 / 移除素材库", async () => {
+    useLibrary.setState({ libraries: [lib({ isDefault: false })] });
+    const { container } = render(<Sidebar nodes={[]} total={0} />);
+    await act(async () => void fireEvent.contextMenu(container.querySelector(".lib-item")!));
+    const nodes = vi.mocked(popup).mock.calls[0][0];
+    const labels = nodes.map((n) => (n.kind === "item" ? n.label : "|"));
+    expect(labels).toEqual([t("menu.setDefaultLibrary"), t("menu.removeLibrary")]);
+    const [setDef, remove] = nodes as Array<{ kind: "item"; run(): void; enabled: boolean }>;
+    expect(setDef.enabled).toBe(true);
+    await act(async () => setDef.run());
+    expect(librarySetDefault).toHaveBeenCalledWith(1);
+    await act(async () => remove.run());
+    expect(libraryRemove).toHaveBeenCalledWith(1);
+  });
+
+  it("目录树的行上右键：弹出“设为素材库”，作用于那个目录", async () => {
+    const { container } = render(<Sidebar nodes={[{ dir: "a/b", name: "b", depth: 1, count: 1, total: 1 }]} total={1} />);
+    await act(async () => void fireEvent.contextMenu(container.querySelector('[data-drop-dir="a/b"]')!));
+    const nodes = vi.mocked(popup).mock.calls[0][0];
+    expect(nodes.map((n) => (n.kind === "item" ? n.label : "|"))).toEqual([t("annot.makeLibrary")]);
+    await act(async () => (nodes[0] as { run(): void }).run());
+    expect(libraryAdd).toHaveBeenCalledWith({ kind: "dir", rel: "a/b" });
+  });
+
+  it("折叠记进 listView：素材库一段收起后行不渲染，目录树一段收起后列表不渲染", () => {
+    useLibrary.setState({ libraries: [lib({})] });
+    const { container } = render(<Sidebar nodes={[]} total={0} />);
+    const [libHead, treeHead] = [...container.querySelectorAll<HTMLButtonElement>(".sidebar-title")];
+    expect(libHead.getAttribute("aria-expanded")).toBe("true");
+    act(() => void fireEvent.click(libHead));
+    expect(useListView.getState().sidebarCollapsed).toEqual({ libraries: true, tree: false });
+    expect(container.querySelector(".lib-item")).toBeNull();
+    expect(libHead.getAttribute("aria-expanded")).toBe("false");
+    act(() => void fireEvent.click(treeHead));
+    expect(useListView.getState().sidebarCollapsed).toEqual({ libraries: true, tree: true });
+    expect(container.querySelector(".dir-tree-list")).toBeNull();
+  });
+});

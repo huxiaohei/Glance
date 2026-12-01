@@ -8,7 +8,11 @@ vi.mock("../../ipc/api", () => ({
   settingsSet: vi.fn(() => Promise.resolve()),
   defaultAppStatus: vi.fn(() => Promise.resolve(dapi.status)),
   defaultAppSet: vi.fn(() => Promise.resolve("done")),
+  libraryInbox: vi.fn(() => Promise.resolve("收集箱")),
 }));
+// 素材库一组 → libraryActions 会连带载入这两个模块，它们在载入时就要用到上面没模拟的接口
+vi.mock("../../app/fileOps", () => ({ errorText: vi.fn(), pickDirectory: vi.fn(), undoLast: vi.fn() }));
+vi.mock("../../app/openFolder", () => ({ openFolder: vi.fn() }));
 const updateSettings = vi.fn();
 vi.mock("../../stores/settings", async (importOriginal) => {
   const real = await importOriginal<typeof import("../../stores/settings")>();

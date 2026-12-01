@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { openFolder } from "../../app/openFolder";
 import { popup } from "../../app/nativeMenu";
 import { useRecents } from "../../stores/recents";
-import { recentsList } from "../../ipc/api";
+import { libraryAdd, recentsList } from "../../ipc/api";
+import { useLibrary } from "../../stores/library";
 import { useCatalog } from "../../stores/catalog";
 import { useListView } from "../../stores/listView";
 import { t } from "../../i18n";
@@ -72,7 +73,44 @@ describe("GridToolbar", () => {
     await waitFor(() => expect(popup).toHaveBeenCalled());
     expect(recentsList).toHaveBeenCalledTimes(1);
     const nodes = vi.mocked(popup).mock.calls[0][0];
-    expect(nodes.map((n) => (n.kind === "item" ? n.label : "|"))).toEqual(["q — /q", "|", t("grid.openOther")]);
+    expect(nodes.map((n) => (n.kind === "item" ? n.label : "|"))).toEqual(["q — /q", "|", t("grid.openOther"), "|", t("annot.makeLibrary")]);
+  });
+
+  describe("目录名菜单里的素材库一项", () => {
+    beforeEach(() => {
+      vi.mocked(popup).mockReset();
+      vi.mocked(popup).mockResolvedValue(undefined);
+      vi.mocked(recentsList).mockReturnValue(new Promise(() => {}));
+      useRecents.setState({ list: [] });
+    });
+    afterEach(() => useLibrary.setState({ libraries: [], rootLibs: [] }));
+    const lastItem = async () => {
+      render(<GridToolbar />);
+      fireEvent.click(screen.getByRole("button", { name: "p" }));
+      await waitFor(() => expect(popup).toHaveBeenCalled());
+      const nodes = vi.mocked(popup).mock.calls[0][0];
+      return nodes[nodes.length - 1] as { kind: "item"; label: string; enabled: boolean; run(): void };
+    };
+
+    it("不是素材库：“设为素材库”，点击登记当前根目录", async () => {
+      vi.mocked(libraryAdd).mockResolvedValue({ id: 1, name: "p", path: "/p", count: null, state: "ready", isDefault: true });
+      useLibrary.setState({ libraries: [], rootLibs: [] });
+      const item = await lastItem();
+      expect(item.label).toBe(t("annot.makeLibrary"));
+      expect(item.enabled).toBe(true);
+      await act(async () => item.run());
+      expect(libraryAdd).toHaveBeenCalledWith({ kind: "root" });
+    });
+
+    it("已在素材库里：显示“素材库：X”，不可点", async () => {
+      useLibrary.setState({
+        libraries: [{ id: 4, name: "参考", path: "/p", count: 1, state: "ready", isDefault: true }],
+        rootLibs: [{ id: 4, rel: "" }],
+      });
+      const item = await lastItem();
+      expect(item.label).toBe(t("menu.libraryOf", { name: "参考" }));
+      expect(item.enabled).toBe(false);
+    });
   });
 
   it("“?”按钮打开帮助", () => {

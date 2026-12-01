@@ -8,6 +8,7 @@ import { useTip } from "../../stores/tip";
 import { useModalFocus } from "../common/useModalFocus";
 import { useDefaultAppStatus } from "../../app/useDefaultAppStatus";
 import { makeDefault, useDefaultApp } from "../../stores/defaultApp";
+import LibrarySettings from "./LibrarySettings";
 import "./settings.css";
 
 const close = () => useSettings.setState({ open: false });
@@ -234,6 +235,7 @@ export default function SettingsDialog() {
           <EditSaveMode />
           <BatchDirInput />
         </section>
+        <LibrarySettings />
         <DefaultAppGroup />
         <section className="settings-group">
           <h3 className="settings-cat">{t("settings.group.update")}</h3>

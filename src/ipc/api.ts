@@ -298,6 +298,14 @@ export function libraryRemove(id: number): Promise<number | null> {
 export function librarySetDefault(id: number): Promise<void> {
   return invoke<void>("library_set_default", { id });
 }
+/** 收集箱文件夹名（没定过时按界面语言给默认名）。 */
+export function libraryInbox(): Promise<string> {
+  return invoke<string>("library_inbox");
+}
+/** 改收集箱文件夹名；返回去掉首尾空白后的名字，不合法时以 LibError（invalidName）拒绝。 */
+export function librarySetInbox(name: string): Promise<string> {
+  return invoke<string>("library_set_inbox", { name });
+}
 export function annotGet(id: FileId): Promise<AnnotFull | null> {
   return invoke<AnnotFull | null>("annot_get", { id });
 }

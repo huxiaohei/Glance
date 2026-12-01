@@ -3,6 +3,7 @@ import { memo } from "react";
 import { popup } from "../../app/nativeMenu";
 import { openFolder, pickAndOpenFolder } from "../../app/openFolder";
 import { recentsMenu } from "../../app/recentsMenu";
+import { rootLibraryItem } from "../../app/contextMenu";
 import { t } from "../../i18n";
 import type { GroupBy, SortKey } from "../../lib/deriveList";
 import { useCatalog } from "../../stores/catalog";
@@ -69,7 +70,8 @@ function GridToolbar() {
   // 用已有的列表立刻弹出菜单，同时在后台重新读取（下次打开菜单时用上），不让点击等后端
   const onPickRoot = async () => {
     void loadRecents();
-    await popup(recentsMenu(useRecents.getState().list, root?.path ?? null)).catch(() => {});
+    const nodes = [...recentsMenu(useRecents.getState().list, root?.path ?? null), { kind: "separator" as const }, rootLibraryItem()];
+    await popup(nodes).catch(() => {});
   };
 
   return (

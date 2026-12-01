@@ -242,8 +242,31 @@
   background: var(--panel);
   border-right: 1px solid var(--line);
 }
-.dir-tree-title { flex: none; padding: var(--gap) calc(2 * var(--gap)); color: var(--text-dim); font-size: 12px; }
-.dir-tree-list { flex: 1; min-height: 0; overflow-y: auto; }
+/* 侧栏两段：素材库一段按内容高度、最多占四成，目录树一段占余下的高度 */
+.sidebar-section { flex: none; display: flex; flex-direction: column; min-height: 0; }
+.sidebar-grow { flex: 1; }
+.sidebar-libs { max-height: 40%; }
+.sidebar-title {
+  flex: none;
+  width: 100%;
+  box-sizing: border-box;
+  text-align: left;
+  padding: var(--gap) calc(2 * var(--gap));
+  border: none;
+  border-radius: 0;
+  background: none;
+  color: var(--text-dim);
+  font-size: 12px;
+  cursor: pointer;
+}
+.sidebar-title::before { content: "▾"; display: inline-block; width: 1em; }
+.sidebar-title[aria-expanded="false"]::before { content: "▸"; }
+.dir-tree-list, .lib-list { flex: 1; min-height: 0; overflow-y: auto; }
+.lib-row { display: flex; align-items: center; }
+.lib-row .lib-item { flex: 1; min-width: 0; }
+.lib-offline .lib-item, .lib-offline .lib-item:hover { color: var(--text-dim); opacity: 0.6; cursor: default; background: none; }
+.lib-remove { flex: none; margin-right: var(--gap); font-size: 12px; }
+.lib-add .dir-name { color: var(--text-dim); }
 .dir-item {
   width: 100%;
   box-sizing: border-box;

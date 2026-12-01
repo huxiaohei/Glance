@@ -13,6 +13,9 @@ import { activeView, allCommands } from "./commands";
 import { opTargets, pickAndTransfer, readTargets, transferTo, transferToNewChild, type TransferKind } from "./fileOps";
 import { popup } from "./nativeMenu";
 import { canPaste } from "./paste";
+import { addLibrary, removeLibrary, setDefaultLibrary } from "./libraryActions";
+import { useLibrary } from "../stores/library";
+import type { LibraryInfo } from "../ipc/types";
 import { singleSource } from "./singleSource";
 import { batchTargets } from "../views/grid/gridCommands";
 
@@ -184,4 +187,42 @@ export function showBlankMenu(): void {
   void popup(nodes).catch(() => {
     // 原生菜单弹不出来时没有可做的补救
   });
+}
+
+function popupQuietly(nodes: MenuNode[]): void {
+  if (nodes.length === 0) return;
+  void popup(nodes).catch(() => {
+    // 原生菜单弹不出来时没有可做的补救
+  });
+}
+
+/** 目录树里一行的右键菜单：“设为素材库”。rel 为 "" 是“全部图片”一行，即当前根目录。 */
+export function buildDirMenu(rel: string): MenuNode[] {
+  const target = rel === "" ? ({ kind: "root" } as const) : ({ kind: "dir", rel } as const);
+  return [{ kind: "item", label: t("annot.makeLibrary"), enabled: true, run: () => void addLibrary(target) }];
+}
+
+export function showDirMenu(rel: string): void {
+  popupQuietly(buildDirMenu(rel));
+}
+
+/** 侧栏素材库一行的右键菜单：设为默认（已是默认时置灰）、移除素材库。 */
+export function buildLibraryMenu(lib: LibraryInfo): MenuNode[] {
+  return [
+    { kind: "item", label: t("menu.setDefaultLibrary"), enabled: !lib.isDefault, run: () => void setDefaultLibrary(lib.id) },
+    { kind: "item", label: t("menu.removeLibrary"), enabled: true, run: () => void removeLibrary(lib.id) },
+  ];
+}
+
+export function showLibraryMenu(lib: LibraryInfo): void {
+  popupQuietly(buildLibraryMenu(lib));
+}
+
+/** 工具栏目录名菜单里的一项：当前根目录在某个素材库里时是不可点的“素材库：X”，否则是“设为素材库”。 */
+export function rootLibraryItem(): MenuNode {
+  const { rootLibs, libraries } = useLibrary.getState();
+  const whole = rootLibs.find((r) => r.rel === "");
+  const lib = whole ? libraries.find((l) => l.id === whole.id) : undefined;
+  if (lib) return { kind: "item", label: t("menu.libraryOf", { name: lib.name }), enabled: false, run: () => {} };
+  return { kind: "item", label: t("annot.makeLibrary"), enabled: true, run: () => void addLibrary({ kind: "root" }) };
 }

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
-import { addRootLibrary, removeTags, addTags, setNote, setRating } from "../../app/annotActions";
+import { removeTags, addTags, setNote, setRating } from "../../app/annotActions";
+import { addLibrary } from "../../app/libraryActions";
 import type { AnnotFull, FileId } from "../../ipc/types";
 import { t } from "../../i18n";
 import { useAnnots } from "../../stores/annots";
@@ -92,7 +93,7 @@ export default function AnnotGroup({ id, full }: { id: FileId; full: AnnotFull |
         <h3 className="details-title">{t("details.group.annot")}</h3>
         <p className="annot-off">{t("annot.notLibrary")}</p>
         <div className="details-actions">
-          <button type="button" className="details-btn" onClick={() => void addRootLibrary()}>
+          <button type="button" className="details-btn" onClick={() => void addLibrary({ kind: "root" })}>
             {t("annot.makeLibrary")}
           </button>
         </div>

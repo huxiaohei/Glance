@@ -18,6 +18,7 @@ import { loadRecents } from "./stores/recents";
 import { useSettings } from "./stores/settings";
 import NamePrompt from "./views/common/NamePrompt";
 import TagEditorHost from "./views/common/TagEditorHost";
+import TagManager from "./views/library/TagManager";
 import CompareView from "./views/compare/CompareView";
 import { registerCompareCommands } from "./views/compare/compareCommands";
 import GridView from "./views/grid/GridView";
@@ -95,6 +96,7 @@ export default function App() {
         <TipDialog />
         <NamePrompt />
         <TagEditorHost />
+        <TagManager />
         <Toast />
       </Fragment>
       {dragging && <div className="drop-outline" />}

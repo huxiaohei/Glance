@@ -6,12 +6,16 @@ use std::path::{Component, Path, PathBuf};
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(tag = "code", rename_all = "camelCase")]
 pub enum LibError {
-    Nested { name: String },
+    Nested {
+        name: String,
+    },
     Forbidden,
     NotFound,
     NotWritable,
     AlreadyAdded,
     Unavailable,
+    /// 收集箱名字不合法（空、`.`、`..`、含路径分隔符或系统不允许的字符）。
+    InvalidName,
 }
 
 /// macOS 规范化，Windows 原样（与 `canonical_dest` 一致）。
@@ -105,10 +109,20 @@ pub fn check_new(path: &Path, existing: &[PathBuf], forbidden: &Forbidden) -> Re
     Ok(())
 }
 
+/// 收集箱名字能不能用作一级文件夹名：非空、不是 `.` / `..`，不含路径分隔符、
+/// Windows 不允许的字符与控制字符，首尾没有空白。
+pub fn valid_inbox_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.trim() == name
+        && name != "."
+        && name != ".."
+        && !name.contains(['/', '\\', '<', '>', ':', '"', '|', '?', '*'])
+        && !name.chars().any(char::is_control)
+}
+
 /// 在素材库根目录下建收集箱；已存在即返回，不记撤销。
 pub fn ensure_inbox(root: &Path, name: &str) -> std::io::Result<PathBuf> {
-    let bad = name.is_empty() || name == "." || name == ".." || name.contains(['/', '\\']);
-    if bad {
+    if !valid_inbox_name(name) {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
             "invalid inbox name",

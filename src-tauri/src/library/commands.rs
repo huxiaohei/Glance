@@ -94,6 +94,16 @@ pub fn library_set_default(id: u32, library: State<'_, Handle>) {
 }
 
 #[tauri::command(async)]
+pub fn library_inbox(library: State<'_, Handle>) -> String {
+    library.inbox()
+}
+
+#[tauri::command(async)]
+pub fn library_set_inbox(name: String, library: State<'_, Handle>) -> Result<String, LibError> {
+    library.set_inbox(name)
+}
+
+#[tauri::command(async)]
 pub fn annot_get(id: u32, library: State<'_, Handle>) -> Option<AnnotFull> {
     library.get(FileId(id))
 }

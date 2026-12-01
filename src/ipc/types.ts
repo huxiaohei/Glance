@@ -248,4 +248,4 @@ export type WithToken<T> = T & { token: number | null };
 export type AddTarget = { kind: "root" } | { kind: "dir"; rel: string } | { kind: "path"; path: string };
 export type LibError =
   | { code: "nested"; name: string }
-  | { code: "forbidden" | "notFound" | "notWritable" | "alreadyAdded" | "unavailable" };
+  | { code: "forbidden" | "notFound" | "notWritable" | "alreadyAdded" | "unavailable" | "invalidName" };

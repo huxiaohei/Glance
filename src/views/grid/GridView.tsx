@@ -16,7 +16,7 @@ import { EMPTY_GRID_CTX, useGridCtx } from "../../stores/gridCtx";
 import { useListView } from "../../stores/listView";
 import { useNav } from "../../stores/nav";
 import { useSelection } from "../../stores/selection";
-import DirTree from "./DirTree";
+import Sidebar from "./Sidebar";
 import DragBadge from "./DragBadge";
 import GridToolbar from "./GridToolbar";
 import GroupHeader from "./GroupHeader";
@@ -236,7 +236,7 @@ export default function GridView({ hidden = false }: { hidden?: boolean }) {
       <GridToolbar />
       <div className="grid-progress">{scanning && <div className="grid-progress-bar" />}</div>
       <div className="grid-body">
-        <DirTree nodes={tree} total={entries.size} />
+        <Sidebar nodes={tree} total={entries.size} />
         <div className="grid-main" onContextMenu={onBlankContextMenu}>
           {empty ? (
             <div className="grid-empty">

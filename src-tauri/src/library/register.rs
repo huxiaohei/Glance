@@ -22,6 +22,31 @@ impl Worker {
         self.list.inbox.clone()
     }
 
+    /// 当前的收集箱名字；还没定过时按界面语言给默认名（不写盘）。
+    pub fn inbox(&self) -> String {
+        if !self.list.inbox.is_empty() {
+            return self.list.inbox.clone();
+        }
+        if self.lang_is_zh {
+            "收集箱"
+        } else {
+            "Inbox"
+        }
+        .into()
+    }
+
+    /// 改收集箱名字（去掉首尾空白后校验）。不改名旧文件夹，也不立刻建新的，
+    /// 下次需要时按新名字建（设计 5.1）。
+    pub fn set_inbox(&mut self, name: &str) -> Result<String, LibError> {
+        let name = name.trim();
+        if !paths::valid_inbox_name(name) {
+            return Err(LibError::InvalidName);
+        }
+        self.list.inbox = name.to_string();
+        self.save_list();
+        Ok(self.list.inbox.clone())
+    }
+
     /// 在默认素材库根目录下建收集箱；建不出来只提示。
     fn ensure_inbox(&mut self) {
         let Some(uid) = self.list.default.clone() else {

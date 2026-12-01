@@ -1,11 +1,12 @@
-import { annotNote, annotRating, annotTags, libraryAdd, tagsList } from "../ipc/api";
-import type { EditResult, FileId, LibError, WithToken } from "../ipc/types";
-import { t, type MessageKey } from "../i18n";
+import { annotNote, annotRating, annotTags, tagsList } from "../ipc/api";
+import type { EditResult, FileId, WithToken } from "../ipc/types";
+import { t } from "../i18n";
 import { libraryOf } from "../lib/libraryScope";
 import { useCatalog } from "../stores/catalog";
 import { useLibrary } from "../stores/library";
 import { showToast, type ToastAction } from "../stores/toast";
 import { errorText, undoLast } from "./fileOps";
+import { addLibrary } from "./libraryActions";
 
 /** 这张图属于当前打开目录里的某个素材库（按相对路径与 rootLibs 判断）。 */
 export function inLibrary(id: FileId): boolean {
@@ -13,22 +14,9 @@ export function inLibrary(id: FileId): boolean {
   return e !== undefined && libraryOf(e.relPath, useLibrary.getState().rootLibs) !== null;
 }
 
-/** 把当前打开的目录登记为素材库，成功或失败都给提示条。 */
-export async function addRootLibrary(): Promise<void> {
-  try {
-    const info = await libraryAdd({ kind: "root" });
-    showToast({ text: t("library.added", { name: info.name }) });
-  } catch (err) {
-    const e = err as Partial<LibError> | null;
-    if (e?.code === "nested") showToast({ text: t("library.err.nested", { name: e.name ?? "" }) });
-    else if (e?.code) showToast({ text: t(`library.err.${e.code}` as MessageKey) });
-    else showToast({ text: errorText("other") });
-  }
-}
-
 /** “这个文件夹不是素材库”的提示条，带“设为素材库”。 */
 export function showNotLibrary(): void {
-  showToast({ text: t("annot.notLibrary"), actions: [{ label: t("annot.makeLibrary"), run: () => void addRootLibrary() }] });
+  showToast({ text: t("annot.notLibrary"), actions: [{ label: t("annot.makeLibrary"), run: () => void addLibrary({ kind: "root" }) }] });
 }
 
 /** 结果里没改到的部分接在 base 后面（“，N 张不在素材库里，未改”）；全部不在素材库时改为 showNotLibrary 并返回 true。 */

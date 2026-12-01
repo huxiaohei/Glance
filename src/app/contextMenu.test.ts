@@ -12,8 +12,13 @@ vi.mock("./fileOps", () => ({
   copyPaths: vi.fn(),
   revealFirst: vi.fn(),
 }));
-vi.mock("../ipc/api", () => ({ fsRecentTargets: vi.fn(async () => ["/a/pics"]) }));
+vi.mock("../ipc/api", () => ({
+  fsRecentTargets: vi.fn(async () => ["/a/pics"]),
+  libraryAdd: vi.fn(async () => ({ id: 1, name: "x", path: "/x", count: null, state: "ready", isDefault: true })),
+}));
 vi.mock("./nativeMenu", () => ({ popup: vi.fn(async () => {}) }));
+// contextMenu → libraryActions 会连带载入 openFolder，它在载入时就要用到上面没模拟的接口
+vi.mock("./openFolder", () => ({ openFolder: vi.fn() }));
 
 import { setLanguage, t } from "../i18n";
 import type { MessageKey } from "../i18n";
@@ -338,5 +343,25 @@ describe("标注菜单项", () => {
     } finally {
       off();
     }
+  });
+});
+
+describe("目录树右键菜单", () => {
+  it("“设为素材库”：子目录按 dir 登记，“全部图片”一行按 root 登记", async () => {
+    const { buildDirMenu } = await import("./contextMenu");
+    const { libraryAdd } = await import("../ipc/api");
+    const nodes = buildDirMenu("a/b");
+    expect(labels(nodes)).toEqual([T("annot.makeLibrary")]);
+    (nodes[0] as Item).run();
+    expect(libraryAdd).toHaveBeenLastCalledWith({ kind: "dir", rel: "a/b" });
+    (buildDirMenu("")[0] as Item).run();
+    expect(libraryAdd).toHaveBeenLastCalledWith({ kind: "root" });
+  });
+
+  it("showDirMenu 把菜单交给 popup", async () => {
+    const { showDirMenu } = await import("./contextMenu");
+    vi.mocked(popup).mockClear();
+    showDirMenu("a");
+    expect(vi.mocked(popup).mock.calls[0][0].map((n) => (n.kind === "item" ? n.label : "-"))).toEqual([T("annot.makeLibrary")]);
   });
 });

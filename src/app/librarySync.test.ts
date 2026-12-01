@@ -15,6 +15,10 @@ vi.mock("../ipc/api", () => ({
   },
 }));
 
+// librarySync → libraryActions 会连带载入这两个模块，它们在载入时就要用到上面没模拟的接口
+vi.mock("./fileOps", () => ({ errorText: vi.fn(), pickDirectory: vi.fn(), undoLast: vi.fn() }));
+vi.mock("./openFolder", () => ({ openFolder: vi.fn() }));
+
 const { startLibrarySync } = await import("./librarySync");
 const { useLibrary } = await import("../stores/library");
 const { useAnnots } = await import("../stores/annots");
@@ -36,6 +40,18 @@ describe("startLibrarySync", () => {
     useLibrary.getState().setTags([]);
     handler({ type: "tags" });
     expect(useLibrary.getState().tags).toBeNull();
+    stop();
+  });
+  it("notice 事件：提示条按代码给文字，带上素材库名", async () => {
+    const { useToast } = await import("../stores/toast");
+    const { t, setLanguage } = await import("../i18n");
+    setLanguage("zh-CN");
+    const stop = startLibrarySync();
+    await vi.waitFor(() => expect(useLibrary.getState().libraries).toHaveLength(1));
+    for (const code of ["restored", "merged", "readOnly", "writeFailed", "inboxFailed"] as const) {
+      handler({ type: "notice", code, library: 1 });
+      expect(useToast.getState().current?.text).toBe(t(`library.notice.${code}`, { name: "a" }));
+    }
     stop();
   });
   it("窗口获得焦点时 poke，停止后不再 poke 并取消订阅", async () => {
