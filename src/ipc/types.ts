@@ -77,7 +77,7 @@ export interface ImageDetails {
 
 export type FsErrorCode = "notFound" | "exists" | "invalidName" | "readOnly" | "diskFull" | "denied"
   | "restoreDenied" | "notInTrash" | "tooLarge" | "notAllowed" | "other";
-export type OpKind = "trash" | "rename" | "move" | "copy" | "edit" | "batch" | "paste";
+export type OpKind = "trash" | "rename" | "move" | "copy" | "edit" | "batch" | "paste" | "annotate";
 export type PasteTarget = { kind: "dir"; dir: string } | { kind: "beside"; id: FileId } | { kind: "path"; path: string };
 export interface PasteReport {
   source: "files" | "image" | "none";
@@ -222,3 +222,30 @@ export type BatchError = "busy" | "invalid" | "noRoot";
 /** 默认看图工具的状态；supported 为假时界面上不显示任何相关入口。 */
 export interface DefaultAppStatus { supported: boolean; isDefault: boolean }
 export type DefaultAppOutcome = "done" | "settings" | "failed";
+
+// ---- 素材库与标注（V1.2-A）：与 src-tauri/src/library/ 的序列化逐字对应 ----
+export type LibraryId = number;
+export type LibStateWire = "loading" | "ready" | "offline" | "readOnly";
+/** path 仅用于显示 */
+export interface LibraryInfo { id: LibraryId; name: string; path: string; count: number | null; state: LibStateWire; isDefault: boolean }
+export interface LibrarySource { page: string; title: string; image: string; collectedMs: number }
+export interface AnnotFull { library: LibraryId; tags: string[]; rating: number | null; note: string | null; source: LibrarySource | null }
+export interface TagInfo { name: string; count: number; depth: number }
+/** rel 相对会话根，"" 表示整个根都在这个库里 */
+export interface RootLib { id: LibraryId; rel: string }
+export interface AnnotBrief { id: FileId; tags: string[]; rating?: number; hasNote?: boolean; hasSource?: boolean }
+export type NoticeCode = "restored" | "merged" | "readOnly" | "writeFailed" | "inboxFailed";
+export type LibraryEvent =
+  | { type: "libraries"; items: LibraryInfo[] }
+  | { type: "rootLibs"; generation: number; items: RootLib[] }
+  | { type: "annots"; generation: number; items: AnnotBrief[] }
+  | { type: "annotsCleared"; generation: number; ids: FileId[] }
+  | { type: "tags" }
+  | { type: "notice"; code: NoticeCode; library: LibraryId };
+export interface EditResult { snapshot: number | null; done: number; notInLibrary: number; readOnly: number }
+export interface TagOpResult { snapshot: number | null; done: number; skipped: string[] }
+export type WithToken<T> = T & { token: number | null };
+export type AddTarget = { kind: "root" } | { kind: "dir"; rel: string } | { kind: "path"; path: string };
+export type LibError =
+  | { code: "nested"; name: string }
+  | { code: "forbidden" | "notFound" | "notWritable" | "alreadyAdded" | "unavailable" };

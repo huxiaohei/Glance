@@ -122,6 +122,7 @@ const TEXTS: Partial<Record<OpKind, KindTexts>> = {
 const UNDONE_TEXTS: Partial<Record<OpKind, MessageKey>> = {
   batch: "fs.undo.batch",
   paste: "fs.undo.paste",
+  annotate: "fs.undo.annotate",
 };
 
 export interface ReportOpts {

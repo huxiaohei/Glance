@@ -4,6 +4,7 @@ import { registerBasketCommands } from "./app/basketCommands";
 import { registerFileCommands } from "./app/fileCommands";
 import { subscribeThumbs } from "./app/openFolder";
 import { startOpenRequests } from "./app/openRequests";
+import { startLibrarySync } from "./app/librarySync";
 import { startPasteFollow } from "./app/pasteFollow";
 import { startRecentsSync } from "./app/recentsSync";
 import { startUpdateCheck } from "./app/updateCheck";
@@ -58,7 +59,10 @@ export default function App() {
     const stopBasketPersist = startBasketPersist();
     // 粘贴成功后选中并跟随新图
     const stopPasteFollow = startPasteFollow();
+    // 素材库与标注：取清单、订阅事件、窗口获得焦点时检查外部改动
+    const stopLibrarySync = startLibrarySync();
     return () => {
+      stopLibrarySync();
       stopPasteFollow();
       stopBasketPersist();
       stopUpdateCheck();

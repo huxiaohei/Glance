@@ -35,6 +35,14 @@ import type {
   UndoReport,
   DefaultAppOutcome,
   DefaultAppStatus,
+  AddTarget,
+  AnnotFull,
+  EditResult,
+  LibraryEvent,
+  LibraryInfo,
+  TagInfo,
+  TagOpResult,
+  WithToken,
 } from "./types";
 
 function channel<T>(onEvent: (e: T) => void): Channel<T> {
@@ -273,4 +281,52 @@ export function editPick(session: number, x: number, y: number): Promise<[number
 /** 裁剪页显示的转正源图地址。 */
 export function editSourceUrl(session: number): string {
   return glanceUrl(`edit/${session}/source`);
+}
+
+// ---- 素材库与标注 ----
+export function libraryList(): Promise<LibraryInfo[]> {
+  return invoke<LibraryInfo[]>("library_list");
+}
+/** 失败时 reject 的值是 LibError。 */
+export function libraryAdd(target: AddTarget): Promise<LibraryInfo> {
+  return invoke<LibraryInfo>("library_add", { target });
+}
+/** 返回撤销号；库不存在时为 null。 */
+export function libraryRemove(id: number): Promise<number | null> {
+  return invoke<number | null>("library_remove", { id });
+}
+export function librarySetDefault(id: number): Promise<void> {
+  return invoke<void>("library_set_default", { id });
+}
+export function annotGet(id: FileId): Promise<AnnotFull | null> {
+  return invoke<AnnotFull | null>("annot_get", { id });
+}
+/** extend：沿用并追加到这个撤销号（加标签弹层合成一步撤销）。 */
+export function annotTags(ids: FileId[], add: string[], remove: string[], extend?: number): Promise<WithToken<EditResult>> {
+  return invoke<WithToken<EditResult>>("annot_tags", { ids, add, remove, extend: extend ?? null });
+}
+export function annotRating(ids: FileId[], rating: number | null): Promise<WithToken<EditResult>> {
+  return invoke<WithToken<EditResult>>("annot_rating", { ids, rating });
+}
+export function annotNote(id: FileId, note: string): Promise<WithToken<EditResult>> {
+  return invoke<WithToken<EditResult>>("annot_note", { id, note });
+}
+export function tagsList(library?: number): Promise<TagInfo[]> {
+  return invoke<TagInfo[]>("tags_list", { library: library ?? null });
+}
+export function tagRename(from: string, to: string): Promise<WithToken<TagOpResult>> {
+  return invoke<WithToken<TagOpResult>>("tag_rename", { from, to });
+}
+export function tagDelete(name: string): Promise<WithToken<TagOpResult>> {
+  return invoke<WithToken<TagOpResult>>("tag_delete", { name });
+}
+export function libraryPoke(): Promise<void> {
+  return invoke<void>("library_poke");
+}
+/** 打开了返回真；没有来源或系统打不开返回假。 */
+export function annotOpenSource(id: FileId): Promise<boolean> {
+  return invoke<boolean>("annot_open_source", { id });
+}
+export function onLibraryEvent(handler: (e: LibraryEvent) => void): Promise<() => void> {
+  return listen<LibraryEvent>("library", (ev) => handler(ev.payload));
 }

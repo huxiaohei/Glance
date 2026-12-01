@@ -1,5 +1,7 @@
 import { create } from "zustand";
 import type { CatalogEvent, FileId, RootInfo, WireEntry } from "../ipc/types";
+import { useAnnots } from "./annots";
+import { useLibrary } from "./library";
 import { toImageEntry, type ImageEntry } from "../lib/deriveList";
 
 export interface CatalogState {
@@ -51,7 +53,10 @@ export const useCatalog = create<CatalogState>((set) => ({
   metaReady: false,
   metaProgress: null,
 
-  begin: (root, opts) =>
+  begin: (root, opts) => {
+    // 标注与素材库归属跟着目录会话的代号走
+    useAnnots.getState().begin(root.generation);
+    useLibrary.getState().begin(root.generation);
     set((s) => {
       if (opts?.keep) {
         stale = new Set(s.entries.keys());
@@ -74,7 +79,8 @@ export const useCatalog = create<CatalogState>((set) => ({
         version: s.version + 1,
         listVersion: s.listVersion + 1,
       };
-    }),
+    });
+  },
 
   apply: (e) =>
     set((s) => {

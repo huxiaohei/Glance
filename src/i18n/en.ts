@@ -358,6 +358,7 @@ export const en: Record<MessageKey, string> = {
   "paste.elsewhere": "Save to Another Location…",
   "paste.busy": "Pasting…",
   "fs.undo.paste": "Paste undone",
+  "fs.undo.annotate": "Annotation change undone",
   "fs.undo.partial": "Undone; couldn't restore: {m}",
   "fs.undo.nothing": "Nothing to undo",
   "fs.err.notFound": "File not found",

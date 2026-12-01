@@ -1,0 +1,34 @@
+import { beforeEach, describe, expect, it } from "vitest";
+import type { LibraryEvent, LibraryInfo } from "../ipc/types";
+import { useLibrary } from "./library";
+
+const lib = (id: number): LibraryInfo => ({ id, name: `L${id}`, path: "/p", count: null, state: "ready", isDefault: false });
+beforeEach(() => useLibrary.setState({ libraries: [], generation: 0, rootLibs: [], tags: null }));
+
+describe("useLibrary", () => {
+  it("Libraries 替换清单", () => {
+    useLibrary.getState().apply({ type: "libraries", items: [lib(1)] });
+    useLibrary.getState().apply({ type: "libraries", items: [lib(2), lib(3)] });
+    expect(useLibrary.getState().libraries.map((l) => l.id)).toEqual([2, 3]);
+  });
+  it("RootLibs 只收当前代号", () => {
+    useLibrary.getState().begin(5);
+    useLibrary.getState().apply({ type: "rootLibs", generation: 4, items: [{ id: 1, rel: "" }] });
+    expect(useLibrary.getState().rootLibs).toEqual([]);
+    useLibrary.getState().apply({ type: "rootLibs", generation: 5, items: [{ id: 1, rel: "" }] });
+    expect(useLibrary.getState().rootLibs).toEqual([{ id: 1, rel: "" }]);
+    useLibrary.getState().begin(6);
+    expect(useLibrary.getState().rootLibs).toEqual([]);
+  });
+  it("未知类型不改状态", () => {
+    const before = useLibrary.getState();
+    useLibrary.getState().apply({ type: "nope" } as unknown as LibraryEvent);
+    useLibrary.getState().apply({ type: "annots", generation: 1, items: [] });
+    expect(useLibrary.getState()).toBe(before);
+  });
+  it("Tags 事件把 tags 置空", () => {
+    useLibrary.getState().setTags([{ name: "a", count: 1, depth: 0 }]);
+    useLibrary.getState().apply({ type: "tags" });
+    expect(useLibrary.getState().tags).toBeNull();
+  });
+});
