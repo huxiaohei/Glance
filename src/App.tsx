@@ -1,5 +1,6 @@
 import { Fragment, useEffect, useState } from "react";
 import { registerAppCommands } from "./app/appCommands";
+import { registerAnnotCommands } from "./app/annotCommands";
 import { registerBasketCommands } from "./app/basketCommands";
 import { registerFileCommands } from "./app/fileCommands";
 import { subscribeThumbs } from "./app/openFolder";
@@ -16,6 +17,7 @@ import { useNav } from "./stores/nav";
 import { loadRecents } from "./stores/recents";
 import { useSettings } from "./stores/settings";
 import NamePrompt from "./views/common/NamePrompt";
+import TagEditorHost from "./views/common/TagEditorHost";
 import CompareView from "./views/compare/CompareView";
 import { registerCompareCommands } from "./views/compare/compareCommands";
 import GridView from "./views/grid/GridView";
@@ -48,6 +50,7 @@ export default function App() {
     const offBasket = registerBasketCommands();
     const offCompare = registerCompareCommands();
     const offEdit = registerEditCommands();
+    const offAnnot = registerAnnotCommands();
     // 最近目录：启动时读取一次，并开始汇报浏览状态
     const stopRecents = startRecentsSync();
     void loadRecents();
@@ -68,6 +71,7 @@ export default function App() {
       stopUpdateCheck();
       stopOpenRequests();
       stopRecents();
+      offAnnot();
       offEdit();
       offCompare();
       offBasket();
@@ -90,6 +94,7 @@ export default function App() {
         <SettingsDialog />
         <TipDialog />
         <NamePrompt />
+        <TagEditorHost />
         <Toast />
       </Fragment>
       {dragging && <div className="drop-outline" />}

@@ -9,6 +9,8 @@ import { selectForContext, selectOnly, selectRange, toggle } from "../../lib/sel
 import { selectModifier } from "../../lib/thumbDrag";
 import { useDrag } from "../../stores/drag";
 import { useBasket } from "../../stores/basket";
+import { useAnnots } from "../../stores/annots";
+import type { AnnotBrief } from "../../ipc/types";
 import { useGridCtx } from "../../stores/gridCtx";
 import { useNav } from "../../stores/nav";
 import { startRename, useRename } from "../../stores/rename";
@@ -65,6 +67,13 @@ const stop = (e: { stopPropagation(): void }) => e.stopPropagation();
 /** 指针按下不把焦点移到按钮上（否则空格会再次激活它）；点击照常触发。与 CompareButton 相同。 */
 const keepFocus = (e: { preventDefault(): void }) => e.preventDefault();
 
+/** 悬停提示末尾的标注：标签逗号分隔，星级写作“★4”，两者之间“ · ”；没有标注时为空（设计 12.8）。网格上不加角标。 */
+function annotTip(a: AnnotBrief | undefined): string {
+  if (!a) return "";
+  const parts = [a.tags.length > 0 ? a.tags.join(", ") : null, a.rating ? `★${a.rating}` : null].filter((x): x is string => x !== null);
+  return parts.length > 0 ? `\n${parts.join(" · ")}` : "";
+}
+
 /** 12px 字体下窄字符约 6.5px、全角约 13px：按窄字符单位估算每格预算。 */
 const nameBudget = (cell: number) => Math.max(8, Math.floor(cell / 6.5));
 
@@ -75,6 +84,7 @@ function ThumbCell({ entry, cell, selected, focused, groupBy }: Props) {
   // 只让正在重命名的那一格重新渲染
   const renaming = useRename((s) => s.id === entry.id);
   const inBasket = useBasket((s) => s.items.has(entry.id));
+  const annot = useAnnots((s) => s.map.get(entry.id));
   const { width, height } = entry;
   // 版本号来自后端生成这张缩略图时读到的文件状态
   const src = ready ? glanceUrl(`thumb/${entry.id}/${ready.tier}?v=${ready.v}`) : null;
@@ -132,7 +142,7 @@ function ThumbCell({ entry, cell, selected, focused, groupBy }: Props) {
           <RenameInput id={entry.id} name={entry.name} />
         </div>
       ) : (
-        <div className="thumb-name" title={groupBy === "day" ? entry.relPath : entry.name} onDoubleClick={onNameDoubleClick}>
+        <div className="thumb-name" title={(groupBy === "day" ? entry.relPath : entry.name) + annotTip(annot)} onDoubleClick={onNameDoubleClick}>
           {middleEllipsis(entry.name, nameBudget(cell))}
         </div>
       )}

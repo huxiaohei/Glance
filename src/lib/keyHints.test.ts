@@ -123,3 +123,23 @@ describe("editHints", () => {
     expect(editHints({ batch: false })).toEqual([{ id: "edit.save" }, { id: "edit.cancel" }]);
   });
 });
+
+describe("加标签提示", () => {
+  it("选中图在素材库里时网格提示含 annot.tag，紧跟在对比篮那条后面", () => {
+    expect(gridHints({ selected: 1, selectedNotInBasket: 1, basket: 0, selectedInLibrary: true })).toEqual([
+      { id: "basket.add", n: 1 },
+      { id: "annot.tag" },
+      { id: "grid.open" },
+    ]);
+    expect(gridHints({ selected: 1, selectedNotInBasket: 1, basket: 0, selectedInLibrary: false }).map((h) => h.id)).not.toContain("annot.tag");
+    expect(gridHints({ selected: 0, selectedNotInBasket: 0, basket: 0, selectedInLibrary: true })).toEqual([]);
+  });
+
+  it("单张视图当前图在素材库里时也提示", () => {
+    expect(singleHints({ currentInBasket: false, basket: 0, inLibrary: true })).toEqual([
+      { id: "basket.add" },
+      { id: "annot.tag" },
+      { id: "single.switch" },
+    ]);
+  });
+});

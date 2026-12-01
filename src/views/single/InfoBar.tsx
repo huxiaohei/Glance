@@ -10,6 +10,7 @@ import { t } from "../../i18n";
 import { isScaledDown } from "../../lib/scaledDown";
 import { useStageNatural } from "./Stage";
 import KeyHints from "../common/KeyHints";
+import { useInLibrary } from "./useAnnotFull";
 
 /** 格式标签：扩展名大写，jpeg 显示为 JPG，heif 显示为 HEIC，tif 显示为 TIFF；没有扩展名返回 null。 */
 function formatLabel(name: string): string | null {
@@ -32,6 +33,7 @@ export default function InfoBar({ id }: { id: FileId }) {
   const editing = useEditUi(isEditing);
   const batch = useEditUi((s) => s.batch !== null);
   const inBasket = useBasket((s) => s.order.includes(id));
+  const inLibrary = useInLibrary(id);
   // 显示通道把长边超过上限的 HEIC / AVIF 缩小后给出：画面上的图长边比原图短
   const naturalW = useStageNatural((s) => (s.id === id ? s.w : 0));
   const naturalH = useStageNatural((s) => (s.id === id ? s.h : 0));
@@ -52,7 +54,7 @@ export default function InfoBar({ id }: { id: FileId }) {
           {format && <span className="info-format">{format}</span>}
         </>
       )}
-      {showHints && <KeyHints hints={editing ? editHints({ batch }) : singleHints({ currentInBasket: inBasket, basket })} />}
+      {showHints && <KeyHints hints={editing ? editHints({ batch }) : singleHints({ currentInBasket: inBasket, basket, inLibrary })} />}
       {index >= 0 && <span className="info-index">{`${index + 1} / ${list.ids.length}`}</span>}
     </div>
   );

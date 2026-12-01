@@ -207,7 +207,8 @@ describe("详细信息面板", () => {
     act(() => useCatalog.getState().apply({ type: "dims", generation: 1, items: [{ id: 1, w: 0, h: 30 }] }));
     press("i");
     await flush();
-    const image = c.querySelectorAll(".details-group")[1];
+    // 第一组是标注（不在素材库时是说明与按钮），之后是文件、图像
+    const image = c.querySelectorAll(".details-group")[2];
     expect([...image.childNodes].some((n) => n.nodeType === Node.TEXT_NODE && n.textContent === "0")).toBe(false);
     expect(panel(c)!.textContent).not.toContain("× 30");
   });
@@ -219,9 +220,20 @@ describe("详细信息面板", () => {
     const c = setup();
     press("i");
     await flush();
-    expect(c.querySelectorAll(".details-group").length).toBe(2);
+    // 标注（不在素材库的说明）、文件、图像；没有来源时来源组不出现
+    expect(c.querySelectorAll(".details-group").length).toBe(3);
     const rows = c.querySelectorAll(".details-row").length;
     expect(rows).toBe(5); // 文件名、路径、大小、修改时间、宽×高
+  });
+
+  it("组的顺序：标注在最上面，之后是文件；不在素材库时标注组是说明与“设为素材库”", async () => {
+    vi.mocked(imageDetails).mockResolvedValue(details());
+    const c = setup();
+    press("i");
+    await flush();
+    const titles = [...c.querySelectorAll(".details-title")].map((h) => h.textContent);
+    expect(titles.slice(0, 2)).toEqual([t("details.group.annot"), t("details.group.file")]);
+    expect(panel(c)!.textContent).toContain(t("annot.makeLibrary"));
   });
 
   it("请求失败时显示“无法读取”，不抛错", async () => {

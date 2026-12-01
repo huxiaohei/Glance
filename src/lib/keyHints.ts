@@ -15,14 +15,16 @@ export type HintId =
   | "panel.back"
   | "edit.save"
   | "edit.batchRun"
-  | "edit.cancel";
+  | "edit.cancel"
+  | "annot.tag";
 /** solo：只用于 compare.zoom，同步关时为真（文字不带“同步”）。 */
 export interface Hint { id: HintId; n?: number; solo?: boolean }
 
 const MAX_HINTS = 3;
 
-/** 网格：有选中时先提示加入（只算未在篮里的张数）或移出对比，再提示进入对比，选中一张时提示放大查看。 */
-export function gridHints(s: { selected: number; selectedNotInBasket: number; basket: number }): Hint[] {
+/** 网格：有选中时先提示加入（只算未在篮里的张数）或移出对比，选中的图有在素材库里的时接着提示加标签，
+ *  再提示进入对比，选中一张时提示放大查看。 */
+export function gridHints(s: { selected: number; selectedNotInBasket: number; basket: number; selectedInLibrary?: boolean }): Hint[] {
   const out: Hint[] = [];
   if (s.selected > 0) {
     out.push(
@@ -30,15 +32,17 @@ export function gridHints(s: { selected: number; selectedNotInBasket: number; ba
         ? { id: "basket.add", n: s.selectedNotInBasket }
         : { id: "basket.remove", n: s.selected },
     );
+    if (s.selectedInLibrary) out.push({ id: "annot.tag" });
   }
   if (s.basket > 0) out.push({ id: "compare.open", n: s.basket });
   if (s.selected === 1) out.push({ id: "grid.open" });
   return out.slice(0, MAX_HINTS);
 }
 
-/** 单张视图：加入 / 移出对比，篮里有图时进入对比，再是左右切换。 */
-export function singleHints(s: { currentInBasket: boolean; basket: number }): Hint[] {
+/** 单张视图：加入 / 移出对比，当前图在素材库里时加标签，篮里有图时进入对比，再是左右切换。 */
+export function singleHints(s: { currentInBasket: boolean; basket: number; inLibrary?: boolean }): Hint[] {
   const out: Hint[] = [{ id: s.currentInBasket ? "basket.remove" : "basket.add" }];
+  if (s.inLibrary) out.push({ id: "annot.tag" });
   if (s.basket > 0) out.push({ id: "compare.open", n: s.basket });
   out.push({ id: "single.switch" });
   return out.slice(0, MAX_HINTS);

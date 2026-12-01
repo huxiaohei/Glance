@@ -74,6 +74,26 @@ function transferSubmenu(kind: TransferKind, recent: string[]): MenuNode {
   return { kind: "submenu", label: t(kind === "move" ? "menu.moveTo" : "menu.copyTo"), enabled: true, children: items };
 }
 
+/** “设星级 ▸ 1–5 / 清除”：各项取命令表里 annot.rate1…5 与 annot.rateClear 的快捷键与 run。命令未注册时没有这一项。 */
+function ratingSubmenu(): MenuNode[] {
+  const ids = ["annot.rate1", "annot.rate2", "annot.rate3", "annot.rate4", "annot.rate5", "annot.rateClear"];
+  const cmds = allCommands();
+  const children: MenuNode[] = [];
+  ids.forEach((id, i) => {
+    const cmd = cmds.find((c) => c.id === id);
+    if (!cmd) return;
+    if (id === "annot.rateClear") children.push({ kind: "separator" });
+    children.push({
+      kind: "item",
+      label: id === "annot.rateClear" ? t("menu.rating.clear") : t("menu.rating.n", { n: i + 1 }),
+      ...(cmd.keys[0] ? { accelerator: cmd.keys[0] } : {}),
+      enabled: true,
+      run: () => cmd.run({ shift: false, repeat: false }),
+    });
+  });
+  return children.length > 0 ? [{ kind: "submenu", label: t("menu.rating"), enabled: true, children }] : [];
+}
+
 /** 当前视图与操作对象下的菜单。组之间有分隔线；没有操作对象时为空。 */
 export function buildImageMenu(ctx: MenuCtx): MenuNode[] {
   const compare = ctx.view === "compare";
@@ -93,6 +113,8 @@ export function buildImageMenu(ctx: MenuCtx): MenuNode[] {
       : [],
     ctx.view === "single" ? commandItem("edit.open", single && !ctx.animated && !ctx.unavailable) : [],
     compare ? commandItem("compare.remove", true) : [],
+    // 标注（网格与单张视图）：加标签与设星级；不在素材库时执行后给提示
+    ctx.view === "grid" || ctx.view === "single" ? [...commandItem("annot.tag", ctx.count > 0), ...ratingSubmenu()] : [],
     ctx.readOnly || compare || ctx.view === "edit" ? [] : [
       ...commandItem("file.rename", single),
       transferSubmenu("move", ctx.recent),

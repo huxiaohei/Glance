@@ -12,6 +12,7 @@ import { useSelection } from "../../stores/selection";
 import { t } from "../../i18n";
 import { useBasket } from "../../stores/basket";
 import { useCatalog } from "../../stores/catalog";
+import { useAnnots } from "../../stores/annots";
 import ThumbCell from "./ThumbCell";
 
 const entry: ImageEntry = { id: 1, relPath: "a.jpg", dir: "", name: "a.jpg", size: 10, mtimeMs: 5 };
@@ -50,6 +51,16 @@ describe("ThumbCell", () => {
     expect(container.querySelector(".thumb-name")!.getAttribute("title")).toBe("旅行/IMG_0001.jpg");
     rerender(<ThumbCell entry={e} cell={160} selected={false} focused={false} groupBy="dir" />);
     expect(container.querySelector(".thumb-name")!.getAttribute("title")).toBe("IMG_0001.jpg");
+  });
+
+  it("有标注时悬停提示末尾是标签与星级；没有标注时只有文件名", () => {
+    useAnnots.setState({ map: new Map([[1, { id: 1, tags: ["角色", "赛博朋克"], rating: 4 }]]) });
+    const { container } = render(<ThumbCell entry={entry} cell={160} selected={false} focused={false} />);
+    const title = container.querySelector(".thumb-name")!.getAttribute("title")!;
+    expect(title.startsWith("a.jpg")).toBe(true);
+    expect(title.endsWith("角色, 赛博朋克 · ★4")).toBe(true);
+    act(() => useAnnots.setState({ map: new Map() }));
+    expect(container.querySelector(".thumb-name")!.getAttribute("title")).toBe("a.jpg");
   });
 
   it("缩略图加载失败后改显占位", () => {

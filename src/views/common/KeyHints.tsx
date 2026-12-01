@@ -67,6 +67,10 @@ function hintKeys(id: HintId): string[] | null {
       const k = commandKey("edit.cancel");
       return k ? [k] : null;
     }
+    case "annot.tag": {
+      const k = commandKey("annot.tag");
+      return k ? [k] : null;
+    }
     case "compare.zoom":
       return [`${IS_MAC ? "⌘" : "Ctrl"} ${t("hint.key.wheel")}`];
     case "compare.pan":

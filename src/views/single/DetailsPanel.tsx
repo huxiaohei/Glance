@@ -8,6 +8,9 @@ import { noteAnimated } from "../../stores/animated";
 import { IS_MAC } from "../../app/keys";
 import { copyCoords, showInMaps } from "../../app/gpsActions";
 import { useImageDetails } from "./useImageDetails";
+import AnnotGroup from "./AnnotGroup";
+import SourceGroup from "./SourceGroup";
+import { useAnnotFull, useInLibrary } from "./useAnnotFull";
 
 function Row({ label, children, selectable }: { label: string; children: ReactNode; selectable?: boolean }) {
   return (
@@ -52,7 +55,7 @@ function formatModified(ms: number): string {
   }
 }
 
-/** 右侧详细信息面板：文件、图像、拍摄信息三组；缺失的项不显示。 */
+/** 右侧详细信息面板：标注、来源（有才出现）、文件、图像、拍摄信息、位置；缺失的项不显示。顺序按需求第 7 节。 */
 export default function DetailsPanel({ id }: { id: FileId }) {
   const entry = useSingleEntry(id);
   const version = entry ? `${entry.mtimeMs}-${entry.size}` : "";
@@ -65,9 +68,12 @@ export default function DetailsPanel({ id }: { id: FileId }) {
   const yesNo = (b: boolean) => t(b ? "details.yes" : "details.no");
   const modified = details ? formatModified(details.mtimeMs) : null;
   const color = details ? colorText(details) : null;
+  const full = useAnnotFull(id, useInLibrary(id));
 
   return (
     <aside className="details-panel" aria-label={t("details.title")}>
+      <AnnotGroup id={id} full={full} />
+      <SourceGroup id={id} source={full?.source ?? null} />
       <Group title={t("details.group.file")}>
         {entry && <Row label={t("details.name")}>{entry.name}</Row>}
         {details && (

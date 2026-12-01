@@ -13,6 +13,8 @@ import { unavailableTip } from "../../lib/unavailableTip";
 import { allUnavailable, useThumbs } from "../../stores/thumbs";
 import { useSettings } from "../../stores/settings";
 import KeyHints from "../common/KeyHints";
+import { libraryOf } from "../../lib/libraryScope";
+import { useLibrary } from "../../stores/library";
 
 /** 删除按钮的悬停提示：命令名加它的第一个快捷键（取自命令表）。 */
 function deleteTitle(): string {
@@ -71,6 +73,21 @@ function useSelectedNotInBasket(): number {
   }, [ids, order]);
 }
 
+/** 选中的图里有没有在素材库里的（有则提示 T 加标签）。 */
+function useSelectedInLibrary(): boolean {
+  const ids = useSelection((s) => s.ids);
+  const entries = useCatalog((s) => s.entries);
+  const rootLibs = useLibrary((s) => s.rootLibs);
+  return useMemo(() => {
+    if (rootLibs.length === 0) return false;
+    for (const id of ids) {
+      const e = entries.get(id);
+      if (e && libraryOf(e.relPath, rootLibs) !== null) return true;
+    }
+    return false;
+  }, [ids, entries, rootLibs]);
+}
+
 export default function StatusBar({ total }: { total: number }) {
   const watchFailed = useCatalog((s) => s.watchFailed);
   const selected = useSelection((s) => s.ids.size);
@@ -80,6 +97,7 @@ export default function StatusBar({ total }: { total: number }) {
   const busy = useBatch((s) => s.progress !== null);
   const noneCompressible = useNoneCompressible();
   const codecTip = useUnavailableTip();
+  const selectedInLibrary = useSelectedInLibrary();
   return (
     <div className="status-bar">
       <span className="status-counts">
@@ -90,7 +108,7 @@ export default function StatusBar({ total }: { total: number }) {
         {inBasket > 0 && <span>{t("basket.status", { n: inBasket })}</span>}
       </span>
       {watchFailed && <span className="status-warn">{t("status.watchFailed")}</span>}
-      {showHints && <KeyHints hints={gridHints({ selected, selectedNotInBasket: notInBasket, basket: inBasket })} />}
+      {showHints && <KeyHints hints={gridHints({ selected, selectedNotInBasket: notInBasket, basket: inBasket, selectedInLibrary })} />}
       {selected > 0 && <BatchButton id="grid.batchCompress" label={t("status.compress")} busy={busy} blocked={codecTip ?? (noneCompressible ? t("edit.compress.unsupported") : null)} />}
       {selected > 0 && <BatchButton id="grid.batchConvert" label={t("status.convert")} busy={busy} blocked={codecTip} />}
       {selected > 0 && (

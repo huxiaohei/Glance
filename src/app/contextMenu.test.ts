@@ -315,3 +315,28 @@ describe("buildBlankMenu / showBlankMenu", () => {
     expect(labels(vi.mocked(popup).mock.calls[0][0])[0]).toBe("粘贴");
   });
 });
+
+describe("标注菜单项", () => {
+  it("网格与单张视图有“加标签…”与“设星级 ▸ 1–5 / 清除”，带快捷键；对比与编辑里没有", async () => {
+    const { registerAnnotCommands } = await import("./annotCommands");
+    const off = registerAnnotCommands();
+    try {
+      for (const view of ["grid", "single"] as const) {
+        const nodes = buildImageMenu({ view, count: 2, recent: [] });
+        const tag = find(nodes, T("cmd.annot.tag")) as Item;
+        expect(tag.accelerator).toBe("T");
+        const sub = find(nodes, T("menu.rating")) as Sub;
+        expect(labels(sub.children)).toEqual([1, 2, 3, 4, 5].map((n) => t("menu.rating.n", { n })).concat(["-", T("menu.rating.clear")]));
+        expect((sub.children[0] as Item).accelerator).toBe("Mod+1");
+        expect((sub.children[6] as Item).accelerator).toBe("Mod+0");
+      }
+      for (const view of ["compare", "edit"] as const) {
+        const nodes = buildImageMenu({ view, count: 1, recent: [], removable: true });
+        expect(labels(nodes)).not.toContain(T("menu.rating"));
+        expect(labels(nodes)).not.toContain(T("cmd.annot.tag"));
+      }
+    } finally {
+      off();
+    }
+  });
+});
