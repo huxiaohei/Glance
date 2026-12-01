@@ -213,5 +213,8 @@
   },
   "menu_collectPage": {
     "message": "Collect images on this page…"
+  },
+  "dialog_busy": {
+    "message": "Still collecting, please wait"
   }
 }

@@ -23,3 +23,14 @@ export function targetLabel(t: Target, hello: Hello, _msg: (k: string) => string
   if (!lib) return "";
   return t.rel ? `${lib.name} / ${t.rel}` : lib.name;
 }
+
+/** 弹层的目标列表：收集箱在前，加最近目标；按 lib+rel 去重，去掉库已不在 `hello` 里的。 */
+export function dialogTargets(recent: Target[], hello: Hello): Target[] {
+  const out: Target[] = [{ lib: null, rel: "" }];
+  const uids = new Set(hello.libs.map((l) => l.uid));
+  for (const t of recent) {
+    if (t.lib === null || !uids.has(t.lib) || out.some((x) => same(x, t))) continue;
+    out.push(t);
+  }
+  return out.slice(0, 4);
+}

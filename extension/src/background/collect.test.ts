@@ -122,4 +122,25 @@ describe("collectBatch", () => {
     await collectBatch(batch(1) as any, { id: 7 }, deps);
     expect(toasts().map((t) => t.kind)).toEqual(["saved"]);
   });
+
+  it("all failed: the summary is an error toast", async () => {
+    const { collectBatch } = await import("./collect");
+    (globalThis as any).fetch = vi.fn(async () => new Response(new Uint8Array([1]), { headers: { "content-length": "1" } }));
+    collect.mockResolvedValue({ ok: false, code: "writeFailed" });
+    await collectBatch(batch(2) as any, { id: 7 }, deps);
+    const last = toasts().at(-1)!;
+    expect(last.kind).toBe("error");
+    expect(last.text).toBe("summary_done|0summary_failed|2");
+  });
+
+  it("sanitizes the batch tags", async () => {
+    const { collectBatch } = await import("./collect");
+    (globalThis as any).fetch = vi.fn(async () => new Response(new Uint8Array([1]), { headers: { "content-length": "1" } }));
+    collect.mockResolvedValue({ ok: true, status: "saved", name: "a", place: "p" });
+    await collectBatch(batch(1, { tags: [" a ", "a", "", "y".repeat(80)] }) as any, { id: 7 }, deps);
+    const tags = collect.mock.calls[0][0].tags as string[];
+    expect(tags[0]).toBe("a");
+    expect(tags).toHaveLength(2);
+    expect(tags[1]).toHaveLength(64);
+  });
 });

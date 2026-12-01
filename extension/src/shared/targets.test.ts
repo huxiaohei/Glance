@@ -37,3 +37,15 @@ describe("targets", () => {
     expect(targetLabel(t("a", "角色/新"), hello, msg)).toBe("图库 / 角色/新");
   });
 });
+
+describe("dialogTargets", () => {
+  const hello: any = { libs: [{ uid: "u1", name: "R", offline: false }] };
+  it("inbox first, dedupes and drops removed libraries", async () => {
+    const { dialogTargets } = await import("./targets");
+    const r = dialogTargets(
+      [{ lib: null, rel: "" }, { lib: "u1", rel: "a" }, { lib: "u1", rel: "a" }, { lib: "gone", rel: "" }],
+      hello,
+    );
+    expect(r).toEqual([{ lib: null, rel: "" }, { lib: "u1", rel: "a" }]);
+  });
+});

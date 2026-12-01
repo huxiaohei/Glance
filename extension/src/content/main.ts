@@ -3,7 +3,7 @@ import { MAX_BYTES, readCapped } from "../background/fetchImage";
 import { toBase64 } from "../shared/base64";
 import { newGroupId } from "../shared/groupId";
 import type { CollectMsg, CollectPageMsg, DirsMsg, FetchMsg, FetchReply, PickMsg, StateMsg, StateReply, ToastMsg } from "../shared/messages";
-import { targetLabel, type Target } from "../shared/targets";
+import { dialogTargets, targetLabel, type Target } from "../shared/targets";
 import { findCandidates, type Candidate } from "../shared/pageImages";
 import { openCollectDialog } from "./collectDialog";
 import { installDropZone } from "./dropZone";
@@ -41,7 +41,9 @@ function collect(src: string, target: Target) {
   void chrome.runtime.sendMessage(m).catch(() => undefined);
 }
 
-function collectBatch(items: Candidate[], target: Target, tags: string[]): Promise<void> {
+let batchRunning = false;
+
+async function collectBatch(items: Candidate[], target: Target, tags: string[]): Promise<void> {
   const m: CollectMsg = {
     type: "glance:collect",
     items: items.map((i) => ({ src: i.src })),
@@ -51,10 +53,21 @@ function collectBatch(items: Candidate[], target: Target, tags: string[]): Promi
     title: document.title,
     tags,
   };
-  return chrome.runtime.sendMessage(m).then(() => undefined);
+  batchRunning = true;
+  try {
+    await chrome.runtime.sendMessage(m);
+  } catch {
+    showToast(mountHost(), msg("err_disconnected"), undefined, "error");
+  } finally {
+    batchRunning = false;
+  }
 }
 
 async function showCollectPage() {
+  if (batchRunning) {
+    showToast(mountHost(), msg("dialog_busy"), undefined, "ok");
+    return;
+  }
   try {
     const s = await ask<StateReply>({ type: "glance:state" });
     if (!s?.hello || s.hello.libs.length === 0) {
@@ -63,7 +76,7 @@ async function showCollectPage() {
     }
     const hello = s.hello;
     openCollectDialog(mountHost(), findCandidates(document), {
-      targets: [{ lib: null, rel: "" }, ...s.recent.slice(0, 3)],
+      targets: dialogTargets(s.recent, hello),
       tags: s.tags,
       label: (t) => targetLabel(t, hello, msg) || msg("picker_unknown"),
       onCollect: collectBatch,
@@ -79,7 +92,7 @@ chrome.runtime.onMessage.addListener((m: FetchMsg | ToastMsg | PickMsg | Collect
       void fetchHere(m.url).then(sendResponse);
       return true;
     case "glance:toast":
-      if (isTop) showToast(mountHost(), m.text, undefined, m.kind === "error" ? "error" : "ok");
+      if (isTop) showToast(mountHost(), m.text, undefined, m.kind === "error" ? "error" : m.kind === "progress" ? "progress" : "ok");
       sendResponse();
       return true;
     case "glance:collectPage":

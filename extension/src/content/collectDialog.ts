@@ -1,3 +1,4 @@
+import { sanitizeTags } from "../shared/tags";
 import type { Candidate } from "../shared/pageImages";
 import type { Target } from "../shared/targets";
 
@@ -34,7 +35,7 @@ export function openCollectDialog(root: ShadowRoot, found: { items: Candidate[];
   const selected = new Set<string>();
   let bySize = false;
   let target: Target = ctx.targets[0] ?? { lib: null, rel: "" };
-  let tags = [...ctx.tags];
+  let tags = sanitizeTags(ctx.tags);
 
   // 头
   const head = el("div", "c-head");
@@ -119,7 +120,7 @@ export function openCollectDialog(root: ShadowRoot, found: { items: Candidate[];
     e.preventDefault();
     e.stopPropagation();
     const v = tagInput.value.trim();
-    if (v && !tags.includes(v)) tags = [...tags, v];
+    tags = sanitizeTags([...tags, v]);
     tagInput.value = "";
     renderTags();
     tagInput.focus();
@@ -168,7 +169,7 @@ export function openCollectDialog(root: ShadowRoot, found: { items: Candidate[];
     if (selected.size === 0) return;
     const items = candidates.filter((c) => selected.has(c.src));
     const t = target;
-    const tg = [...tags];
+    const tg = sanitizeTags(tags);
     close();
     void ctx.onCollect(items, t, tg).catch(() => undefined);
   });

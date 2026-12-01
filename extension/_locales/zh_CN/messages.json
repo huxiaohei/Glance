@@ -213,5 +213,8 @@
   },
   "menu_collectPage": {
     "message": "收集本页图片…"
+  },
+  "dialog_busy": {
+    "message": "正在收进，请稍候"
   }
 }

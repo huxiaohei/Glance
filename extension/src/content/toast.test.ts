@@ -31,4 +31,16 @@ describe("showToast", () => {
     vi.advanceTimersByTime(500);
     expect(root.querySelectorAll(".toast")).toHaveLength(0);
   });
+
+  it("a progress toast stays past 2 s, is replaced by the next, and is capped at 120 s", () => {
+    showToast(root, "1 / 3", undefined, "progress");
+    vi.advanceTimersByTime(60000);
+    expect(root.querySelectorAll(".toast")).toHaveLength(1);
+    showToast(root, "2 / 3", undefined, "progress");
+    expect(root.querySelectorAll(".toast")).toHaveLength(1);
+    vi.advanceTimersByTime(119999);
+    expect(root.querySelectorAll(".toast")).toHaveLength(1);
+    vi.advanceTimersByTime(1);
+    expect(root.querySelectorAll(".toast")).toHaveLength(0);
+  });
 });

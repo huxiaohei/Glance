@@ -83,4 +83,16 @@ describe("openCollectDialog", () => {
     expect(root.querySelector(".backdrop")).toBeNull();
     expect(onCollect).not.toHaveBeenCalled();
   });
+
+  it("limits tags to 50 of at most 64 characters", () => {
+    const onCollect = open(vi.fn(async () => {}), Array.from({ length: 60 }, (_, i) => `t${i}`));
+    cards()[0].click();
+    const inp = q("[data-field=tag]") as HTMLInputElement;
+    inp.value = "x".repeat(100);
+    inp.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    primary().click();
+    const tags = (onCollect.mock.calls[0] as any)[2] as string[];
+    expect(tags).toHaveLength(50);
+    expect(tags.every((t) => t.length <= 64)).toBe(true);
+  });
 });

@@ -2,6 +2,7 @@ import type { HostClient } from "../shared/client";
 import { CodedError, errorMessageKey } from "../shared/errors";
 import type { CollectMsg, CollectReply, ToastMsg } from "../shared/messages";
 import type { CollectResult, Failure } from "../shared/proto";
+import { sanitizeTags } from "../shared/tags";
 import type { Target } from "../shared/targets";
 import { fetchImage } from "./fetchImage";
 import { getState, noteRecent, removeRecent } from "./state";
@@ -62,7 +63,7 @@ export async function collectOne(
   }
 
   const isWeb = /^https?:/i.test(item.src);
-  const tags = item.tags ?? (await getState()).tags;
+  const tags = sanitizeTags(item.tags ?? (await getState()).tags);
   const client = await deps.client();
   const r = await client.collect(
     {
@@ -104,7 +105,7 @@ export async function collectBatch(m: CollectMsg, tab: TabRef, deps: Deps): Prom
         title: m.title,
         target: m.target,
         group: m.group,
-        ...(m.tags ? { tags: m.tags } : {}),
+        ...(m.tags ? { tags: sanitizeTags(m.tags) } : {}),
         ...(it.shot ? { shot: it.shot } : {}),
       },
       tab,

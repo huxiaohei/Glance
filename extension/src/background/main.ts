@@ -119,7 +119,7 @@ const validCollect = (m: any): m is CollectMsg =>
   isStr(m.group) &&
   isStr(m.pageUrl) &&
   isStr(m.title) &&
-  (m.tags === undefined || (Array.isArray(m.tags) && m.tags.every(isStr)));
+  (m.tags === undefined || (Array.isArray(m.tags) && m.tags.length <= 500 && m.tags.every(isStr)));
 
 chrome.runtime.onMessage.addListener((m: PageToBackground, sender, sendResponse) => {
   const s = sender as { tab?: { id?: number }; frameId?: number };
