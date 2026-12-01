@@ -1,7 +1,7 @@
 //! 打开素材库时的核对与按内容认回（设计 7.3 的 1 到 4 步）。
 
-use super::follow::{Disk, Lib, attach_by_content};
-use super::model::Fingerprint;
+use super::follow::{Disk, Lib, attach_by_content_touched};
+use super::model::{Fingerprint, LibraryId};
 use super::store::purge;
 use std::io::Read;
 use std::path::Path;
@@ -15,7 +15,7 @@ pub struct FileInfo {
 #[derive(Debug, Default, PartialEq)]
 pub struct CheckReport {
     /// 被改动的键（调用方据此标脏、通知前端）。
-    pub touched: Vec<String>,
+    pub touched: Vec<(LibraryId, String)>,
     /// 活记录里指纹缺失或与磁盘不一致的键，由工作线程在后台补算。
     pub need_fp: Vec<String>,
     /// `list` 返回的图片数；没调用 `list` 时为 0（表示“不知道”）。
@@ -122,7 +122,21 @@ pub fn check(
             if libs[lib].items.get(&f.rel).is_some_and(|r| r.is_live()) {
                 continue;
             }
-            attach_by_content(libs, lib, &f.rel, f.size, disk, &root.join(&f.rel), now_ms);
+            if let Some(t) = attach_by_content_touched(
+                libs,
+                lib,
+                &f.rel,
+                f.size,
+                disk,
+                &root.join(&f.rel),
+                now_ms,
+            ) {
+                for e in t {
+                    if !report.touched.contains(&e) {
+                        report.touched.push(e);
+                    }
+                }
+            }
         }
     }
 
@@ -135,11 +149,13 @@ pub fn check(
     let mut keys: Vec<&String> = before.keys().chain(after.keys()).collect();
     keys.sort();
     keys.dedup();
-    report.touched = keys
-        .into_iter()
-        .filter(|k| before.get(*k) != after.get(*k))
-        .cloned()
-        .collect();
+    let id = libs[lib].id;
+    for k in keys.into_iter().filter(|k| before.get(*k) != after.get(*k)) {
+        let e = (id, k.clone());
+        if !report.touched.contains(&e) {
+            report.touched.push(e);
+        }
+    }
     report
         .need_fp
         .retain(|k| after.get(k).is_some_and(|r| r.is_live()));
@@ -229,8 +245,8 @@ mod tests {
         assert_eq!(it["b.png"].tags, vec!["猫"]);
         assert!(it["b.png"].gone.is_none());
         assert_eq!(rep.count, 1);
-        assert!(rep.touched.contains(&"a.png".to_string()));
-        assert!(rep.touched.contains(&"b.png".to_string()));
+        assert!(rep.touched.contains(&(LibraryId(1), "a.png".to_string())));
+        assert!(rep.touched.contains(&(LibraryId(1), "b.png".to_string())));
     }
 
     #[test]
@@ -291,9 +307,11 @@ mod tests {
         g.gone = Some(10);
         let mut libs = [lib(1, "/X", &[]), lib(2, "/Y", &[("old.png", g)])];
         let disk = FakeDisk::default().with("/X/n.png", 10, 7);
-        run(&mut libs, &disk, vec![fi("n.png", 10)]);
+        let rep = run(&mut libs, &disk, vec![fi("n.png", 10)]);
         assert_eq!(libs[0].items["n.png"].tags, vec!["猫"]);
         assert!(libs[1].items["old.png"].is_clear());
+        assert!(rep.touched.contains(&(LibraryId(2), "old.png".to_string())));
+        assert!(rep.touched.contains(&(LibraryId(1), "n.png".to_string())));
     }
 
     #[test]
@@ -322,8 +340,8 @@ mod tests {
         let mut libs = [lib(1, "/X", &[("a.png", old), ("b.png", cleared)])];
         let rep = run(&mut libs, &FakeDisk::default(), vec![]);
         assert!(libs[0].items.is_empty());
-        assert!(rep.touched.contains(&"a.png".to_string()));
-        assert!(rep.touched.contains(&"b.png".to_string()));
+        assert!(rep.touched.contains(&(LibraryId(1), "a.png".to_string())));
+        assert!(rep.touched.contains(&(LibraryId(1), "b.png".to_string())));
     }
 
     #[test]

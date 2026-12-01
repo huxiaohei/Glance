@@ -166,6 +166,19 @@ pub fn attach_by_content(
     attach_inner(libs, lib, key, size, disk, path, now_ms).is_some()
 }
 
+/// 同 `attach_by_content`，成功时返回被改动的 (库号, 键)（含别的库里被认走的离开项）。
+pub(crate) fn attach_by_content_touched(
+    libs: &mut [Lib],
+    lib: usize,
+    key: &str,
+    size: u64,
+    disk: &dyn Disk,
+    path: &Path,
+    now_ms: i64,
+) -> Option<Vec<(LibraryId, String)>> {
+    attach_inner(libs, lib, key, size, disk, path, now_ms)
+}
+
 fn attach_here(
     libs: &mut [Lib],
     lib: usize,
