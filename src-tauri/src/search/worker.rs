@@ -3641,12 +3641,18 @@ mod tests {
             std::thread::sleep(Duration::from_millis(20));
         }
         let newest = store::file_name(&RootKind::Dir, &roots[8]);
-        // 第一次用到时不在索引线程上同步写，交给写盘防抖。
-        wait("第 9 份写出", || dir_files(&k).contains(&newest));
+        let oldest = store::file_name(&RootKind::Dir, &roots[0]);
+        // 第一次用到时不在索引线程上同步写，交给写盘防抖；写出（改名到位）与随后的清理之间
+        // 会短暂看到 9 份，所以等最终状态。
+        wait("最新的写出、最旧的删掉、只剩 8 份", || {
+            let files = dir_files(&k);
+            files.len() == 8 && files.contains(&newest) && !files.contains(&oldest)
+        });
+        // 稳定：之后不会再多出来或少掉。
+        std::thread::sleep(Duration::from_millis(200));
         let files = dir_files(&k);
         assert_eq!(files.len(), 8, "{files:?}");
-        let oldest = store::file_name(&RootKind::Dir, &roots[0]);
-        assert!(!files.contains(&oldest));
+        assert!(files.contains(&newest) && !files.contains(&oldest));
     }
 
     #[test]
