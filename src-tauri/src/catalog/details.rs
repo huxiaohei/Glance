@@ -20,6 +20,7 @@ use super::gps;
 use super::registry::{FileId, Registry};
 use super::scan::stamp_of;
 use super::source::read_image;
+use crate::search::model::Fmt;
 use crate::decode::{DecodeError, Decoder};
 
 /// 单张图片的详情，供信息面板显示。
@@ -342,22 +343,88 @@ pub fn exif_blob(bytes: &[u8]) -> Option<Vec<u8>> {
         .filter(|b| b.starts_with(b"II*\0") || b.starts_with(b"MM\0*"))
 }
 
+/// 读文件头；解析库万一 panic，各项当作读不出。
+fn read_head(r: &mut Src<impl Read + Seek>) -> Head {
+    catch_unwind(AssertUnwindSafe(|| {
+        let mut head = probe(r);
+        if head.gif {
+            let _ = gif_frames(r, &mut head);
+        }
+        head
+    }))
+    .unwrap_or_default()
+}
+
+/// 建索引用的文件头信息：格式与几个标志位，另有相机名。
+#[derive(Debug, Default, PartialEq)]
+pub(crate) struct HeadFlags {
+    /// 按内容认出的格式；HEIC 与 HEIF 在这里都记作 `Heic`，要区分的调用方再看扩展名。
+    pub fmt: Option<Fmt>,
+    pub alpha: bool,
+    pub animated: bool,
+    pub multipage: bool,
+    pub vector: bool,
+    pub gps: bool,
+    /// EXIF 的相机型号；型号不以厂商名开头时前面带上厂商名。
+    pub camera: Option<String>,
+}
+
+/// 从内存里的整个文件读出 [`HeadFlags`]（与 `image_details` 同一套读法）。万一 panic 各项当作读不出。
+pub(crate) fn head_flags(bytes: &[u8]) -> HeadFlags {
+    let fmt = glance_imaging::src_format_of(bytes).map(|f| match f {
+        SrcFormat::Jpeg => Fmt::Jpeg,
+        SrcFormat::Png => Fmt::Png,
+        SrcFormat::Webp => Fmt::Webp,
+        SrcFormat::Gif => Fmt::Gif,
+        SrcFormat::Bmp => Fmt::Bmp,
+        SrcFormat::Heif => Fmt::Heic,
+        SrcFormat::Avif => Fmt::Avif,
+        SrcFormat::Svg => Fmt::Svg,
+        SrcFormat::Tga => Fmt::Tga,
+        SrcFormat::Tiff => Fmt::Tiff,
+        SrcFormat::Psd => Fmt::Psd,
+    });
+    let head = read_head(&mut BufReader::new(std::io::Cursor::new(bytes)));
+    let exif = head.exif.as_deref().and_then(parse_exif);
+    let gps = exif.as_ref().is_some_and(|e| {
+        catch_unwind(AssertUnwindSafe(|| gps::read(e)))
+            .ok()
+            .flatten()
+            .is_some()
+    });
+    let camera = exif.as_ref().and_then(|e| {
+        let model = ascii(e, Tag::Model)?;
+        let model = model.trim();
+        if model.is_empty() {
+            return None;
+        }
+        let make = ascii(e, Tag::Make).unwrap_or_default();
+        let make = make.trim();
+        let has_make = make.is_empty() || model.to_lowercase().starts_with(&make.to_lowercase());
+        Some(if has_make {
+            model.to_string()
+        } else {
+            format!("{make} {model}")
+        })
+    });
+    HeadFlags {
+        fmt,
+        alpha: head.has_alpha == Some(true),
+        animated: head.animated,
+        multipage: head.multi_page,
+        vector: head.vector,
+        gps,
+        camera,
+    }
+}
+
 /// 文件不存在（或读不出元数据）返回 None；格式认不出时各项为 None。
 pub fn image_details(path: &Path) -> Option<ImageDetails> {
     let stamp = stamp_of(path)?;
-    let mut head = Head::default();
-    if let Ok(file) = File::open(path) {
-        let mut r = BufReader::new(file);
-        // 解析库万一 panic，各项当作读不出，详情照常给出
-        head = catch_unwind(AssertUnwindSafe(|| {
-            let mut head = probe(&mut r);
-            if head.gif {
-                let _ = gif_frames(&mut r, &mut head);
-            }
-            head
-        }))
-        .unwrap_or_default();
-    }
+    let head = match File::open(path) {
+        Ok(file) => read_head(&mut BufReader::new(file)),
+        Err(_) => Head::default(),
+    };
     let exif = head.exif.as_deref().and_then(parse_exif);
     let dpi = head.dpi.or_else(|| exif.as_ref().and_then(exif_dpi));
     // gps::read 万一 panic，当作没有位置

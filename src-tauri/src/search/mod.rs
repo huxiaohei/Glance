@@ -1,6 +1,7 @@
 // 后续任务接入前暂时允许
 #![allow(dead_code)]
 
+pub mod build;
 pub mod mirror;
 pub mod model;
 pub mod query;

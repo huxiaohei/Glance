@@ -104,6 +104,11 @@ impl Gate {
         }
     }
 
+    /// 此刻没有任何持有者（建索引的线程用它给显示通道让路）。
+    pub fn is_idle(&self) -> bool {
+        *lock(&self.busy) == 0
+    }
+
     /// 等到有空位再进入；返回的名额在离开作用域时归还（含 panic 展开）。
     fn enter(&self) -> Permit<'_> {
         let mut busy = lock(&self.busy);
