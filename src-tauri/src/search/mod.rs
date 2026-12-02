@@ -8,6 +8,7 @@ pub mod events;
 pub mod mirror;
 pub mod model;
 pub mod pinyin;
+pub mod probe;
 pub mod query;
 pub mod session;
 pub mod smart;

@@ -768,6 +768,7 @@ mod tests {
                 emit: Box::new(move |e| sink.lock().unwrap().push(e)),
                 emit_search: Box::new(|_| {}),
                 delay: Duration::from_millis(20),
+                similar: Arc::new(|_| None),
             }
         }
 

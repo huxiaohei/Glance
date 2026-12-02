@@ -12,6 +12,7 @@ use super::build::{self, FeatOut, Gone, Job, JobOut, MetaOut};
 use super::events::{IndexStatus, SearchEvent, SmartCount};
 use super::mirror::{AnnotLite, Mirror};
 use super::model::{Index, Rec, RootKind, Stage};
+use super::probe::{self, Facets};
 use super::query::{self, Clock, Hit, SIMILAR_LIMIT, SearchQuery, SimilarTarget};
 use super::smart::{self, SmartFolder};
 use super::store;
@@ -184,6 +185,8 @@ enum Msg {
     Query(Box<QueryReq>, Sender<QueryResp>),
     Session(Box<SessionReq>, Sender<SessionResp>),
     Status(Sender<IndexStatus>),
+    RecOf(PathBuf, Sender<Option<Rec>>),
+    Facets(ResolvedScope, Sender<Facets>),
     DupSnapshot(String, Sender<Option<DupSnapshot>>),
     /// 查重算出的内容哈希：（相对路径，大小，修改时间，哈希）。
     SetBlakes(String, Vec<(String, u64, i64, [u8; 16])>),
@@ -539,6 +542,16 @@ impl Handle {
 
     pub fn status(&self) -> IndexStatus {
         self.ask(Msg::Status, IndexStatus::default())
+    }
+
+    /// 绝对路径对应的索引记录（`rel` 是它在所在索引里的相对路径）；不在任何索引里时 `None`。
+    pub fn rec_of(&self, path: PathBuf) -> Option<Rec> {
+        self.ask(|r| Msg::RecOf(path, r), None)
+    }
+
+    /// 范围里各格式、相机、来源网站的出现张数（给筛选弹层的可选项）。
+    pub fn facets(&self, scope: ResolvedScope) -> Facets {
+        self.ask(|r| Msg::Facets(scope, r), Facets::default())
     }
 
     /// 查重用：某个在线素材库的全部记录（复制一份）；库不在索引里或离线时 `None`。
@@ -1141,6 +1154,12 @@ impl Indexer {
             }
             Msg::Status(r) => {
                 let _ = r.send(self.status());
+            }
+            Msg::RecOf(path, r) => {
+                let _ = r.send(self.rec_of(&path));
+            }
+            Msg::Facets(scope, r) => {
+                let _ = r.send(self.facets(&scope));
             }
             Msg::DupSnapshot(uid, r) => {
                 let snap = self
@@ -2261,6 +2280,33 @@ impl Indexer {
             },
             similar.then_some(SIMILAR_LIMIT),
         )
+    }
+
+    /// 路径所在的最深的根里的记录。
+    fn rec_of(&self, path: &Path) -> Option<Rec> {
+        let (r, rel) = self
+            .roots
+            .iter()
+            .flatten()
+            .filter_map(|r| Some((r, path.strip_prefix(&r.ix.root).ok()?)))
+            .max_by_key(|(r, _)| r.ix.root.components().count())?;
+        let rel = rel
+            .components()
+            .map(|c| c.as_os_str().to_string_lossy())
+            .collect::<Vec<_>>()
+            .join("/");
+        let i = *r.ix.by_rel.get(&rel)?;
+        Some(r.ix.recs[i as usize].clone())
+    }
+
+    fn facets(&self, scope: &ResolvedScope) -> Facets {
+        let mut acc = probe::FacetAcc::default();
+        for (slot, prefix, exclude) in &scope.roots {
+            if let Some(r) = self.root(*slot).filter(|r| r.online) {
+                acc.add(&r.ix, prefix.as_deref(), exclude, scope.direct);
+            }
+        }
+        acc.finish()
     }
 
     fn unwatched_count(&self) -> u32 {

@@ -127,6 +127,15 @@ pub fn run() {
                 Box::new(move |items| smart_index.smart_folders(items.to_vec())),
             ));
             app.state::<Sessions>().set_index(search.clone());
+            // 外部图的特征只留在内存里；相似查询的参照图经它取特征。
+            let probes = Arc::new(search::probe::ProbeStore::default());
+            app.manage(probes.clone());
+            app.manage(Arc::new(search::probe::SimilarResolver {
+                registry: registry.clone(),
+                index: search.clone(),
+                probes,
+                decoder: decode::Decoder::SYSTEM,
+            }));
             app.manage(search);
             let library = library::Handle::start(
                 config_dir.clone(),
@@ -245,6 +254,13 @@ pub fn run() {
         search::commands::search_dup,
         search::commands::search_dup_cancel,
         search::commands::search_clock,
+        search::commands::search_features,
+        search::commands::search_facets,
+        search::commands::search_pick,
+        search::commands::search_probe_path,
+        search::commands::search_probe_clipboard,
+        search::commands::index_status,
+        search::commands::index_rebuild,
         search::commands::smart_counts,
         search::commands::smart_list,
         search::commands::smart_save,
@@ -333,6 +349,13 @@ pub fn run() {
         search::commands::search_dup,
         search::commands::search_dup_cancel,
         search::commands::search_clock,
+        search::commands::search_features,
+        search::commands::search_facets,
+        search::commands::search_pick,
+        search::commands::search_probe_path,
+        search::commands::search_probe_clipboard,
+        search::commands::index_status,
+        search::commands::index_rebuild,
         search::commands::smart_counts,
         search::commands::smart_list,
         search::commands::smart_save,

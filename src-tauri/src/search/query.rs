@@ -515,7 +515,7 @@ fn fill_palette(p: &mut gi::Palette, rec: &Rec) {
     p.alpha_share = f32::from(rec.alpha_share) / 255.0;
 }
 
-fn palette_of(rec: &Rec) -> gi::Palette {
+pub(super) fn palette_of(rec: &Rec) -> gi::Palette {
     let mut p = gi::Palette {
         swatches: Vec::new(),
         alpha_share: 0.0,

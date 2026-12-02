@@ -11,7 +11,7 @@ use crate::catalog::registry::{FileId, Registry};
 use crate::library::LibraryRoot;
 use crate::library::model::LibraryId;
 use crate::search::events::SearchEvent;
-use crate::search::query::{Clock, Scope, SearchQuery};
+use crate::search::query::{Clock, Scope, SearchQuery, SimilarCond, SimilarTarget};
 use crate::search::worker::{Handle, QueryReq, ResolvedScope, SessionReq, SessionRow};
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
@@ -148,7 +148,11 @@ pub struct Ctx {
     pub emit_search: Box<dyn Fn(SearchEvent) + Send + Sync>,
     /// 索引变化后的防抖（正式为 [`DEBOUNCE`]，测试可改短）。
     pub delay: Duration,
+    /// 把查询里的 `similar` 换成参照图的特征（取不到时 `None`，结果为空）。
+    pub similar: SimilarFn,
 }
+
+pub type SimilarFn = Arc<dyn Fn(&SimilarCond) -> Option<SimilarTarget> + Send + Sync>;
 
 /// 一次求值相对上一次的差。
 #[derive(Default)]
@@ -518,21 +522,27 @@ impl SearchSession {
                 (row.uid.clone(), row.rel.clone())
             })
             .collect();
-        // 相似的参照图要由之后的命令取特征：同 `search_query`，接上之前不给结果。
+        // 参照图取不到（外部图已被挤出、文件读不出）时不给结果，免得拿“没有相似条件”的全集充数。
         let similar = self.query.similar.is_some();
+        let target = self
+            .query
+            .similar
+            .as_ref()
+            .and_then(|c| (self.ctx.similar)(c));
+        let missing = similar && target.is_none();
         let resp = self.ctx.index.session_query(SessionReq {
             query: QueryReq {
                 query: self.query.clone(),
                 clock: self.clock,
                 scope,
-                similar: None,
+                similar: target,
             },
             keep,
             since: self.cursor,
             fixed: self.fixed,
         });
         self.cursor = resp.cursor;
-        self.counts = if similar {
+        self.counts = if missing {
             SearchCounts::default()
         } else {
             SearchCounts {
@@ -540,7 +550,7 @@ impl SearchSession {
                 offline: resp.offline,
             }
         };
-        let hits = if similar { Vec::new() } else { resp.hits };
+        let hits = if missing { Vec::new() } else { resp.hits };
         let mut scores: HashMap<(String, String), u32> = hits
             .iter()
             .map(|(r, sc)| ((r.uid.clone(), r.rel.clone()), *sc))
@@ -739,6 +749,7 @@ mod tests {
                 emit: Box::new(move |e| sink.lock().unwrap().push(e)),
                 emit_search: Box::new(|_| {}),
                 delay: Duration::from_millis(20),
+                similar: Arc::new(|_| None),
             }
         }
 
@@ -796,6 +807,28 @@ mod tests {
                 _ => Vec::new(),
             })
             .collect()
+    }
+
+    #[test]
+    fn a_session_with_similar_asks_the_resolver_and_empties_when_it_says_none() {
+        let w = World::new();
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let log = asked.clone();
+        let mut ctx = w.ctx(6);
+        ctx.similar = Arc::new(move |c| {
+            log.lock().unwrap().push(c.clone());
+            None
+        });
+        let q = query(json!({"similar": {"probe": 3, "label": "x"}}));
+        let (_s, counts) = SearchSession::open(ctx, w.libs.clone(), q, CLOCK).unwrap();
+        assert_eq!(counts, SearchCounts::default());
+        assert_eq!(asked.lock().unwrap().len(), 1);
+        // 没有相似条件时同样的会话里有三张图：说明上面的空结果来自“参照图取不到”。
+        let ev = w.take();
+        assert!(batch_entries(&ev).is_empty(), "{ev:?}");
+        let counts = w.open(7, json!({}));
+        assert_eq!(counts, SearchCounts::default());
+        assert_eq!(batch_entries(&w.take()).len(), 3);
     }
 
     #[test]

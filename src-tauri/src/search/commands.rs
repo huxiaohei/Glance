@@ -1,16 +1,22 @@
 //! 搜索的前端命令（设计 9.1 原地过滤、9.2 搜索会话）。
 
 use super::dup::{self, DupMode, DupState};
-use super::events::SmartCount;
-use super::query::{Clock, SearchQuery};
+use super::events::{IndexStatus, SmartCount};
+use super::probe::{self, Facets, FeatureInfo, ProbeError, ProbeOk, ProbeStore, SimilarResolver};
+use super::query::{Clock, Scope, SearchQuery, SimilarCond, SimilarTarget};
 use super::session;
-use super::smart::{SmartFolder, SmartStore};
-use super::worker::{Handle, KnownFn, QueryReq};
+use super::smart::{self, SmartFolder, SmartStore};
+use super::worker::{Handle, KnownFn, QueryReq, ResolvedScope};
 use crate::catalog::events::{CatalogEvent, OpenError, RootInfo, RootKind};
-use crate::catalog::registry::Registry;
+use crate::catalog::registry::{FileId, Registry};
 use crate::catalog::session::Sessions;
+use crate::clip::SystemClip;
+use crate::decode::Decoder;
 use crate::library::model::LibraryId;
+use crate::thumbs::ThumbCache;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::ipc::Channel;
@@ -59,46 +65,45 @@ pub async fn search_query(
     app: tauri::AppHandle,
 ) -> SearchQueryResult {
     tauri::async_runtime::spawn_blocking(move || {
+        let resolver = app.state::<Arc<SimilarResolver>>();
         run_query(
             &app.state::<Sessions>(),
             &app.state::<Handle>(),
             query,
             clock.into(),
             generation,
+            &|c| resolver.resolve(c),
         )
     })
     .await
     .unwrap_or_default()
 }
 
-/// [`search_query`] 的主体（不依赖 Tauri）。
+/// [`search_query`] 的主体（不依赖 Tauri）。`similar` 把查询里的相似条件换成参照图的特征，
+/// 取不到参照图时返回空结果（宁可不给结果也不给不相干的结果）。
 pub(crate) fn run_query(
     sessions: &Sessions,
     index: &Handle,
     query: SearchQuery,
     clock: Clock,
     generation: u32,
+    similar: &dyn Fn(&SimilarCond) -> Option<SimilarTarget>,
 ) -> SearchQueryResult {
-    // 相似的参照图要由之后的命令取特征：这里还接不上，宁可不给结果也不给不相干的结果。
-    if query.similar.is_some() {
-        return SearchQueryResult::default();
-    }
-    let Some((root, recursive, version)) = sessions.known_head(generation) else {
+    let target = match &query.similar {
+        None => None,
+        Some(c) => match similar(c) {
+            Some(t) => Some(t),
+            None => return SearchQueryResult::default(),
+        },
+    };
+    let Some(scope) = folder_scope(sessions, index, generation) else {
         return SearchQueryResult::default();
     };
-    // 快照只在索引线程要核对时才复制（版本变了、根不在素材库里）。
-    let sink = sessions.known_sink();
-    let known: KnownFn = Box::new(move || {
-        sink.lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .items_of(generation)
-    });
-    let scope = index.folder_scope(generation, root, recursive, version, known);
     let resp = index.query(QueryReq {
         query,
         clock,
         scope,
-        similar: None,
+        similar: target,
     });
     // 只留当前会话里的文件；求值期间换了会话，这份结果已没人要。
     let Some(hits) = sessions.known_retain(generation, resp.hits) else {
@@ -112,6 +117,19 @@ pub(crate) fn run_query(
         pending: resp.pending,
         offline: resp.offline,
     }
+}
+
+/// 当前目录会话（`generation`）的“当前文件夹”范围；会话已换时 `None`。
+fn folder_scope(sessions: &Sessions, index: &Handle, generation: u32) -> Option<ResolvedScope> {
+    let (root, recursive, version) = sessions.known_head(generation)?;
+    // 快照只在索引线程要核对时才复制（版本变了、根不在素材库里）。
+    let sink = sessions.known_sink();
+    let known: KnownFn = Box::new(move || {
+        sink.lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .items_of(generation)
+    });
+    Some(index.folder_scope(generation, root, recursive, version, known))
 }
 
 #[derive(Serialize, Clone, Debug, PartialEq)]
@@ -203,6 +221,10 @@ fn start_virtual(
             let _ = emitter.emit(super::events::EVENT, e);
         }),
         delay: session::DEBOUNCE,
+        similar: {
+            let r = app.state::<Arc<SimilarResolver>>().inner().clone();
+            Arc::new(move |c| r.resolve(c))
+        },
     };
     let (s, counts) = open(ctx, libs)?;
     std::thread::Builder::new()
@@ -318,6 +340,110 @@ pub async fn search_clock(clock: ClockArg, app: tauri::AppHandle) {
     app.state::<Handle>().smart_tz(clock.tz_offset_min);
 }
 
+/// 索引里这张图的主色与透明占比；索引里还没有特征（没建到、读不出、不在任何索引里）时 `None`。
+#[tauri::command]
+pub async fn search_features(id: FileId, app: tauri::AppHandle) -> Option<FeatureInfo> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let path = app.state::<Arc<Registry>>().path(id)?;
+        let rec = app.state::<Handle>().rec_of(path)?;
+        probe::features_of(&rec)
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
+/// 筛选弹层的可选项：查询范围里出现过的格式、相机、来源网站，带张数（只用 `scope`）。
+/// 范围是“当前文件夹”时 `generation` 不是当前目录会话则为空。
+#[tauri::command]
+pub async fn search_facets(query: SearchQuery, generation: u32, app: tauri::AppHandle) -> Facets {
+    tauri::async_runtime::spawn_blocking(move || {
+        let libs = lib_uids(&app.state::<crate::library::Handle>().session_libs());
+        run_facets(
+            &app.state::<Sessions>(),
+            &app.state::<Handle>(),
+            &libs,
+            &query.scope,
+            generation,
+        )
+    })
+    .await
+    .unwrap_or_default()
+}
+
+fn lib_uids(libs: &[crate::library::LibraryRoot]) -> HashMap<u32, String> {
+    libs.iter().map(|l| (l.id.0, l.uid.clone())).collect()
+}
+
+/// [`search_facets`] 的主体（不依赖 Tauri）。
+pub(crate) fn run_facets(
+    sessions: &Sessions,
+    index: &Handle,
+    libs: &HashMap<u32, String>,
+    scope: &Scope,
+    generation: u32,
+) -> Facets {
+    let resolved = match scope {
+        Scope::Folder => folder_scope(sessions, index, generation),
+        _ => Some(smart::resolve(scope, libs, |u| index.libs_scope(u))),
+    };
+    resolved.map_or_else(Facets::default, |s| index.facets(s))
+}
+
+/// 吸管：图上 (x, y)（占缩略图的比例 0..1）处的颜色 `#RRGGBB`；先读 320 档缩略图缓存，
+/// 没有就现解一张小图。该点透明或读不出时 `None`。
+#[tauri::command]
+pub async fn search_pick(id: FileId, x: f32, y: f32, app: tauri::AppHandle) -> Option<String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let path = app.state::<Arc<Registry>>().path(id)?;
+        let cache = ThumbCache::new(app.path().app_cache_dir().ok()?.join("thumbs"));
+        probe::pick_at(&path, &cache, Decoder::SYSTEM, x, y)
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
+/// 拖到搜索框的文件：只在内存里算特征（至多留最近 4 个），不写盘、不复制。
+/// `path` 是系统拖放交来的绝对路径，原样使用，不持久化。
+#[tauri::command]
+pub async fn search_probe_path(path: String, app: tauri::AppHandle) -> Result<ProbeOk, ProbeError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let path = PathBuf::from(path);
+        if !path.is_absolute() {
+            return Err(ProbeError::Unreadable);
+        }
+        probe::probe_path(&app.state::<Arc<ProbeStore>>(), &path, Decoder::SYSTEM)
+    })
+    .await
+    .map_err(|_| ProbeError::Unreadable)?
+}
+
+/// 用剪贴板里的图查相似：用户点击时读一次剪贴板（第一个图片文件，否则位图），其余同 [`search_probe_path`]。
+#[tauri::command]
+pub async fn search_probe_clipboard(app: tauri::AppHandle) -> Result<ProbeOk, ProbeError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut clip = SystemClip::open().ok_or(ProbeError::Unreadable)?;
+        probe::probe_clipboard(&app.state::<Arc<ProbeStore>>(), &mut clip, Decoder::SYSTEM)
+    })
+    .await
+    .map_err(|_| ProbeError::Unreadable)?
+}
+
+/// 索引的概况（设置里“索引”一组）。
+#[tauri::command]
+pub async fn index_status(app: tauri::AppHandle) -> IndexStatus {
+    tauri::async_runtime::spawn_blocking(move || app.state::<Handle>().status())
+        .await
+        .unwrap_or_default()
+}
+
+/// 清掉各素材库的索引并重建（不改任何图片与标注）。
+#[tauri::command]
+pub async fn index_rebuild(app: tauri::AppHandle) {
+    let _ = tauri::async_runtime::spawn_blocking(move || app.state::<Handle>().rebuild()).await;
+}
+
 /// 在工作线程上跑智能文件夹清单的读写（会写配置文件）。
 async fn smart_blocking<T: Send + 'static>(
     app: tauri::AppHandle,
@@ -390,6 +516,7 @@ mod tests {
         registry: Arc<Registry>,
         sessions: Sessions,
         index: Handle,
+        probes: Arc<ProbeStore>,
         seq: std::cell::Cell<u64>,
     }
 
@@ -420,8 +547,43 @@ mod tests {
                 registry,
                 sessions,
                 index,
+                probes: Arc::new(ProbeStore::default()),
                 seq: std::cell::Cell::new(0),
             }
+        }
+
+        fn resolver(&self) -> SimilarResolver {
+            SimilarResolver {
+                registry: self.registry.clone(),
+                index: self.index.clone(),
+                probes: self.probes.clone(),
+                decoder: Decoder::SYSTEM,
+            }
+        }
+
+        /// 把 `lib` 登记成素材库并等特征建完。
+        fn library(&self, rel: &str, id: u32) {
+            self.index.libraries(vec![LibRoot {
+                id,
+                uid: format!("L{id}"),
+                root: self.base.join(rel),
+                online: true,
+            }]);
+            let end = std::time::Instant::now() + Duration::from_secs(30);
+            loop {
+                let st = self.index.status();
+                if st.total > 0 && st.indexed == st.total {
+                    break;
+                }
+                assert!(std::time::Instant::now() < end, "索引没建完 {st:?}");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+
+        fn put_png(&self, rel: &str, bytes: &[u8]) {
+            let p = self.base.join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, bytes).unwrap();
         }
 
         fn put(&self, rel: &str) {
@@ -459,6 +621,7 @@ mod tests {
                     tz_offset_min: 0,
                 },
                 generation,
+                &|c| self.resolver().resolve(c),
             )
         }
 
@@ -539,6 +702,170 @@ mod tests {
             SearchQueryResult::default()
         );
         assert_eq!(w.query(new, json!({"text": "cat"})).items.len(), 1);
+    }
+
+    fn blocks(colors: &[([u8; 4], f32)]) -> Vec<u8> {
+        color_blocks(64, 48, colors)
+    }
+
+    fn red_blue_green() -> Vec<u8> {
+        blocks(&[
+            ([200, 20, 20, 255], 0.5),
+            ([20, 20, 200, 255], 0.3),
+            ([20, 200, 20, 255], 0.2),
+        ])
+    }
+
+    fn similar_world() -> World {
+        let w = World::new();
+        w.put_png("lib/base.png", &red_blue_green());
+        w.put_png(
+            "lib/other1.png",
+            &blocks(&[([240, 240, 20, 255], 0.8), ([20, 20, 20, 255], 0.2)]),
+        );
+        w.put_png(
+            "lib/other2.png",
+            &blocks(&[([20, 200, 200, 255], 0.2), ([200, 20, 200, 255], 0.8)]),
+        );
+        w.library("lib", 1);
+        w
+    }
+
+    #[test]
+    fn similar_by_probe_finds_the_same_image_first_and_writes_nothing() {
+        let w = similar_world();
+        // 库外的一份同样的图（外部图）。
+        w.put_png("outside/底图.png", &red_blue_green());
+        let before: Vec<_> = std::fs::read_dir(w.base.join("outside"))
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name())
+            .collect();
+        let ok = probe::probe_path(&w.probes, &w.base.join("outside/底图.png"), Decoder::SYSTEM)
+            .unwrap();
+        let g = w.open("lib", true);
+        let r = w.query(
+            g,
+            json!({"similar": {"probe": ok.probe, "label": ok.label}}),
+        );
+        let first = r.items.first().expect("有结果");
+        let path = w
+            .registry
+            .path(crate::catalog::registry::FileId(first.id))
+            .unwrap();
+        assert_eq!(rel(&w.base, &path), "lib/base.png");
+        let after: Vec<_> = std::fs::read_dir(w.base.join("outside"))
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name())
+            .collect();
+        assert_eq!(before, after);
+    }
+
+    #[test]
+    fn similar_by_id_excludes_the_reference_itself() {
+        let w = World::new();
+        w.put_png("lib/base.png", &red_blue_green());
+        w.put_png("lib/copy.png", &red_blue_green());
+        w.put_png(
+            "lib/other1.png",
+            &blocks(&[([240, 240, 20, 255], 0.8), ([20, 20, 20, 255], 0.2)]),
+        );
+        w.library("lib", 1);
+        let g = w.open("lib", true);
+        let id = w.registry.register(&w.base.join("lib/base.png"));
+        let r = w.query(g, json!({"similar": {"id": id.0, "label": "base.png"}}));
+        let names = w.names(&r);
+        assert!(!names.contains(&"lib/base.png".to_string()), "{names:?}");
+        let top = w
+            .registry
+            .path(crate::catalog::registry::FileId(r.items[0].id))
+            .unwrap();
+        assert_eq!(rel(&w.base, &top), "lib/copy.png");
+    }
+
+    #[test]
+    fn similar_by_id_computes_features_when_not_indexed_yet() {
+        // 参照图不在任何索引里（一个没有素材库的文件夹）：现算。
+        let w = World::new();
+        w.put_png("plain/a.png", &red_blue_green());
+        w.put_png(
+            "plain/b.png",
+            &blocks(&[([240, 240, 20, 255], 0.8), ([20, 20, 20, 255], 0.2)]),
+        );
+        let g = w.open("plain", true);
+        let id = w.registry.register(&w.base.join("plain/a.png"));
+        let t = w
+            .resolver()
+            .resolve(&SimilarCond::Id {
+                id,
+                label: "a".into(),
+            })
+            .expect("现算出特征");
+        assert!((t.aspect - 64.0 / 48.0).abs() < 0.05);
+        // 等 Dir 索引把特征建好后再查：结果不含参照图自己。
+        let end = std::time::Instant::now() + Duration::from_secs(30);
+        loop {
+            let r = w.query(g, json!({"similar": {"id": id.0, "label": "a"}}));
+            if r.pending == 0 {
+                assert!(!w.names(&r).contains(&"plain/a.png".to_string()));
+                break;
+            }
+            assert!(std::time::Instant::now() < end, "特征没建完");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    #[test]
+    fn similar_with_a_lost_reference_gives_nothing() {
+        let w = similar_world();
+        let g = w.open("lib", true);
+        let r = w.query(g, json!({"similar": {"probe": 99, "label": "x"}}));
+        assert_eq!(r, SearchQueryResult::default());
+    }
+
+    #[test]
+    fn facets_count_formats_in_each_scope() {
+        let w = World::new();
+        w.put_png("lib/a.png", &red_blue_green());
+        w.put_png("lib/sub/b.png", &red_blue_green());
+        w.put_png("plain/c.png", &red_blue_green());
+        w.library("lib", 1);
+        let libs: HashMap<u32, String> = [(1, "L1".to_string())].into();
+        let count = |f: &Facets| {
+            f.formats
+                .iter()
+                .map(|x| (x.key.clone(), x.count))
+                .collect::<Vec<_>>()
+        };
+        let g = w.open("lib", true);
+        let sc = |v: serde_json::Value| serde_json::from_value::<Scope>(v).unwrap();
+        let all = run_facets(&w.sessions, &w.index, &libs, &sc(json!({"kind": "all"})), g);
+        assert_eq!(count(&all), [("png".to_string(), 2)]);
+        let dir = run_facets(
+            &w.sessions,
+            &w.index,
+            &libs,
+            &sc(json!({"kind": "lib", "id": 1, "dir": "sub"})),
+            g,
+        );
+        assert_eq!(count(&dir), [("png".to_string(), 1)]);
+        // 当前文件夹：范围是会话的根（含子目录）。
+        let folder = run_facets(&w.sessions, &w.index, &libs, &Scope::Folder, g);
+        assert_eq!(count(&folder), [("png".to_string(), 2)]);
+        // 会话已换：空。
+        let g2 = w.open("plain", true);
+        assert_ne!(g, g2);
+        assert_eq!(
+            run_facets(&w.sessions, &w.index, &libs, &Scope::Folder, g),
+            Facets::default()
+        );
+        // 库不在清单里：空。
+        let gone = sc(json!({"kind": "lib", "id": 9}));
+        assert_eq!(
+            run_facets(&w.sessions, &w.index, &libs, &gone, g2),
+            Facets::default()
+        );
     }
 
     #[test]
@@ -629,13 +956,13 @@ mod tests {
             tz_offset_min: 0,
         };
         let t0 = std::time::Instant::now();
-        let first = run_query(&sessions, &index, q(), clock, g);
+        let first = run_query(&sessions, &index, q(), clock, g, &|_| None);
         let first_ms = t0.elapsed().as_secs_f64() * 1000.0;
         assert!(!first.items.is_empty());
         let mut runs = Vec::new();
         for _ in 0..15 {
             let t0 = std::time::Instant::now();
-            let r = run_query(&sessions, &index, q(), clock, g);
+            let r = run_query(&sessions, &index, q(), clock, g, &|_| None);
             runs.push(t0.elapsed().as_secs_f64() * 1000.0);
             assert_eq!(r.items.len(), first.items.len());
         }

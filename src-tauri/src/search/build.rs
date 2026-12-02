@@ -281,7 +281,7 @@ fn decode_small(webp: &[u8]) -> Option<glance_imaging::Decoded> {
     glance_imaging::decode_rgba(webp, SMALL_MAX_PIXELS).ok()
 }
 
-fn small_from_bytes(bytes: &[u8], decoder: Decoder) -> Option<glance_imaging::Decoded> {
+pub(super) fn small_from_bytes(bytes: &[u8], decoder: Decoder) -> Option<glance_imaging::Decoded> {
     if let Some(d) = jpeg_small(bytes, SMALL_EDGE) {
         return Some(d);
     }
