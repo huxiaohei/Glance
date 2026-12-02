@@ -1,6 +1,9 @@
 // 后续任务接入前暂时允许
 #![allow(dead_code)]
 
+pub mod mirror;
+pub mod model;
+pub mod query;
 pub mod text;
 
 #[allow(unused_imports)]
