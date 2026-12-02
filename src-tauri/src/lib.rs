@@ -10,6 +10,7 @@ mod dragout;
 pub mod edit;
 pub mod fileops;
 pub mod library;
+mod search;
 #[cfg(debug_assertions)]
 mod lab;
 #[cfg(target_os = "macos")]

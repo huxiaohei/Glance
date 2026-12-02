@@ -107,14 +107,7 @@ pub fn normalize_tag(raw: &str) -> Option<String> {
 
 /// 比较键：全角折成半角、再转小写。
 pub fn tag_key(tag: &str) -> String {
-    tag.chars()
-        .map(|c| match c {
-            '\u{3000}' => ' ',
-            '\u{FF01}'..='\u{FF5E}' => char::from_u32(c as u32 - 0xFEE0).unwrap_or(c),
-            _ => c,
-        })
-        .collect::<String>()
-        .to_lowercase()
+    crate::search::text::fold(tag)
 }
 
 pub fn is_under(tag_key: &str, parent_key: &str) -> bool {
