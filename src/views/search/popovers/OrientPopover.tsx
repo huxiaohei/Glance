@@ -6,7 +6,7 @@ import { update } from "./cond";
 
 type Shape = "landscape" | "portrait" | "square";
 const SHAPES: Shape[] = ["landscape", "portrait", "square"];
-const RATIOS = ["16:9", "4:3", "3:2", "3:4", "9:16"];
+const RATIOS = ["16:9", "4:3", "1:1", "3:4", "9:16"];
 
 /** 方向：横 / 竖 / 方，或比例五选一（再点一次取消）。 */
 export default function OrientPopover() {

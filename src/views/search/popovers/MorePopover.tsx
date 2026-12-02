@@ -39,6 +39,7 @@ export default function MorePopover() {
           value={more?.bytes}
           toDisplay={(n) => round1(n / MB)}
           fromDisplay={(n) => Math.round(n * MB)}
+          max={Number.MAX_SAFE_INTEGER}
           onCommit={(r) => set({ bytes: r })}
         />
       </div>

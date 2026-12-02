@@ -13,6 +13,7 @@ import { useFilterUi } from "../../stores/filterUi";
 import { useLibrary } from "../../stores/library";
 import { useSearch } from "../../stores/search";
 import FilterBar from "./FilterBar";
+import { validDate } from "./popovers/validDate";
 
 vi.mock("../../ipc/api");
 
@@ -149,13 +150,64 @@ describe("弹层行为", () => {
     expect(run).toHaveBeenCalledOnce();
   });
 
-  it("弹层在窗口内：位置夹在 8 px 边距里", () => {
-    act(() => useSearch.getState().openBar());
-    render(<FilterBar />);
-    addChip("orient");
-    const s = dialog().style;
-    expect(parseFloat(s.left)).toBeGreaterThanOrEqual(8);
-    expect(parseFloat(s.top)).toBeGreaterThanOrEqual(8);
+  describe("夹在窗口内（固定窗口与弹层尺寸）", () => {
+    let size = { w: 300, h: 200 };
+    let roCallback: (() => void) | null = null;
+    const origW = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetWidth");
+    const origH = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetHeight");
+    const origRect = Element.prototype.getBoundingClientRect;
+    beforeEach(() => {
+      size = { w: 300, h: 200 };
+      Object.defineProperty(window, "innerWidth", { value: 1000, configurable: true });
+      Object.defineProperty(window, "innerHeight", { value: 600, configurable: true });
+      Object.defineProperty(HTMLElement.prototype, "offsetWidth", { configurable: true, get: () => size.w });
+      Object.defineProperty(HTMLElement.prototype, "offsetHeight", { configurable: true, get: () => size.h });
+      vi.stubGlobal("ResizeObserver", class {
+        constructor(cb: () => void) { roCallback = cb; }
+        observe() {}
+        disconnect() {}
+        unobserve() {}
+      });
+      Element.prototype.getBoundingClientRect = () => ({ left: 900, bottom: 560, top: 540, right: 960, width: 60, height: 20, x: 900, y: 540, toJSON() {} });
+      act(() => useSearch.getState().openBar());
+    });
+    afterEach(() => {
+      vi.unstubAllGlobals();
+      Element.prototype.getBoundingClientRect = origRect;
+      if (origW) Object.defineProperty(HTMLElement.prototype, "offsetWidth", origW);
+      if (origH) Object.defineProperty(HTMLElement.prototype, "offsetHeight", origH);
+    });
+    const pos = () => ({ x: parseFloat(dialog().style.left), y: parseFloat(dialog().style.top) });
+
+    it("锚点靠右靠下时夹到窗口内 8 px", () => {
+      render(<FilterBar />);
+      addChip("orient");
+      // 锚点 (900, 566)；宽 300 → x ≤ 1000-300-8 = 692；高 200 → y ≤ 600-200-8 = 392
+      expect(pos()).toEqual({ x: 692, y: 392 });
+    });
+
+    it("内容变高（异步选项到了）后按新尺寸重夹", () => {
+      render(<FilterBar />);
+      addChip("orient");
+      size = { w: 300, h: 350 };
+      act(() => roCallback?.());
+      expect(pos().y).toBe(242);
+    });
+
+    it("窗口缩小后重夹", () => {
+      render(<FilterBar />);
+      addChip("orient");
+      Object.defineProperty(window, "innerHeight", { value: 500, configurable: true });
+      act(() => { window.dispatchEvent(new Event("resize")); });
+      expect(pos().y).toBe(292);
+    });
+
+    it("没有 ResizeObserver 时（旧环境）仍能挂载", () => {
+      vi.stubGlobal("ResizeObserver", undefined);
+      render(<FilterBar />);
+      addChip("orient");
+      expect(pos().x).toBe(692);
+    });
   });
 });
 
@@ -249,6 +301,9 @@ describe("基础弹层改动 → query", () => {
     expect(query().orient).toEqual({ shape: "landscape" });
     click(t("search.shape.square"), "radio");
     expect(query().orient).toEqual({ shape: "square" });
+    click("1:1");
+    expect(query().orient).toEqual({ ratio: "1:1" });
+    expect(within(dialog()).queryByRole("button", { name: "3:2" })).toBeNull();
     click("16:9");
     expect(query().orient).toEqual({ ratio: "16:9" });
     click("16:9");
@@ -315,5 +370,42 @@ describe("基础弹层改动 → query", () => {
     fireEvent.change(field(t("filter.size.shortMin")), { target: { value: "300" } });
     fireEvent.pointerDown(document.body);
     expect(query().size).toEqual({ short: [300, null] });
+  });
+
+  it("尺寸与文件大小的输入夹到后端类型的上界（u32 / 安全整数）", async () => {
+    render(<FilterBar />);
+    addChip("size");
+    const big = field(t("filter.size.shortMin"));
+    fireEvent.change(big, { target: { value: "99999999999" } });
+    fireEvent.blur(big);
+    expect(query().size).toEqual({ short: [4294967295, null] });
+    fireEvent.pointerDown(document.body);
+    addChip("more");
+    await flush();
+    const b = field(t("filter.more.bytesMax"));
+    fireEvent.change(b, { target: { value: "1e30" } });
+    fireEvent.blur(b);
+    expect(query().more?.bytes).toEqual([null, Number.MAX_SAFE_INTEGER]);
+  });
+
+  it("日期只发后端认的 YYYY-MM-DD", () => {
+    render(<FilterBar />);
+    addChip("time");
+    const from = field(t("filter.time.from"));
+    fireEvent.change(from, { target: { value: "2024-03-05" } });
+    fireEvent.blur(from);
+    expect(query().time).toEqual({ field: "collected", from: "2024-03-05", to: null });
+    expect((query().time as { from: string }).from).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+  });
+});
+
+describe("validDate（后端 parse_date：4 位年、2 位月日、日期真实存在）", () => {
+  it("接受与拒绝", () => {
+    expect(validDate("2024-02-29")).toBe(true);
+    expect(validDate("2023-02-29")).toBe(false);
+    expect(validDate("2024-13-01")).toBe(false);
+    expect(validDate("20245-03-05")).toBe(false);
+    expect(validDate("2024-3-5")).toBe(false);
+    expect(validDate("")).toBe(false);
   });
 });

@@ -5,6 +5,7 @@ import { useSearch } from "../../../stores/search";
 import CommitInput from "../CommitInput";
 import Segmented from "../Segmented";
 import { update } from "./cond";
+import { validDate } from "./validDate";
 
 const FIELDS: TimeField[] = ["collected", "shot", "mtime"];
 const PRESETS: TimePreset[] = ["today", "7d", "30d"];
@@ -23,8 +24,11 @@ export default function TimePopover() {
     setField(f);
     if (cond) update({ time: { ...cond, field: f } });
   };
-  const dates = (patch: { from?: string | null; to?: string | null }) =>
+  const dates = (patch: { from?: string | null; to?: string | null }) => {
+    const v = patch.from ?? patch.to;
+    if (typeof v === "string" && !validDate(v)) return;
     update({ time: { field, from: patch.from === undefined ? from : patch.from, to: patch.to === undefined ? to : patch.to } });
+  };
 
   return (
     <div className="fp-body">

@@ -5,6 +5,9 @@ import { useSearch } from "../../../stores/search";
 import { update } from "./cond";
 import Range from "./Range";
 
+/** 后端 u32 的上界：更大的值会让查询反序列化失败。 */
+const U32_MAX = 4294967295;
+
 const PRESETS: { key: "p1080" | "p4k" | "small"; size: SizeCond }[] = [
   { key: "p1080", size: { short: [1080, null] } },
   { key: "p4k", size: { long: [3840, null] } },
@@ -34,11 +37,11 @@ export default function SizePopover() {
       </div>
       <div className="fp-row">
         <span className="fp-label">{t("filter.size.short")}</span>
-        <Range minLabel={t("filter.size.shortMin")} maxLabel={t("filter.size.shortMax")} value={size?.short} onCommit={set("short")} />
+        <Range minLabel={t("filter.size.shortMin")} maxLabel={t("filter.size.shortMax")} value={size?.short} max={U32_MAX} onCommit={set("short")} />
       </div>
       <div className="fp-row">
         <span className="fp-label">{t("filter.size.long")}</span>
-        <Range minLabel={t("filter.size.longMin")} maxLabel={t("filter.size.longMax")} value={size?.long} onCommit={set("long")} />
+        <Range minLabel={t("filter.size.longMin")} maxLabel={t("filter.size.longMax")} value={size?.long} max={U32_MAX} onCommit={set("long")} />
       </div>
       <div className="fp-note">{t("filter.size.unit")}</div>
     </div>

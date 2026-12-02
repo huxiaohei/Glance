@@ -17,13 +17,23 @@ export default function Popover({ label, anchor, onClose, children }: Props) {
   const ref = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState(anchor);
 
+  // 夹在窗口内：挂载、内容变大小（选项异步到达）、窗口缩放时都重算
   useLayoutEffect(() => {
     const el = ref.current;
     if (!el) return;
-    setPos({
-      x: Math.max(MARGIN, Math.min(anchor.x, window.innerWidth - el.offsetWidth - MARGIN)),
-      y: Math.max(MARGIN, Math.min(anchor.y, window.innerHeight - el.offsetHeight - MARGIN)),
-    });
+    const clamp = () => {
+      const x = Math.max(MARGIN, Math.min(anchor.x, window.innerWidth - el.offsetWidth - MARGIN));
+      const y = Math.max(MARGIN, Math.min(anchor.y, window.innerHeight - el.offsetHeight - MARGIN));
+      setPos((p) => (p.x === x && p.y === y ? p : { x, y }));
+    };
+    clamp();
+    window.addEventListener("resize", clamp);
+    const ro = typeof ResizeObserver === "function" ? new ResizeObserver(clamp) : null;
+    ro?.observe(el);
+    return () => {
+      window.removeEventListener("resize", clamp);
+      ro?.disconnect();
+    };
   }, [anchor]);
 
   useEffect(() => {
