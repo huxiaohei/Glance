@@ -20,10 +20,10 @@ pub fn index_dir(cache: &Path) -> PathBuf {
     cache.join("index")
 }
 
-/// `<前缀>-<BLAKE3 前 8 字节十六进制>.glix`。
+/// `<前缀><BLAKE3 前 8 字节十六进制>.glix`。
 fn hashed_name(prefix: &str, text: &str) -> String {
     let h = blake3::hash(text.as_bytes());
-    let mut s = format!("{prefix}-");
+    let mut s = prefix.to_string();
     for b in &h.as_bytes()[..8] {
         s.push_str(&format!("{b:02x}"));
     }
@@ -39,13 +39,14 @@ fn plain_uid(uid: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
-/// 索引文件名。库 uid 来自可手改的 `libraries.json`：不是 [`plain_uid`] 的改用它的哈希，
+/// 索引文件名。库 uid 来自可手改的 `libraries.json`：不是 [`plain_uid`] 的改用它的哈希
+/// （`lib~` 开头：`~` 不在 uid 允许的字符里，与直接用 uid 的 `lib-<uid>.glix` 永不重名），
 /// 免得文件落到索引目录之外。
 pub fn file_name(kind: &RootKind, root: &Path) -> String {
     match kind {
         RootKind::Lib { uid } if plain_uid(uid) => format!("lib-{uid}.glix"),
-        RootKind::Lib { uid } => hashed_name("lib", uid),
-        RootKind::Dir => hashed_name("dir", &root.to_string_lossy()),
+        RootKind::Lib { uid } => hashed_name("lib~", uid),
+        RootKind::Dir => hashed_name("dir-", &root.to_string_lossy()),
     }
 }
 
@@ -605,12 +606,17 @@ mod tests {
         for bad in ["../x", "a/b", "a\\b", "", "C:x", "点", &"a".repeat(65)] {
             let n = lib(bad);
             assert!(
-                n.starts_with("lib-") && n.ends_with(".glix") && n.len() == 4 + 16 + 5,
+                n.starts_with("lib~") && n.ends_with(".glix") && n.len() == 4 + 16 + 5,
                 "{bad}: {n}"
             );
             assert!(n[4..20].bytes().all(|b| b.is_ascii_hexdigit()), "{n}");
         }
         assert_ne!(lib("../x"), lib("../y"));
+        // 合规的 uid 即使长得像哈希名，也与哈希名不重合。
+        let hashed = lib("../x");
+        let lookalike = format!("~{}", &hashed[4..20]);
+        assert_ne!(lib(&hashed[4..20]), hashed);
+        assert_ne!(lib(&lookalike), hashed);
         // 写出与读回都落在索引目录里。
         let d = tempfile::tempdir().unwrap();
         let dir = d.path().join("index");

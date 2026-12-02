@@ -95,6 +95,8 @@ enum Msg {
     Listed {
         slot: usize,
         epoch: u64,
+        /// 这个根的第几次列目录：比最近一次早的结果作废。
+        seq: u64,
         entries: Option<Vec<(String, u64, i64)>>,
     },
     Done {
@@ -102,7 +104,11 @@ enum Msg {
         meta: bool,
         out: JobOut,
     },
-    Quit,
+    /// 写盘后退出，退出前回信。
+    Quit(Sender<()>),
+    /// 测试用：让索引线程在处理消息时 panic。
+    #[cfg(test)]
+    Panic,
 }
 
 /// 最后一个 `Handle` 离开时让索引线程写盘并退出（工作线程随之退出）。
@@ -111,9 +117,16 @@ struct Life {
     _keep: Option<Box<dyn std::any::Any + Send + Sync>>,
 }
 
+/// 等索引线程写完盘的上限。
+const QUIT_WAIT: Duration = Duration::from_secs(5);
+
 impl Drop for Life {
     fn drop(&mut self) {
-        let _ = self.tx.send(Msg::Quit);
+        // 等线程写完再放掉 `_keep`（测试的临时目录），免得它往已删的目录里写。
+        let (atx, arx) = mpsc::channel();
+        if self.tx.send(Msg::Quit(atx)).is_ok() {
+            let _ = arx.recv_timeout(QUIT_WAIT);
+        }
     }
 }
 
@@ -140,17 +153,19 @@ impl Handle {
         let workers = std::thread::available_parallelism()
             .map_or(2, |n| n.get() / 2)
             .clamp(2, 4);
-        Self::start_with(cache_dir, registry, runner, workers, emit)
+        Self::start_with(cache_dir, registry, runner, workers, SAVE_DELAY, emit)
     }
 
+    /// `save_delay`：有改动后多久写盘（正式为 [`SAVE_DELAY`]，测试可改）。
     pub(crate) fn start_with(
         cache_dir: PathBuf,
         registry: Arc<Registry>,
         runner: Runner,
         workers: usize,
+        save_delay: Duration,
         emit: Emit,
     ) -> Handle {
-        Self::spawn(cache_dir, registry, runner, workers, emit, None)
+        Self::spawn(cache_dir, registry, runner, workers, save_delay, emit, None)
     }
 
     fn spawn(
@@ -158,6 +173,7 @@ impl Handle {
         registry: Arc<Registry>,
         runner: Runner,
         workers: usize,
+        save_delay: Duration,
         emit: Emit,
         keep: Option<Box<dyn std::any::Any + Send + Sync>>,
     ) -> Handle {
@@ -181,6 +197,7 @@ impl Handle {
             tx.clone(),
             jtx,
             spawned,
+            save_delay,
         );
         // 起不来时收件口没人收：请求一律得到中性的结果。
         let _ = std::thread::Builder::new()
@@ -209,6 +226,7 @@ impl Handle {
             Arc::new(Registry::default()),
             runner,
             2,
+            SAVE_DELAY,
             Box::new(move |e| ev.lock().unwrap().push(e)),
             Some(Box::new(dir)),
         );
@@ -226,6 +244,12 @@ impl Handle {
             return fallback;
         }
         rrx.recv().unwrap_or(fallback)
+    }
+
+    /// 测试用：让索引线程处理一条会 panic 的消息。
+    #[cfg(test)]
+    fn panic_for_test(&self) {
+        self.send(Msg::Panic);
     }
 
     /// 全量的素材库清单。新的库读入索引文件并（在线时）列目录核对；不在清单里的从内存里拿掉。
@@ -437,6 +461,8 @@ struct Root {
     queued: HashSet<String>,
     /// 已派给工作线程、结果未回的。
     inflight: HashSet<String>,
+    /// 最近一次列目录的序号。
+    scan_seq: u64,
 }
 
 impl Root {
@@ -448,6 +474,7 @@ impl Root {
             feat_q: VecDeque::new(),
             queued: HashSet::new(),
             inflight: HashSet::new(),
+            scan_seq: 0,
         }
     }
 
@@ -547,6 +574,7 @@ struct Indexer {
     tx: Sender<Msg>,
     jobs: Sender<(u64, Job)>,
     workers: usize,
+    save_delay: Duration,
     /// 根的序号就是下标，拿掉的根留空位，序号不复用。
     roots: Vec<Option<Root>>,
     focus: Vec<PathBuf>,
@@ -573,6 +601,7 @@ impl Indexer {
         tx: Sender<Msg>,
         jobs: Sender<(u64, Job)>,
         workers: usize,
+        save_delay: Duration,
     ) -> Indexer {
         Indexer {
             dir,
@@ -581,6 +610,7 @@ impl Indexer {
             tx,
             jobs,
             workers,
+            save_delay,
             roots: Vec::new(),
             focus: Vec::new(),
             out_dir: DEFAULT_BATCH_DIR.to_string(),
@@ -598,19 +628,32 @@ impl Indexer {
     }
 
     fn run(mut self, rx: Receiver<Msg>) {
-        loop {
+        let ack = loop {
             let wait = self
                 .next_deadline()
                 .map_or(IDLE_WAIT, |d| d.saturating_duration_since(Instant::now()));
-            match rx.recv_timeout(wait) {
-                Ok(Msg::Quit) | Err(RecvTimeoutError::Disconnected) => break,
-                Ok(msg) => self.handle(msg),
-                Err(RecvTimeoutError::Timeout) => {}
+            let msg = match rx.recv_timeout(wait) {
+                Ok(Msg::Quit(ack)) => break Some(ack),
+                Err(RecvTimeoutError::Disconnected) => break None,
+                Ok(msg) => Some(msg),
+                Err(RecvTimeoutError::Timeout) => None,
+            };
+            // 一条消息出错不拖垮线程：尽力写盘后接着收。
+            let step = catch_unwind(AssertUnwindSafe(|| {
+                if let Some(msg) = msg {
+                    self.handle(msg);
+                }
+                self.dispatch();
+                self.tick(Instant::now());
+            }));
+            if step.is_err() {
+                let _ = catch_unwind(AssertUnwindSafe(|| self.save_all()));
             }
-            self.dispatch();
-            self.tick(Instant::now());
+        };
+        let _ = catch_unwind(AssertUnwindSafe(|| self.save_all()));
+        if let Some(ack) = ack {
+            let _ = ack.send(());
         }
-        self.save_all();
     }
 
     fn handle(&mut self, msg: Msg) {
@@ -635,10 +678,13 @@ impl Indexer {
             Msg::Listed {
                 slot,
                 epoch,
+                seq,
                 entries,
-            } => self.on_listed(slot, epoch, entries),
+            } => self.on_listed(slot, epoch, seq, entries),
             Msg::Done { epoch, meta, out } => self.on_done(epoch, meta, out),
-            Msg::Quit => {}
+            Msg::Quit(_) => {}
+            #[cfg(test)]
+            Msg::Panic => panic!("测试里故意的 panic"),
         }
     }
 
@@ -673,6 +719,7 @@ impl Indexer {
                 // 索引文件留着：删文件是素材库移除时另发的事。
                 self.roots[slot] = None;
                 self.mark_changed(slot);
+                self.progress_due = true;
             }
         }
         for lib in libs {
@@ -689,6 +736,8 @@ impl Indexer {
                         r.clear_queues();
                     }
                     self.mark_changed(slot);
+                    // 离线的根不再计入进度：别让界面停在旧的 done < total。
+                    self.progress_due = true;
                     if lib.online {
                         self.scan(slot);
                     }
@@ -696,6 +745,7 @@ impl Indexer {
                 found => {
                     if let Some(slot) = found {
                         self.roots[slot] = None;
+                        self.progress_due = true;
                     }
                     let kind = RootKind::Lib { uid: lib.uid };
                     let ix = store::load(&self.dir, &kind, &lib.root)
@@ -713,10 +763,11 @@ impl Indexer {
 
     /// 在后台线程里整棵列一遍，结果以 `Listed` 交回。
     fn scan(&mut self, slot: usize) {
-        let Some(r) = self.root(slot) else {
+        let Some(r) = self.root_mut(slot) else {
             return;
         };
-        let root = r.ix.root.clone();
+        r.scan_seq += 1;
+        let (root, seq) = (r.ix.root.clone(), r.scan_seq);
         let (tx, epoch, out_dir) = (self.tx.clone(), self.epoch, self.out_dir.clone());
         // 起不来就当这次没列：索引保持原样。
         let _ = std::thread::Builder::new()
@@ -726,17 +777,24 @@ impl Indexer {
                 let _ = tx.send(Msg::Listed {
                     slot,
                     epoch,
+                    seq,
                     entries,
                 });
             });
     }
 
     /// 与索引比对：新文件与大小或修改时间变了的重置为 `Listed`，消失的删掉，未建完的入队。
-    fn on_listed(&mut self, slot: usize, epoch: u64, entries: Option<Vec<(String, u64, i64)>>) {
+    fn on_listed(
+        &mut self,
+        slot: usize,
+        epoch: u64,
+        seq: u64,
+        entries: Option<Vec<(String, u64, i64)>>,
+    ) {
         if epoch != self.epoch {
             return;
         }
-        let Some(r) = self.root_mut(slot) else {
+        let Some(r) = self.root_mut(slot).filter(|r| r.scan_seq == seq) else {
             return;
         };
         let Some(entries) = entries.filter(|_| r.online) else {
@@ -798,11 +856,9 @@ impl Indexer {
                 camera,
                 ..
             } => {
-                // 只收给当前这份文件的结果；派出后文件又变了就按新阶段重排。
-                let fits = r.rec(&rel).is_some_and(|x| {
-                    x.stage == Stage::Listed && x.size == rec.size && x.mtime_ms == rec.mtime_ms
-                });
-                if fits {
+                // 记录还在等元数据就收下，状态以结果里的为准：`run_meta` 读前读后比过，
+                // 那是它读到的那一份（列目录之后文件又变了也不再白读一遍）。
+                if r.rec(&rel).is_some_and(|x| x.stage == Stage::Listed) {
                     rec.rel = rel.clone();
                     rec.camera = camera.map_or(0, |c| camera_id(&mut r.ix, c));
                     finished = rec.stage == Stage::Unreadable;
@@ -820,10 +876,12 @@ impl Indexer {
                 stage,
                 ..
             } => {
-                let cur = r
-                    .rec(&rel)
-                    .filter(|x| x.stage == Stage::Meta && x.size == size && x.mtime_ms == mtime_ms);
-                if let Some(x) = cur {
+                let cur = r.rec(&rel).filter(|x| x.stage == Stage::Meta);
+                if cur.is_some_and(|x| x.size != size || x.mtime_ms != mtime_ms) {
+                    // 读元数据之后文件变了：按特征任务读到的那份状态退回 Listed，重读元数据。
+                    r.ix.upsert(Rec::listed(&rel, size, mtime_ms));
+                    changed = true;
+                } else if let Some(x) = cur {
                     let mut rec = x.clone();
                     rec.colors = colors;
                     rec.alpha_share = alpha_share;
@@ -925,7 +983,7 @@ impl Indexer {
             self.send_progress(now);
         }
         if self.save_at.is_none() && self.roots.iter().flatten().any(|r| r.ix.dirty) {
-            self.save_at = Some(now + SAVE_DELAY);
+            self.save_at = Some(now + self.save_delay);
         }
         if self.save_at.is_some_and(|t| t <= now) {
             self.save_all();
@@ -1115,6 +1173,9 @@ mod tests {
         log: Arc<Mutex<Vec<String>>>,
         paused: Arc<(Mutex<bool>, Condvar)>,
         panic_on: Arc<Mutex<Option<String>>>,
+        /// `m:名字` / `f:名字`：该任务第一次执行前把文件改写一次（模拟列目录之后文件又变了）。
+        rewrite_once: Arc<Mutex<HashSet<String>>>,
+        save_delay: Duration,
     }
 
     type Events = Arc<Mutex<Vec<SearchEvent>>>;
@@ -1128,6 +1189,8 @@ mod tests {
                 log: Arc::default(),
                 paused: Arc::new((Mutex::new(false), Condvar::new())),
                 panic_on: Arc::default(),
+                rewrite_once: Arc::default(),
+                save_delay: SAVE_DELAY,
             }
         }
 
@@ -1142,10 +1205,19 @@ mod tests {
             let name = |p: &Path| p.file_name().unwrap().to_string_lossy().into_owned();
             let (log, panic_on) = (self.log.clone(), self.panic_on.clone());
             let (log2, paused) = (self.log.clone(), self.paused.clone());
+            let (rw, rw2) = (self.rewrite_once.clone(), self.rewrite_once.clone());
+            // 改写成更宽的同色图：大小变了。
+            let rewrite = |rw: &Mutex<HashSet<String>>, key: String, p: &Path| {
+                if rw.lock().unwrap().remove(&key) {
+                    let png = color_blocks(77, 24, &[([255, 0, 0, 255], 1.0)]);
+                    std::fs::write(p, png).unwrap();
+                }
+            };
             let thumbs = ThumbCache::new(self.cache.path().join("thumbs"));
             Runner {
                 meta: Box::new(move |p| {
                     log.lock().unwrap().push(format!("m:{}", name(p)));
+                    rewrite(&rw, format!("m:{}", name(p)), p);
                     if panic_on.lock().unwrap().as_deref() == Some(name(p).as_str()) {
                         panic!("测试里故意的 panic");
                     }
@@ -1153,6 +1225,7 @@ mod tests {
                 }),
                 features: Box::new(move |p| {
                     log2.lock().unwrap().push(format!("f:{}", name(p)));
+                    rewrite(&rw2, format!("f:{}", name(p)), p);
                     let (m, cv) = &*paused;
                     let mut g = m.lock().unwrap();
                     while *g {
@@ -1178,6 +1251,7 @@ mod tests {
                 self.registry.clone(),
                 self.runner(),
                 2,
+                self.save_delay,
                 Box::new(move |e| ev.lock().unwrap().push(e)),
             );
             (h, events)
@@ -1405,12 +1479,13 @@ mod tests {
 
     #[test]
     fn flush_writes_the_index_file() {
-        let k = Kit::new();
+        let mut k = Kit::new();
+        k.save_delay = Duration::from_secs(3600);
         two(&k);
         let (h, ev) = k.start();
         h.libraries(k.libs(true));
         wait_built(&ev, 0, 2);
-        assert!(!k.glix().exists(), "写盘有 5 秒防抖，不该这么快");
+        assert!(!k.glix().exists(), "防抖期内不该写盘");
         h.flush(Duration::from_secs(5));
         assert!(k.glix().is_file());
         assert!(h.status().bytes > 0);
@@ -1506,6 +1581,57 @@ mod tests {
             rest[first_o..].iter().all(|l| l.starts_with("f:o")),
             "聚焦的库应排在前面：{log:?}"
         );
+    }
+
+    #[test]
+    fn file_changed_after_listing_is_read_a_bounded_number_of_times() {
+        let k = Kit::new();
+        two(&k);
+        // a 在读元数据前、b 在读特征前被改写一次。
+        k.rewrite_once
+            .lock()
+            .unwrap()
+            .extend(["m:a_red.png".to_string(), "f:b_blue.png".to_string()]);
+        let (h, ev) = k.start();
+        h.libraries(k.libs(true));
+        wait_built(&ev, 0, 2);
+        std::thread::sleep(Duration::from_millis(300));
+        let mut log = k.log();
+        log.sort();
+        // a：元数据、特征各一次；b：特征读到新文件后退回重读元数据，共两轮。
+        assert_eq!(
+            log,
+            [
+                "f:a_red.png",
+                "f:b_blue.png",
+                "f:b_blue.png",
+                "m:a_red.png",
+                "m:b_blue.png",
+                "m:b_blue.png"
+            ]
+        );
+        // 索引里是改写后的尺寸。
+        let r = h.query(req(&h, json!({"size": {"long": [77, null]}})));
+        assert_eq!(names(&k, &r), vec!["a_red.png", "sub/b_blue.png"]);
+    }
+
+    #[test]
+    fn index_thread_survives_a_panicking_message() {
+        let k = Kit::new();
+        two(&k);
+        let (h, ev) = k.start();
+        h.panic_for_test();
+        h.libraries(k.libs(true));
+        wait_built(&ev, 0, 2);
+        let r = h.query(req(&h, json!({"text": "red"})));
+        assert_eq!(names(&k, &r), vec!["a_red.png"]);
+    }
+
+    #[test]
+    fn recording_keeps_its_dir_until_the_thread_is_done() {
+        let (h, _ev) = Handle::recording();
+        assert_eq!(h.status().total, 0);
+        drop(h);
     }
 
     #[test]
