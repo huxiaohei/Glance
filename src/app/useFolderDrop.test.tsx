@@ -9,7 +9,6 @@ type Payload =
 const hooks = vi.hoisted(() => ({
   handler: null as null | ((e: { payload: unknown }) => void),
   own: false,
-  target: false,
   dropOnSearch: vi.fn(() => Promise.resolve()),
 }));
 vi.mock("@tauri-apps/api/webview", () => ({
@@ -23,7 +22,6 @@ vi.mock("@tauri-apps/api/webview", () => ({
 vi.mock("./openFolder", () => ({ openFolder: vi.fn(() => Promise.resolve()) }));
 vi.mock("./searchDrop", async (orig) => ({
   ...(await orig<typeof import("./searchDrop")>()),
-  dropTargetsSearch: () => hooks.target,
   dropOnSearch: hooks.dropOnSearch,
 }));
 vi.mock("./nativeDrag", () => ({ isOwnDragActive: () => hooks.own }));
@@ -39,7 +37,8 @@ describe("useFolderDrop", () => {
   beforeEach(() => {
     hooks.handler = null;
     hooks.own = false;
-    hooks.target = false;
+    document.body.innerHTML = "";
+    vi.unstubAllGlobals();
     hooks.dropOnSearch.mockClear();
     vi.mocked(openFolder).mockClear();
   });
@@ -91,28 +90,35 @@ describe("useFolderDrop", () => {
   });
 });
 
+/** 真实的落点判断：搜索框在 CSS 像素 (100,10)-(300,40)；jsdom 不是 macOS，走“物理像素除以缩放”的分支。 */
+function mountBox() {
+  document.body.innerHTML = "<div data-search-box></div>";
+  const el = document.querySelector("[data-search-box]") as HTMLElement;
+  el.getBoundingClientRect = () => ({ left: 100, top: 10, right: 300, bottom: 40, width: 200, height: 30, x: 100, y: 10, toJSON() {} });
+  vi.stubGlobal("devicePixelRatio", 2);
+}
+
 describe("useFolderDrop 与搜索框", () => {
-  it("落在搜索框上：交给 dropOnSearch，不打开文件夹；悬停时记下 over，落下后清掉", async () => {
+  it("落在搜索框上（物理像素 2 倍）：交给 dropOnSearch，不打开文件夹；悬停时记下 over，落下后清掉", async () => {
+    mountBox();
     renderHook(() => useFolderDrop());
     await act(async () => {});
-    hooks.target = true;
-    send({ type: "over", position: pos });
+    send({ type: "over", position: { x: 400, y: 50 } });
     expect(useSearchDropOver.getState().over).toBe(true);
-    send({ type: "drop", paths: ["/a.png", "/b"], position: pos });
+    send({ type: "drop", paths: ["/a.png", "/b"], position: { x: 400, y: 50 } });
     expect(hooks.dropOnSearch).toHaveBeenCalledWith("/a.png");
     expect(openFolder).not.toHaveBeenCalled();
     expect(useSearchDropOver.getState().over).toBe(false);
   });
 
-  it("没落在搜索框上：照常打开；leave 清掉 over", async () => {
+  it("落点在搜索框外（把物理像素当 CSS 像素会误判的位置）：照常打开；leave 清掉 over", async () => {
+    mountBox();
     renderHook(() => useFolderDrop());
     await act(async () => {});
-    hooks.target = true;
-    send({ type: "over", position: pos });
+    send({ type: "over", position: { x: 400, y: 50 } });
     send({ type: "leave" });
     expect(useSearchDropOver.getState().over).toBe(false);
-    hooks.target = false;
-    send({ type: "drop", paths: ["/a"], position: pos });
+    send({ type: "drop", paths: ["/a"], position: { x: 150, y: 50 } });
     expect(hooks.dropOnSearch).not.toHaveBeenCalled();
     expect(openFolder).toHaveBeenCalledWith("/a");
   });

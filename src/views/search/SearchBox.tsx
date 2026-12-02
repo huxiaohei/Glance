@@ -143,7 +143,8 @@ export default function SearchBox() {
   };
 
   const onKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
-    if (e.nativeEvent.isComposing) return;
+    // WebKit 用回车 / Esc 结束组字时补一个 isComposing 为假、keyCode 为 229 的 keydown：同样不处理
+    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
     if (open && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
       e.preventDefault();
       const step = e.key === "ArrowDown" ? 1 : -1;
@@ -178,7 +179,7 @@ export default function SearchBox() {
       return;
     }
     // 已空：收起空的筛选条，焦点交回网格
-    useSearch.setState({ barOpen: false });
+    useSearch.getState().closeBar();
     inputRef.current?.blur();
   };
 

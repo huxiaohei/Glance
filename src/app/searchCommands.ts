@@ -49,6 +49,9 @@ export const searchCommands: Command[] = [
     allowInInput: true,
     run: (ctx) => {
       if (ctx.repeat) return;
+      // 别的文本输入框（行内重命名等）有焦点时不抢：重命名框失焦会提交
+      const a = document.activeElement as HTMLElement | null;
+      if (a && !a.closest("[data-search-box]") && (/^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName) || a.isContentEditable)) return;
       const fromSingle = activeView() === "single";
       if (fromSingle) useNav.getState().reset();
       focusBox(fromSingle);

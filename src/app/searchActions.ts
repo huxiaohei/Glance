@@ -3,8 +3,9 @@ import { showToast } from "../stores/toast";
 import { searchQuery, searchUpdate } from "../ipc/api";
 import type { FileId, OpenErrorCode, ProbeError, ProbeOk, RootInfo, SearchQuery, SearchScope, SimilarCond } from "../ipc/types";
 import { isSearchRoot } from "../lib/rootKind";
-import { clockNow, hasText, isEmpty, sameQuery, setCond } from "../lib/searchQuery";
+import { clockNow, defaultScope, hasText, isEmpty, sameQuery, setCond } from "../lib/searchQuery";
 import { useCatalog } from "../stores/catalog";
+import { useLibrary } from "../stores/library";
 import { useListView } from "../stores/listView";
 import { useSearch } from "../stores/search";
 import { openFolder, openSearchSession } from "./openFolder";
@@ -255,7 +256,11 @@ export async function similarFromProbe(probe: () => Promise<ProbeOk>): Promise<v
   try {
     const r = await probe();
     // 剪贴板图的显示名为空串：胶囊按界面语言显示“与剪贴板图片相似”
-    applySimilar({ probe: r.probe, label: r.kind === "clipboard" ? "" : r.label }, { kind: "all" });
+    // 有素材库才查全部素材库；没有素材库时范围按默认，免得下拉里没有的“全部”悄悄生效、结果全空
+    const scope: SearchScope = useLibrary.getState().libraries.length > 0
+      ? { kind: "all" }
+      : defaultScope(useCatalog.getState().root, useLibrary.getState().rootLibs);
+    applySimilar({ probe: r.probe, label: r.kind === "clipboard" ? "" : r.label }, scope);
   } catch (err) {
     const code = PROBE_ERRORS.find((c) => c === err) ?? "unreadable";
     showToast({ text: t(`search.probe.${code}`) });

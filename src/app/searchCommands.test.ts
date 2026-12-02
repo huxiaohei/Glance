@@ -64,6 +64,23 @@ describe("search.focus（Mod+F）", () => {
   });
 });
 
+describe("search.focus 与别的输入框", () => {
+  it("别的文本输入框（如行内重命名）有焦点时不抢焦点", () => {
+    document.body.innerHTML = '<input id="rn" /><textarea id="ta"></textarea><div data-search-box><input id="sb" /></div>';
+    const cmd = cmdFor(keyEv("f", { meta: true }), "grid", true)!;
+    for (const id of ["rn", "ta"]) {
+      (document.getElementById(id) as HTMLElement).focus();
+      cmd.run({ shift: false, repeat: false });
+    }
+    expect(focusSpy).not.toHaveBeenCalled();
+    expect(useSearch.getState().barOpen).toBe(false);
+    (document.getElementById("sb") as HTMLElement).focus();
+    cmd.run({ shift: false, repeat: false });
+    expect(focusSpy).toHaveBeenCalledTimes(1);
+    document.body.innerHTML = "";
+  });
+});
+
 describe("search.similar（Mod+Shift+F）", () => {
   it("网格里对焦点图加相似条件，范围按默认", () => {
     useSelection.getState().set({ ids: new Set([4]), focus: 4, anchor: 4 });

@@ -104,7 +104,35 @@ describe("SearchBox 的 # 标签提示", () => {
   });
 });
 
+describe("SearchBox 的输入法保护（keyCode 229）", () => {
+  it("提示开着时 Enter（keyCode 229）不选提示", () => {
+    render(<SearchBox />);
+    type("#角");
+    fireEvent.keyDown(input(), { key: "Enter", keyCode: 229 });
+    expect(useSearch.getState().query.tags).toBeUndefined();
+    expect(input().value).toBe("#角");
+  });
+
+  it("Esc（keyCode 229）不清空搜索", async () => {
+    render(<SearchBox />);
+    type("cat");
+    act(() => { vi.advanceTimersByTime(150); });
+    await act(async () => { fireEvent.keyDown(input(), { key: "Escape", keyCode: 229 }); });
+    expect(useSearch.getState().query.text).toBe("cat");
+    expect(input().value).toBe("cat");
+  });
+});
+
 describe("SearchBox 的 Esc", () => {
+  it("已空时 Esc：收起筛选条并失焦", () => {
+    render(<SearchBox />);
+    input().focus();
+    act(() => useSearch.getState().openBar());
+    fireEvent.keyDown(input(), { key: "Escape" });
+    expect(useSearch.getState().barOpen).toBe(false);
+    expect(document.activeElement).not.toBe(input());
+  });
+
   it("有文字：第一次清空并仍聚焦，已空：第二次失焦", async () => {
     render(<SearchBox />);
     input().focus();
@@ -164,6 +192,7 @@ describe("SearchBox 的范围", () => {
 
 describe("SearchBox 的“…”菜单", () => {
   it("用剪贴板里的图查找相似：加相似条件，范围改为全部素材库", async () => {
+    useLibrary.setState({ libraries: [lib(1, "参考")] });
     vi.mocked(searchProbeClipboard).mockResolvedValue({ probe: 7, label: "", kind: "clipboard" });
     render(<SearchBox />);
     fireEvent.click(screen.getByRole("button", { name: t("search.more") }));
@@ -174,6 +203,16 @@ describe("SearchBox 的“…”菜单", () => {
     const q = useSearch.getState().query;
     expect(q.similar).toEqual({ probe: 7, label: "" });
     expect(q.scope).toEqual({ kind: "all" });
+  });
+
+  it("没有素材库：范围保持当前文件夹", async () => {
+    useLibrary.setState({ libraries: [] });
+    vi.mocked(searchProbeClipboard).mockResolvedValue({ probe: 7, label: "", kind: "clipboard" });
+    render(<SearchBox />);
+    fireEvent.click(screen.getByRole("button", { name: t("search.more") }));
+    const item = (vi.mocked(popup).mock.calls[0][0] as MenuNode[])[0] as Extract<MenuNode, { kind: "item" }>;
+    await act(async () => { item.run(); });
+    expect(useSearch.getState().query.scope).toEqual({ kind: "folder" });
   });
 
   it("剪贴板里没有图：提示，不改查询", async () => {

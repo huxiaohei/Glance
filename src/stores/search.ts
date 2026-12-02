@@ -52,6 +52,7 @@ export interface SearchState {
 
   setQuery(q: SearchQuery): void;
   openBar(): void;
+  closeBar(): void;
   /**
    * 复位查询（保留范围）、收起筛选条、清掉结果与编辑状态；暂存留给 searchActions 恢复。
    * keepQuery：查询不动（会话中把范围换回当前文件夹，恢复后接着用它）；keepBar：筛选条不收起。
@@ -89,6 +90,7 @@ export const useSearch = create<SearchState>((set) => ({
     return { query, active, barOpen: s.barOpen || active };
   }),
   openBar: () => set({ barOpen: true }),
+  closeBar: () => set({ barOpen: false }),
   clear: (opts) => set((s) => ({
     ...(opts?.keepQuery ? {} : { query: emptyQuery(s.query.scope), active: false }),
     barOpen: opts?.keepBar ? s.barOpen : false,
