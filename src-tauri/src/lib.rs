@@ -120,8 +120,8 @@ pub fn run() {
             let library_search = search.clone();
             // 智能文件夹清单：先读入（首次写入两个预置），清单变了就交给索引线程发事件与算计数。
             let smart_index = search.clone();
-            app.manage(search::smart::SmartStore::load(
-                &config_dir,
+            app.manage(search::smart::SmartStore::spawn(
+                config_dir.clone(),
                 lang_is_zh,
                 Box::new(move |items| smart_index.smart_folders(items.to_vec())),
             ));
@@ -242,6 +242,7 @@ pub fn run() {
         search::commands::search_open,
         search::commands::search_update,
         search::commands::search_clock,
+        search::commands::smart_counts,
         search::commands::smart_list,
         search::commands::smart_save,
         search::commands::smart_update,
@@ -327,6 +328,7 @@ pub fn run() {
         search::commands::search_open,
         search::commands::search_update,
         search::commands::search_clock,
+        search::commands::smart_counts,
         search::commands::smart_list,
         search::commands::smart_save,
         search::commands::smart_update,

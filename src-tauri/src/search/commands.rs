@@ -1,5 +1,6 @@
 //! 搜索的前端命令（设计 9.1 原地过滤、9.2 搜索会话）。
 
+use super::events::SmartCount;
 use super::query::{Clock, SearchQuery};
 use super::session;
 use super::smart::{SmartFolder, SmartStore};
@@ -233,9 +234,15 @@ async fn smart_blocking<T: Send + 'static>(
     app: tauri::AppHandle,
     f: impl FnOnce(&SmartStore) -> Result<T, String> + Send + 'static,
 ) -> Result<T, String> {
-    tauri::async_runtime::spawn_blocking(move || f(&app.state::<SmartStore>()))
+    tauri::async_runtime::spawn_blocking(move || f(&app.state::<Arc<SmartStore>>()))
         .await
         .map_err(|_| "failed".to_string())?
+}
+
+/// 智能文件夹最近一次算出的计数；第一次算出之前为空（之后到的 `smartCounts` 事件会补上）。
+#[tauri::command]
+pub async fn smart_counts(app: tauri::AppHandle) -> Vec<SmartCount> {
+    app.state::<Handle>().smart_counts()
 }
 
 #[tauri::command]

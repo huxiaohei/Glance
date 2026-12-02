@@ -154,6 +154,8 @@ enum Msg {
     SmartFolders(Vec<SmartFolder>),
     /// 前端最近一次给的时区偏移（分钟，当地比 UTC 快）。
     SmartTz(i32),
+    /// 最近一次算出的计数（还没算过时为空）。
+    SmartCountsGet(Sender<Vec<SmartCount>>),
     /// 测试用：智能文件夹计数的防抖时长。
     #[cfg(test)]
     SmartDelay(Duration),
@@ -497,6 +499,11 @@ impl Handle {
     /// 前端的时区偏移（分钟）：智能文件夹里“今天 / 最近 N 天”按它换算。变了就重算计数。
     pub fn smart_tz(&self, tz_offset_min: i32) {
         self.send(Msg::SmartTz(tz_offset_min));
+    }
+
+    /// 智能文件夹最近一次算出的计数；第一次算出之前为空。
+    pub fn smart_counts(&self) -> Vec<SmartCount> {
+        self.ask(Msg::SmartCountsGet, Vec::new())
     }
 
     /// 测试用：缩短智能文件夹计数的防抖。
@@ -982,6 +989,8 @@ struct Indexer {
     smart_delay: Duration,
     smart_at: Option<Instant>,
     smart_sent: Option<Vec<SmartCount>>,
+    /// 最近一次算出的计数（`smart_counts` 命令读它；不受重发标记影响）。
+    smart_last: Vec<SmartCount>,
     lib_ids: HashMap<u32, String>,
 }
 
@@ -1031,6 +1040,7 @@ impl Indexer {
             smart_delay: smart::COUNT_DELAY,
             smart_at: None,
             smart_sent: None,
+            smart_last: Vec::new(),
             lib_ids: HashMap::new(),
         }
     }
@@ -1078,13 +1088,19 @@ impl Indexer {
             Msg::Rebuild => self.on_rebuild(),
             Msg::SmartFolders(items) => {
                 self.smart.clone_from(&items);
+                // 清单变了：下一次求值一定重发，晚挂上的前端也能补到。
+                self.smart_sent = None;
                 (self.emit)(SearchEvent::SmartFolders { items });
                 // 清单变了：新文件夹的计数不必等防抖。
                 self.smart_at = Some(Instant::now());
             }
+            Msg::SmartCountsGet(r) => {
+                let _ = r.send(self.smart_last.clone());
+            }
             Msg::SmartTz(tz) => {
                 if self.smart_tz != tz {
                     self.smart_tz = tz;
+                    self.smart_sent = None;
                     self.schedule_smart();
                 }
             }
@@ -1180,6 +1196,7 @@ impl Indexer {
                 SmartCount { id: f.id, count }
             })
             .collect();
+        self.smart_last.clone_from(&counts);
         if self.smart_sent.as_ref() != Some(&counts) {
             self.smart_sent = Some(counts.clone());
             (self.emit)(SearchEvent::SmartCounts { items: counts });
@@ -3697,5 +3714,36 @@ mod tests {
         });
         std::thread::sleep(Duration::from_millis(400));
         assert_eq!(n(&ev), before);
+    }
+
+    #[test]
+    fn smart_counts_command_and_resend_after_changes() {
+        let k = Kit::new();
+        two(&k);
+        let (h, ev) = k.start();
+        h.set_smart_delay(Duration::from_millis(60));
+        // 还没算过：空。
+        assert!(h.smart_counts().is_empty());
+        h.smart_folders(vec![smart(1, json!({}))]);
+        h.libraries(k.libs(true));
+        wait_built(&ev, 0, 2);
+        wait("初始计数", || last_counts(&ev) == [(1, 2)]);
+        let sent = |ev: &Events| {
+            ev.lock()
+                .unwrap()
+                .iter()
+                .filter(|e| matches!(e, SearchEvent::SmartCounts { .. }))
+                .count()
+        };
+        assert_eq!(h.smart_counts(), vec![SmartCount { id: 1, count: 2 }]);
+        // 时区偏移变了：数没变也要重发。
+        let n = sent(&ev);
+        h.smart_tz(480);
+        wait("时区后重发", || sent(&ev) > n);
+        // 清单重发（同样的清单）：也重发。
+        let n = sent(&ev);
+        h.smart_folders(vec![smart(1, json!({}))]);
+        wait("清单后重发", || sent(&ev) > n);
+        assert_eq!(h.smart_counts(), vec![SmartCount { id: 1, count: 2 }]);
     }
 }

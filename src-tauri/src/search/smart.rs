@@ -8,8 +8,9 @@ use super::worker::ResolvedScope;
 use crate::state::store;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 /// 名字的字数上限（trim 之后）。
@@ -57,9 +58,11 @@ struct Inner {
     writable: bool,
 }
 
-/// `smart_folders.json` 的内存副本与唯一写入方。
+/// `smart_folders.json` 的内存副本与唯一写入方。读盘在后台线程里做（`spawn`），
+/// 读完之前来的读写都等它读完，不会看到空清单或没写预置的清单。
 pub struct SmartStore {
-    inner: Mutex<Inner>,
+    inner: Mutex<Option<Inner>>,
+    ready: Condvar,
     publish: Publish,
 }
 
@@ -123,79 +126,134 @@ fn retire_bad(path: &Path) -> std::io::Result<()> {
     std::fs::rename(path, to)
 }
 
-impl SmartStore {
-    /// 读 `<config_dir>/smart_folders.json`：不存在按空；读不出的改名留底后按空；
-    /// 首次（`seeded` 为假）写入两个预置。结束时通知一次清单。
-    pub fn load(config_dir: &Path, zh: bool, publish: Publish) -> SmartStore {
-        let path = config_dir.join(FILE);
-        let mut writable = true;
-        let mut file = match std::fs::read(&path) {
-            Ok(bytes) => match serde_json::from_slice::<SmartFile>(&bytes) {
-                Ok(f) => f,
-                Err(_) => {
-                    writable = retire_bad(&path).is_ok();
-                    SmartFile::default()
-                }
-            },
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => SmartFile::default(),
+/// 读文件、必要时留底与写入预置（会碰磁盘）。
+fn read_inner(config_dir: &Path, zh: bool) -> Inner {
+    let path = config_dir.join(FILE);
+    let mut writable = true;
+    let mut file = match std::fs::read(&path) {
+        Ok(bytes) => match serde_json::from_slice::<SmartFile>(&bytes) {
+            Ok(f) => f,
             Err(_) => {
-                writable = false;
+                writable = retire_bad(&path).is_ok();
                 SmartFile::default()
             }
-        };
-        if file.format > FORMAT {
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => SmartFile::default(),
+        Err(_) => {
             writable = false;
+            SmartFile::default()
         }
-        let max_id = file.items.iter().map(|i| i.id).max().unwrap_or(0);
-        file.next_id = file.next_id.max(max_id.saturating_add(1)).max(1);
-        let mut dirty = false;
-        if !file.seeded && writable {
-            for (name, query) in presets(zh) {
-                let id = file.next_id;
-                file.next_id += 1;
-                file.items.push(SmartFolder {
-                    id,
-                    name: name.to_string(),
-                    query,
-                });
-            }
-            file.seeded = true;
-            dirty = true;
+    };
+    if file.format > FORMAT {
+        writable = false;
+    }
+    let max_id = file.items.iter().map(|i| i.id).max().unwrap_or(0);
+    file.next_id = file.next_id.max(max_id.saturating_add(1)).max(1);
+    if !file.seeded && writable {
+        for (name, query) in presets(zh) {
+            let id = file.next_id;
+            file.next_id += 1;
+            file.items.push(SmartFolder {
+                id,
+                name: name.to_string(),
+                query,
+            });
         }
-        if dirty {
-            let _ = store::save(&path, &file);
-        }
-        publish(&file.items);
+        file.seeded = true;
+        let _ = store::save(&path, &file);
+    }
+    Inner {
+        file,
+        path,
+        writable,
+    }
+}
+
+impl SmartStore {
+    fn pending(publish: Publish) -> SmartStore {
         SmartStore {
-            inner: Mutex::new(Inner {
-                file,
-                path,
-                writable,
-            }),
+            inner: Mutex::new(None),
+            ready: Condvar::new(),
             publish,
         }
     }
 
-    fn lock(&self) -> MutexGuard<'_, Inner> {
-        self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    fn fill(&self, inner: Inner) {
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        (self.publish)(&inner.file.items);
+        *g = Some(inner);
+        self.ready.notify_all();
+    }
+
+    /// 同步读入（测试用）：读 `<config_dir>/smart_folders.json`；不存在按空；读不出的改名留底后按空；
+    /// 首次（`seeded` 为假）写入两个预置。结束时通知一次清单。
+    pub fn load(config_dir: &Path, zh: bool, publish: Publish) -> SmartStore {
+        let s = Self::pending(publish);
+        s.fill(read_inner(config_dir, zh));
+        s
+    }
+
+    /// 在后台线程读入，马上返回；读完之前的读写会等。
+    pub fn spawn(config_dir: PathBuf, zh: bool, publish: Publish) -> Arc<SmartStore> {
+        let dir = config_dir.clone();
+        Self::spawn_with(config_dir, publish, move || read_inner(&dir, zh))
+    }
+
+    fn spawn_with(
+        config_dir: PathBuf,
+        publish: Publish,
+        read: impl FnOnce() -> Inner + Send + 'static,
+    ) -> Arc<SmartStore> {
+        let s = Arc::new(Self::pending(publish));
+        let me = s.clone();
+        let started = std::thread::Builder::new()
+            .name("glance-smart-load".into())
+            .spawn(move || {
+                // 读盘 panic 也要放行等着的人：按只读的空清单。
+                let inner = catch_unwind(AssertUnwindSafe(read)).unwrap_or_else(|_| Inner {
+                    file: SmartFile::default(),
+                    path: config_dir.join(FILE),
+                    writable: false,
+                });
+                me.fill(inner);
+            })
+            .is_ok();
+        if !started {
+            s.fill(Inner {
+                file: SmartFile::default(),
+                path: PathBuf::new(),
+                writable: false,
+            });
+        }
+        s
+    }
+
+    /// 等读完后在清单上做一件事。
+    fn with<T>(&self, f: impl FnOnce(&mut Inner, &Publish) -> T) -> T {
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        while g.is_none() {
+            g = self.ready.wait(g).unwrap_or_else(|e| e.into_inner());
+        }
+        f(g.as_mut().expect("已读入"), &self.publish)
     }
 
     pub fn list(&self) -> Vec<SmartFolder> {
-        self.lock().file.items.clone()
+        self.with(|g, _| g.file.items.clone())
     }
 
     /// 在副本上改、写盘成功才生效并通知；写不出时内存里也不变。
     fn mutate<T>(&self, f: impl FnOnce(&mut SmartFile) -> Result<T, String>) -> Result<T, String> {
-        let mut g = self.lock();
-        if !g.writable {
-            return Err("writeFailed".into());
-        }
-        let mut next = g.file.clone();
-        let out = f(&mut next)?;
-        store::save(&g.path, &next).map_err(|_| "writeFailed".to_string())?;
-        g.file = next;
-        (self.publish)(&g.file.items);
-        Ok(out)
+        self.with(|g, publish| {
+            if !g.writable {
+                return Err("writeFailed".into());
+            }
+            let mut next = g.file.clone();
+            let out = f(&mut next)?;
+            store::save(&g.path, &next).map_err(|_| "writeFailed".to_string())?;
+            g.file = next;
+            publish(&g.file.items);
+            Ok(out)
+        })
     }
 
     pub fn add(&self, name: &str, query: SearchQuery) -> Result<SmartFolder, String> {
@@ -456,5 +514,33 @@ mod tests {
         };
         assert!(resolve(&gone, &libs, ls).roots.is_empty());
         assert!(resolve(&Scope::Folder, &libs, ls).roots.is_empty());
+    }
+
+    #[test]
+    fn reads_wait_for_the_background_load() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path().to_path_buf();
+        let log: Log = Arc::default();
+        let l = log.clone();
+        let s = SmartStore::spawn_with(
+            dir.clone(),
+            Box::new(move |items| l.lock().unwrap().push(items.to_vec())),
+            move || {
+                std::thread::sleep(Duration::from_millis(200));
+                read_inner(&dir, true)
+            },
+        );
+        // 读盘还没完：list 等着，拿到的是写好预置的清单，不是空的。
+        assert_eq!(s.list().len(), 2);
+        assert!(file(d.path()).seeded);
+        assert_eq!(s.add("猫", q("cat")).unwrap().name, "猫");
+        assert_eq!(log.lock().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn spawn_seeds_in_the_background() {
+        let d = tempfile::tempdir().unwrap();
+        let s = SmartStore::spawn(d.path().to_path_buf(), false, Box::new(|_| {}));
+        assert_eq!(s.list()[0].name, "Untagged");
     }
 }
