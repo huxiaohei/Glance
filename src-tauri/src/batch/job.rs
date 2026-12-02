@@ -12,7 +12,7 @@ use serde::Serialize;
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Manager, State};
 
-use super::plan::{BatchOp, BatchPlan, SkipItem, plan};
+use super::plan::{BatchOp, BatchPlan, OutRoots, SkipItem, plan_in};
 use crate::catalog::reconcile::FsHint;
 use crate::catalog::registry::{FileId, Registry};
 use crate::catalog::session::Sessions;
@@ -105,9 +105,9 @@ pub trait JobEnv: Send + Sync + 'static {
 
 pub struct JobCtx {
     pub registry: Arc<Registry>,
-    /// 会话根；None 表示没有打开的目录。
-    pub root: Option<PathBuf>,
-    /// 输出目录名（相对会话根）。
+    /// 输出根（目录会话是会话根，搜索会话是各图所属素材库的根）；None 表示没有打开的目录。
+    pub root: Option<OutRoots>,
+    /// 输出目录名（相对输出根）。
     pub out_dir: String,
     pub env: Arc<dyn JobEnv>,
 }
@@ -274,7 +274,7 @@ impl Drop for Release {
 
 struct Job {
     ctx: JobCtx,
-    root: PathBuf,
+    root: OutRoots,
     params: EditParams,
     cancel: Arc<AtomicBool>,
     sink: Sink,
@@ -302,7 +302,7 @@ impl Job {
     fn execute(self, ids: Vec<FileId>, op: BatchOp) {
         #[cfg(test)]
         self.ctx.env.before_plan();
-        let BatchPlan { process, skipped } = plan(
+        let BatchPlan { process, skipped } = plan_in(
             &self.ctx.registry,
             &self.root,
             &ids,
@@ -441,14 +441,12 @@ impl Job {
     /// 处理一张：编码、按相对路径落到输出目录、不覆盖地写新文件。
     fn one(&self, id: FileId) -> Result<Done, FailReason> {
         let src = self.ctx.registry.path(id).ok_or(FailReason::NotFound)?;
-        let rel = src
-            .strip_prefix(&self.root)
-            .map_err(|_| FailReason::NotFound)?;
+        let (root, rel) = self.root.split(&src).ok_or(FailReason::NotFound)?;
         let (enc, src_format, src_size) = render_path(&src, &self.params)?;
         // 批量只要扩展名，不加 `_compressed` 之类的后缀。
         let (ext, _) = naming(&src, src_format, &self.params, enc.format);
         let stem = src.file_stem().ok_or(FailReason::Other)?.to_string_lossy();
-        let mut dir = self.root.join(&self.ctx.out_dir);
+        let mut dir = root.join(&self.ctx.out_dir);
         if let Some(parent) = rel.parent().filter(|p| !p.as_os_str().is_empty()) {
             dir.push(parent);
         }
@@ -501,7 +499,7 @@ pub fn batch_start(
 ) -> Result<u32, BatchError> {
     let ctx = JobCtx {
         registry: Arc::clone(&registry),
-        root: sessions.root(),
+        root: sessions.out_roots(),
         out_dir: batch_dir_name(&settings.get()),
         env: Arc::new(AppEnv(app)),
     };
@@ -666,7 +664,7 @@ mod tests {
         fn ctx(&self) -> JobCtx {
             JobCtx {
                 registry: Arc::clone(&self.reg),
-                root: Some(self.root.clone()),
+                root: Some(OutRoots::Folder(self.root.clone())),
                 out_dir: OUT.into(),
                 env: self.env.clone(),
             }
@@ -1108,6 +1106,29 @@ mod tests {
         let (r, rx) = h.start(&st, vec![a], compress());
         r.unwrap();
         finish(&rx);
+    }
+
+    #[test]
+    fn search_session_outputs_under_each_library_root() {
+        let t = tempfile::tempdir().unwrap();
+        let h = Harness::new(t.path(), None);
+        let a = h.put("甲/sub/a.png", &png(8, 8));
+        let b = h.put("乙/b.png", &png(8, 8));
+        let st = BatchState::default();
+        let mut ctx = h.ctx();
+        ctx.root = Some(OutRoots::Libraries(vec![
+            t.path().join("甲"),
+            t.path().join("乙"),
+        ]));
+        let (tx, rx) = mpsc::channel();
+        st.start(ctx, vec![a, b], compress(), move |e| {
+            let _ = tx.send(e);
+        })
+        .unwrap();
+        let (_, s) = finish(&rx);
+        assert_eq!(s.processed, 2, "{s:?}");
+        assert!(t.path().join("甲").join(OUT).join("sub/a.png").is_file());
+        assert!(t.path().join("乙").join(OUT).join("b.png").is_file());
     }
 
     #[test]

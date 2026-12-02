@@ -92,6 +92,43 @@ pub struct QueryResp {
     pub offline: u32,
 }
 
+/// 搜索会话（`search::session`）的一次求值：`keep` 是上一次结果里的（库 `uid`，库内相对路径），
+/// `since` 是上一次回信的 `cursor`（改名记录从它之后算）。
+pub struct SessionReq {
+    pub query: QueryReq,
+    pub keep: Vec<(String, String)>,
+    pub since: u64,
+}
+
+/// 一条索引记录在搜索会话里要用的样子。
+#[derive(Clone, Debug, PartialEq)]
+pub struct SessionRow {
+    pub uid: String,
+    pub rel: String,
+    pub path: PathBuf,
+    pub size: u64,
+    pub mtime_ms: i64,
+    /// 0 = 还不知道。
+    pub w: u32,
+    pub h: u32,
+    pub shot_ms: Option<i64>,
+}
+
+#[derive(Debug, Default, PartialEq)]
+pub struct SessionResp {
+    /// 命中的记录与分数，已排好。
+    pub hits: Vec<(SessionRow, u32)>,
+    /// 与 `keep` 一一对应：跟上其间的改名后，文件仍在索引里、仍在范围里（库在线）时是它现在的样子。
+    pub kept: Vec<Option<SessionRow>>,
+    pub pending: u32,
+    pub offline: u32,
+    /// 下一次求值的 `since`。
+    pub cursor: u64,
+}
+
+/// 改名记录最多留这么多条（更早的丢掉：会话里来不及跟上的改名退化成移出再加入）。
+const RENAME_LOG: usize = 8192;
+
 type MetaFn = dyn Fn(&Path) -> Result<MetaOut, Gone> + Send + Sync;
 type FeatFn = dyn Fn(&Path) -> Result<FeatOut, Gone> + Send + Sync;
 
@@ -124,6 +161,7 @@ enum Msg {
         wgen: u64,
     },
     Query(Box<QueryReq>, Sender<QueryResp>),
+    Session(Box<SessionReq>, Sender<SessionResp>),
     Status(Sender<IndexStatus>),
     LibScope(Option<Vec<String>>, Sender<ResolvedScope>),
     FolderScope {
@@ -447,6 +485,11 @@ impl Handle {
 
     pub fn query(&self, req: QueryReq) -> QueryResp {
         self.ask(|r| Msg::Query(Box::new(req), r), QueryResp::default())
+    }
+
+    /// 搜索会话的求值：命中的记录（不登记 `FileId`，由会话自己登记）与上一次结果现在的样子。
+    pub fn session_query(&self, req: SessionReq) -> SessionResp {
+        self.ask(|r| Msg::Session(Box::new(req), r), SessionResp::default())
     }
 
     pub fn status(&self) -> IndexStatus {
@@ -904,6 +947,9 @@ struct Indexer {
     dir_used: Option<(u32, PathBuf)>,
     /// 懒建索引最近一次按哪份快照核对过：（会话代号，根，快照版本）。
     reconciled: Option<(u32, PathBuf, u64)>,
+    /// 素材库里记录的改名：（序号，库 `uid`，旧相对路径，新相对路径），供搜索会话保住 `FileId`。
+    renames: VecDeque<(u64, String, String, String)>,
+    rename_seq: u64,
 }
 
 impl Indexer {
@@ -945,6 +991,8 @@ impl Indexer {
             changed_at: None,
             dir_used: None,
             reconciled: None,
+            renames: VecDeque::new(),
+            rename_seq: 0,
         }
     }
 
@@ -994,6 +1042,9 @@ impl Indexer {
             Msg::WatchLost { slot, wgen } => self.on_watch_lost(slot, wgen),
             Msg::Query(req, r) => {
                 let _ = r.send(self.query(*req));
+            }
+            Msg::Session(req, r) => {
+                let _ = r.send(self.session_query(*req));
             }
             Msg::Status(r) => {
                 let _ = r.send(self.status());
@@ -1382,6 +1433,7 @@ impl Indexer {
                 r.ix.rename(&rel_f, &rel_t);
                 r.queued.remove(&rel_f);
             }
+            self.log_rename(a, &rel_f, &rel_t);
             cx.changed.insert(a);
             // 改名不改内容：沿用特征；只有大小或修改时间对不上时才重读。
             self.hint_touched(to, cx);
@@ -1409,6 +1461,9 @@ impl Indexer {
             r.ix.rename(old, new);
             r.queued.remove(old);
             r.enqueue(new);
+        }
+        for (old, new) in &moves {
+            self.log_rename(slot, old, new);
         }
         if !moves.is_empty() {
             cx.changed.insert(slot);
@@ -1898,9 +1953,100 @@ impl Indexer {
     }
 
     fn query(&self, req: QueryReq) -> QueryResp {
+        let mut out = QueryResp::default();
+        let merged = self.ranked(req, &mut out);
+        out.hits = merged
+            .into_iter()
+            .filter_map(|(slot, h)| {
+                let ix = &self.root(slot)?.ix;
+                let rel = &ix.recs[h.rel_idx as usize].rel;
+                Some((self.registry.register(&join_rel(&ix.root, rel)), h.score))
+            })
+            .collect();
+        out
+    }
+
+    /// 记下素材库里一条记录的改名（懒建的目录索引不记）。
+    fn log_rename(&mut self, slot: usize, from: &str, to: &str) {
+        let Some(RootKind::Lib { uid }) = self.root(slot).map(|r| &r.ix.kind) else {
+            return;
+        };
+        let uid = uid.clone();
+        self.rename_seq += 1;
+        self.renames
+            .push_back((self.rename_seq, uid, from.to_string(), to.to_string()));
+        while self.renames.len() > RENAME_LOG {
+            self.renames.pop_front();
+        }
+    }
+
+    fn session_row(&self, slot: usize, i: usize) -> Option<SessionRow> {
+        let ix = &self.root(slot)?.ix;
+        let RootKind::Lib { uid } = &ix.kind else {
+            return None;
+        };
+        let rec = ix.recs.get(i)?;
+        Some(SessionRow {
+            uid: uid.clone(),
+            rel: rec.rel.clone(),
+            path: join_rel(&ix.root, &rec.rel),
+            size: rec.size,
+            mtime_ms: rec.mtime_ms,
+            w: rec.w,
+            h: rec.h,
+            shot_ms: rec.shot_ms,
+        })
+    }
+
+    fn session_query(&self, req: SessionReq) -> SessionResp {
+        let SessionReq { query, keep, since } = req;
+        let scope = query.scope.clone();
+        let mut counts = QueryResp::default();
+        let merged = self.ranked(query, &mut counts);
+        let hits = merged
+            .into_iter()
+            .filter_map(|(slot, h)| Some((self.session_row(slot, h.rel_idx as usize)?, h.score)))
+            .collect();
+        let later: Vec<&(u64, String, String, String)> =
+            self.renames.iter().filter(|(n, ..)| *n > since).collect();
+        let kept = keep
+            .into_iter()
+            .map(|(uid, mut rel)| {
+                for (_, u, from, to) in &later {
+                    if *u == uid && *from == rel {
+                        rel.clone_from(to);
+                    }
+                }
+                let slot = self.lib_slot(&uid)?;
+                let r = self.root(slot).filter(|r| r.online)?;
+                let in_scope = scope.roots.iter().any(|(s, prefix, exclude)| {
+                    *s == slot
+                        && prefix.as_deref().is_none_or(|p| query::under(&rel, p))
+                        && !exclude.iter().any(|p| query::under(&rel, p))
+                        && (!scope.direct
+                            || rel.rsplit_once('/').map_or("", |(d, _)| d)
+                                == prefix.as_deref().unwrap_or("").trim_end_matches('/'))
+                });
+                if !in_scope {
+                    return None;
+                }
+                let i = *r.ix.by_rel.get(&rel)?;
+                self.session_row(slot, i as usize)
+            })
+            .collect();
+        SessionResp {
+            hits,
+            kept,
+            pending: counts.pending,
+            offline: counts.offline,
+            cursor: self.rename_seq,
+        }
+    }
+
+    /// 在范围里求值并跨索引合并排好（`out` 里累计 `pending` 与 `offline`）。
+    fn ranked(&self, req: QueryReq, out: &mut QueryResp) -> Vec<(usize, Hit)> {
         let similar = req.similar.is_some();
         let c = query::compile_with(&req.query, req.clock, req.similar);
-        let mut out = QueryResp::default();
         let mut lists: Vec<Vec<(usize, Hit)>> = Vec::new();
         for (slot, prefix, exclude) in &req.scope.roots {
             let Some(r) = self.root(*slot) else {
@@ -1922,7 +2068,7 @@ impl Indexer {
             let i = x.1.rel_idx as usize;
             (&ix.folded[i].name, &ix.recs[i].rel)
         };
-        let merged = merge_ranked(
+        merge_ranked(
             lists,
             |a, b| {
                 let ((na, ra), (nb, rb)) = (key(a), key(b));
@@ -1933,16 +2079,7 @@ impl Indexer {
                     .then_with(|| a.0.cmp(&b.0))
             },
             similar.then_some(SIMILAR_LIMIT),
-        );
-        out.hits = merged
-            .into_iter()
-            .filter_map(|(slot, h)| {
-                let ix = &self.root(slot)?.ix;
-                let rel = &ix.recs[h.rel_idx as usize].rel;
-                Some((self.registry.register(&join_rel(&ix.root, rel)), h.score))
-            })
-            .collect();
-        out
+        )
     }
 
     fn unwatched_count(&self) -> u32 {

@@ -155,6 +155,7 @@ impl Batch {
                     rel_path: rel_path(root, path),
                     size: stamp.size,
                     mtime_ms: stamp.mtime_ms,
+                    score: None,
                 });
                 changes.upsert_paths.push((id, path.clone()));
             }

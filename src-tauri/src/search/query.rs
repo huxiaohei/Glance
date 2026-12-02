@@ -367,7 +367,7 @@ fn in_range<T: PartialOrd + Copy>(v: T, r: &[Option<T>; 2]) -> bool {
     r[0].is_none_or(|lo| v >= lo) && r[1].is_none_or(|hi| v <= hi)
 }
 
-pub(super) fn under(rel: &str, prefix: &str) -> bool {
+pub(crate) fn under(rel: &str, prefix: &str) -> bool {
     let p = prefix.trim_end_matches('/');
     p.is_empty() || (rel.len() > p.len() && rel.starts_with(p) && rel.as_bytes()[p.len()] == b'/')
 }

@@ -1,10 +1,15 @@
-//! 搜索的前端命令（设计 9.1）。
+//! 搜索的前端命令（设计 9.1 原地过滤、9.2 搜索会话）。
 
 use super::query::{Clock, SearchQuery};
+use super::session;
 use super::worker::{Handle, KnownFn, QueryReq};
+use crate::catalog::events::{CatalogEvent, OpenError, RootInfo, RootKind};
+use crate::catalog::registry::Registry;
 use crate::catalog::session::Sessions;
 use serde::{Deserialize, Serialize};
-use tauri::Manager;
+use std::sync::Arc;
+use tauri::ipc::Channel;
+use tauri::{Emitter, Manager};
 
 /// 前端的时钟：`tzOffsetMin` 是当地比 UTC 快的分钟数。
 #[derive(Deserialize, Clone, Copy, Debug)]
@@ -102,6 +107,114 @@ pub(crate) fn run_query(
         pending: resp.pending,
         offline: resp.offline,
     }
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchOpened {
+    pub root: RootInfo,
+    pub pending: u32,
+    pub offline: u32,
+}
+
+/// 范围是素材库（全部或某一个）的搜索作为搜索会话打开（设计 9.2）：取消原目录会话，
+/// 结果经 `on_event` 按 catalog 事件推送（同 `open_path`，事件可能先于本命令的响应到达）。
+/// `name` 只用于显示（“搜索结果”或智能文件夹名）。范围是“当前文件夹”或不认识的库时 `NotFound`，
+/// 原会话不受影响。
+#[tauri::command]
+pub async fn search_open(
+    query: SearchQuery,
+    clock: ClockArg,
+    name: String,
+    seq: u64,
+    on_event: Channel<CatalogEvent>,
+    app: tauri::AppHandle,
+) -> Result<SearchOpened, OpenError> {
+    // 先登记序号：之后到达的、序号更小的请求即使更晚走到 begin 也会被拒绝。
+    app.state::<Sessions>().note(seq);
+    tauri::async_runtime::spawn_blocking(move || {
+        open_session(&app, query, clock.into(), name, seq, on_event)
+    })
+    .await
+    .map_err(|_| OpenError::Unreadable)?
+}
+
+fn open_session(
+    app: &tauri::AppHandle,
+    query: SearchQuery,
+    clock: Clock,
+    name: String,
+    seq: u64,
+    on_event: Channel<CatalogEvent>,
+) -> Result<SearchOpened, OpenError> {
+    let sessions = app.state::<Sessions>();
+    let library = app.state::<crate::library::Handle>().inner().clone();
+    let libs = library.session_libs();
+    session::check_scope(&libs, &query)?;
+    let (generation, cancel) = sessions.begin(seq).ok_or(OpenError::Superseded)?;
+    // 上一个目录会话已被取代：素材库线程不再把它的根当作正在看的目录。
+    library.session_closed(generation);
+    // 文件操作的提示由 `Sessions::hint` 交给索引线程，会话线程只看索引的变化：收件口没人收。
+    let (hints, _) = std::sync::mpsc::channel();
+    sessions.attach_virtual(
+        generation,
+        libs.iter().map(|l| l.root.clone()).collect(),
+        hints,
+    );
+    let (tx, rx) = std::sync::mpsc::channel();
+    app.state::<Arc<session::Live>>().set(generation, tx);
+    let emitter = app.clone();
+    let ctx = session::Ctx {
+        generation,
+        cancel,
+        registry: app.state::<Arc<Registry>>().inner().clone(),
+        index: app.state::<Handle>().inner().clone(),
+        library,
+        // webview 可能已经消失，发送失败不是错误。
+        emit: Box::new(move |e| {
+            let _ = on_event.send(e);
+        }),
+        emit_search: Box::new(move |e| {
+            let _ = emitter.emit(super::events::EVENT, e);
+        }),
+        delay: session::DEBOUNCE,
+    };
+    let (s, counts) = session::SearchSession::open(ctx, libs, query, clock)?;
+    std::thread::Builder::new()
+        .name("glance-search".into())
+        .spawn(move || s.run(rx))
+        .map_err(|_| OpenError::Unreadable)?;
+    Ok(SearchOpened {
+        root: RootInfo {
+            generation,
+            kind: RootKind::Search,
+            path: String::new(),
+            name,
+            recursive: true,
+            focus: None,
+        },
+        pending: counts.pending,
+        offline: counts.offline,
+    })
+}
+
+/// 同一搜索会话换查询（查询变了或 `refresh` 时整份重算，否则按粘住规则）。
+/// 范围是“当前文件夹”或不认识的库时会话不变，返回当前计数；`generation` 不是当前搜索会话时返回空计数。
+#[tauri::command]
+pub async fn search_update(
+    generation: u32,
+    query: SearchQuery,
+    clock: ClockArg,
+    refresh: bool,
+    app: tauri::AppHandle,
+) -> session::SearchCounts {
+    tauri::async_runtime::spawn_blocking(move || {
+        app.state::<Arc<session::Live>>()
+            .update(generation, query, clock.into(), refresh)
+            .unwrap_or_default()
+    })
+    .await
+    .unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -340,6 +453,7 @@ mod tests {
                     rel_path: rel,
                     size: 1,
                     mtime_ms: 1,
+                    score: None,
                 }
             })
             .collect();

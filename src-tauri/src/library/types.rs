@@ -104,7 +104,15 @@ pub enum LibraryEvent {
     },
 }
 
-/// `rel` 相对会话根，`""` 表示整个根都在这个库里。
+/// 一个素材库的编号、`uid` 与根目录（按清单顺序交给搜索会话；只在后端之间传）。
+#[derive(Clone, Debug, PartialEq)]
+pub struct LibraryRoot {
+    pub id: super::model::LibraryId,
+    pub uid: String,
+    pub root: PathBuf,
+}
+
+/// `rel` 相对会话根，`""` 表示整个根都在这个库里；搜索会话里是库的显示名。
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct RootLib {
     pub id: u32,

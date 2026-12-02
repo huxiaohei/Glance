@@ -162,10 +162,54 @@ fn probe_codecs(paths: &[PathBuf], decoder: &Decoder) {
     }
 }
 
-/// 处理清单。HEIC / AVIF 的组件状态未知时先试解一张（只在转格式时有意义：压缩本就跳过它们）。
+/// 批量的输出根：目录会话是会话根；搜索会话里是每张图所属素材库的根（设计 9.3）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OutRoots {
+    Folder(PathBuf),
+    Libraries(Vec<PathBuf>),
+}
+
+impl OutRoots {
+    /// 这张图的输出根与它相对输出根的路径；不在任何一个根之下时为 `None`。
+    pub fn split<'a>(&'a self, path: &'a Path) -> Option<(&'a Path, &'a Path)> {
+        let under = |root: &'a PathBuf| {
+            path.strip_prefix(root)
+                .ok()
+                .filter(|rel| !rel.as_os_str().is_empty())
+                .map(|rel| (root.as_path(), rel))
+        };
+        match self {
+            OutRoots::Folder(root) => under(root),
+            OutRoots::Libraries(roots) => roots.iter().find_map(under),
+        }
+    }
+}
+
+/// 处理清单（目录会话：输出根就是会话根）。
+#[cfg(test)]
 pub fn plan(
     registry: &Registry,
     root: &Path,
+    ids: &[FileId],
+    op: BatchOp,
+    out_dir: &str,
+    decoder: &Decoder,
+) -> BatchPlan {
+    plan_in(
+        registry,
+        &OutRoots::Folder(root.to_path_buf()),
+        ids,
+        op,
+        out_dir,
+        decoder,
+    )
+}
+
+/// 处理清单。HEIC / AVIF 的组件状态未知时先试解一张（只在转格式时有意义：压缩本就跳过它们）。
+/// 不在任何输出根之下的图算“找不到”。
+pub fn plan_in(
+    registry: &Registry,
+    roots: &OutRoots,
     ids: &[FileId],
     op: BatchOp,
     out_dir: &str,
@@ -193,9 +237,9 @@ pub fn plan(
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
-        let reason = match path.strip_prefix(root) {
-            Ok(rel) => skip_reason(&path, rel, op, out_dir, &codec_missing),
-            Err(_) => Some(SkipReason::NotFound),
+        let reason = match roots.split(&path) {
+            Some((_, rel)) => skip_reason(&path, rel, op, out_dir, &codec_missing),
+            None => Some(SkipReason::NotFound),
         };
         match reason {
             None => out.process.push(id.0),
@@ -219,12 +263,12 @@ pub async fn batch_plan(
     settings: State<'_, SettingsState>,
 ) -> Result<BatchPlan, String> {
     let registry = Arc::clone(&registry);
-    let root = sessions.root();
+    let roots = sessions.out_roots();
     let out_dir = batch_dir_name(&settings.get());
     tauri::async_runtime::spawn_blocking(move || {
         let ids: Vec<FileId> = ids.into_iter().map(FileId).collect();
-        match root {
-            Some(root) => plan(&registry, &root, &ids, op, &out_dir, &Decoder::SYSTEM),
+        match roots {
+            Some(roots) => plan_in(&registry, &roots, &ids, op, &out_dir, &Decoder::SYSTEM),
             None => BatchPlan {
                 process: Vec::new(),
                 skipped: ids
@@ -487,6 +531,29 @@ mod tests {
         assert!(r.process.is_empty());
         assert_eq!(r.skipped[0].reason, SkipReason::NotFound);
         assert_eq!(r.skipped[0].name, "a.png");
+    }
+
+    #[test]
+    fn search_session_plans_against_each_library_root() {
+        let t = tempfile::tempdir().unwrap();
+        let (a, b) = (t.path().join("甲"), t.path().join("乙"));
+        let reg = Registry::default();
+        let x = reg.register(&put(&a, "_o/x.png", PNG_HEAD));
+        let y = reg.register(&put(&b, "sub/y.png", PNG_HEAD));
+        let z = reg.register(&put(t.path(), "外/z.png", PNG_HEAD));
+        let roots = OutRoots::Libraries(vec![a.clone(), b.clone()]);
+        assert_eq!(
+            roots.split(&b.join("sub/y.png")),
+            Some((b.as_path(), Path::new("sub/y.png")))
+        );
+        assert_eq!(roots.split(&t.path().join("外/z.png")), None);
+        let r = plan_in(&reg, &roots, &[x, y, z], BatchOp::Convert, "_o", &dec());
+        assert_eq!(r.process, vec![y.0]);
+        let reasons: Vec<(u32, SkipReason)> = r.skipped.iter().map(|s| (s.id, s.reason)).collect();
+        assert_eq!(
+            reasons,
+            vec![(x.0, SkipReason::InOutput), (z.0, SkipReason::NotFound)]
+        );
     }
 
     fn svg_bytes() -> Vec<u8> {

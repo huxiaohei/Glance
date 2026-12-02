@@ -10,6 +10,9 @@ pub struct Entry {
     pub rel_path: String,
     pub size: u64,
     pub mtime_ms: i64,
+    /// 搜索会话里的相关度（越大越相关）；目录会话没有。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub score: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -31,7 +34,7 @@ pub enum CatalogEvent {
     Batch { generation: u32, entries: Vec<Entry> },
     Done { generation: u32, total: usize },
     Dims { generation: u32, items: Vec<Dim> },
-    /// 补尺寸与拍摄时间的读取进度；只有目录会话发，最后一条 `finished` 为 true。
+    /// 补尺寸与拍摄时间的读取进度，最后一条 `finished` 为 true（搜索会话只发这一条）。
     MetaProgress { generation: u32, done: usize, total: usize, finished: bool },
     /// 文件从磁盘上消失（或移出了监听范围）。
     Removed { generation: u32, ids: Vec<u32> },
@@ -51,11 +54,20 @@ pub struct RenamedItem {
     pub rel_path: String,
 }
 
+/// 会话的种类：打开的文件夹，或按查询列出素材库里的图的搜索会话（虚拟根）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RootKind {
+    Folder,
+    Search,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RootInfo {
     pub generation: u32,
-    /// 根目录绝对路径，仅用于显示和重新打开。
+    pub kind: RootKind,
+    /// 根目录绝对路径，仅用于显示和重新打开；搜索会话为空串。
     pub path: String,
     pub name: String,
     pub recursive: bool,
@@ -86,11 +98,23 @@ mod tests {
                 rel_path: "蜀国/赵云.png".into(),
                 size: 12,
                 mtime_ms: 1700000000000,
+                score: None,
             }],
         };
         assert_eq!(
             serde_json::to_string(&e).unwrap(),
             r#"{"type":"batch","generation":3,"entries":[{"id":7,"relPath":"蜀国/赵云.png","size":12,"mtimeMs":1700000000000}]}"#
+        );
+        let scored = Entry {
+            id: 7,
+            rel_path: "参考图/赵云.png".into(),
+            size: 12,
+            mtime_ms: 1,
+            score: Some(8),
+        };
+        assert_eq!(
+            serde_json::to_string(&scored).unwrap(),
+            r#"{"id":7,"relPath":"参考图/赵云.png","size":12,"mtimeMs":1,"score":8}"#
         );
         assert_eq!(
             serde_json::to_string(&CatalogEvent::Done { generation: 3, total: 1 }).unwrap(),
@@ -107,13 +131,26 @@ mod tests {
         assert_eq!(
             serde_json::to_string(&RootInfo {
                 generation: 3,
+                kind: RootKind::Folder,
                 path: "/r".into(),
                 name: "r".into(),
                 recursive: true,
                 focus: None,
             })
             .unwrap(),
-            r#"{"generation":3,"path":"/r","name":"r","recursive":true,"focus":null}"#
+            r#"{"generation":3,"kind":"folder","path":"/r","name":"r","recursive":true,"focus":null}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&RootInfo {
+                generation: 4,
+                kind: RootKind::Search,
+                path: String::new(),
+                name: "搜索结果".into(),
+                recursive: true,
+                focus: None,
+            })
+            .unwrap(),
+            r#"{"generation":4,"kind":"search","path":"","name":"搜索结果","recursive":true,"focus":null}"#
         );
         assert_eq!(
             serde_json::to_string(&OpenError::NotAnImage).unwrap(),

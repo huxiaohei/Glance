@@ -26,6 +26,14 @@ pub(super) enum Msg {
         known: Vec<(u32, PathBuf)>,
     },
     SessionClosed(u32),
+    /// 搜索会话：（库编号，显示名）与会话里的 `(FileId, 路径)`。
+    SessionOpenedVirtual {
+        generation: u32,
+        libs: Vec<(LibraryId, String)>,
+        files: Vec<(u32, PathBuf)>,
+    },
+    AnnotsFor(u32, Vec<(u32, PathBuf)>),
+    SessionLibs(Sender<Vec<LibraryRoot>>),
     UndoAnnot(u64, Sender<Result<usize, ()>>),
     ReAdd(u64, Sender<bool>),
     Flush(Instant, Sender<()>),
@@ -200,6 +208,33 @@ impl Handle {
         self.send(Msg::SessionClosed(generation));
     }
 
+    /// 搜索会话（虚拟根）开始：记下会话，发 `rootLibs`（每个库一项，`rel` 是显示名）与 `files` 的全量 `annots`。
+    /// 不核对、不计数；比当前会话旧的丢弃。不等回信。
+    pub fn session_opened_virtual(
+        &self,
+        generation: u32,
+        libs: Vec<(LibraryId, String)>,
+        files: Vec<(u32, PathBuf)>,
+    ) {
+        self.send(Msg::SessionOpenedVirtual {
+            generation,
+            libs,
+            files,
+        });
+    }
+
+    /// 搜索会话的结果新增了这些图：补发它们的 `annots`（没有标注的不发）；`generation` 不是当前会话时不发。不等回信。
+    pub fn annots_for(&self, generation: u32, files: Vec<(u32, PathBuf)>) {
+        if !files.is_empty() {
+            self.send(Msg::AnnotsFor(generation, files));
+        }
+    }
+
+    /// 全部素材库的编号、`uid` 与根目录（清单顺序）。
+    pub fn session_libs(&self) -> Vec<LibraryRoot> {
+        self.ask(Msg::SessionLibs, Vec::new())
+    }
+
     /// 还原快照；返回还原的键数，快照已不在时 `Err(())`。
     #[allow(clippy::result_unit_err)] // 接口按计划定：调用方只关心成没成。
     pub fn undo_annot(&self, snapshot: u64) -> Result<usize, ()> {
@@ -364,6 +399,15 @@ fn handle(w: &mut super::state::Worker, msg: Msg) {
             known,
         } => w.session_opened(generation, root, recursive, known),
         Msg::SessionClosed(generation) => w.session_closed(generation),
+        Msg::SessionOpenedVirtual {
+            generation,
+            libs,
+            files,
+        } => w.session_opened_virtual(generation, libs, files),
+        Msg::AnnotsFor(generation, files) => w.annots_for(generation, &files),
+        Msg::SessionLibs(r) => {
+            let _ = r.send(w.session_libs());
+        }
         Msg::UndoAnnot(n, r) => {
             let _ = r.send(w.undo_annot(n));
         }
@@ -1332,6 +1376,110 @@ mod tests {
             generation: 9,
             items: vec![],
         }));
+    }
+
+    #[test]
+    fn session_opened_virtual_emits_display_names_and_annots() {
+        let fx = Fx::new();
+        let la = fx.dir("a/参考图");
+        let lb = fx.dir("b/参考图");
+        let a = fx.img("a/参考图/x.png", b"a");
+        let b = fx.img("b/参考图/y.png", b"b");
+        let c = fx.img("b/参考图/z.png", b"c");
+        let ia = fx.h.add(AddPath::Abs(la.clone())).unwrap();
+        let ib = fx.h.add(AddPath::Abs(lb.clone())).unwrap();
+        let libs = fx.h.session_libs();
+        assert_eq!(
+            libs.iter()
+                .map(|l| (l.id, l.root.clone()))
+                .collect::<Vec<_>>(),
+            vec![
+                (LibraryId(ia.id), la.clone()),
+                (LibraryId(ib.id), lb.clone())
+            ]
+        );
+        assert!(libs.iter().all(|l| !l.uid.is_empty()));
+        fx.tag(&[a, b, c], &["x"]);
+        fx.events.lock().unwrap().clear();
+
+        let names = vec![
+            (LibraryId(ia.id), "参考图".to_string()),
+            (LibraryId(ib.id), "参考图 (2)".to_string()),
+        ];
+        fx.h.session_opened_virtual(
+            11,
+            names,
+            vec![(a.0, la.join("x.png")), (b.0, lb.join("y.png"))],
+        );
+        fx.h.list();
+        let ev = fx.events();
+        let brief = |id: FileId| AnnotBrief {
+            id: id.0,
+            tags: vec!["x".into()],
+            rating: None,
+            has_note: false,
+            has_source: false,
+        };
+        let root_at = ev
+            .iter()
+            .position(|e| {
+                *e == LibraryEvent::RootLibs {
+                    generation: 11,
+                    items: vec![
+                        RootLib {
+                            id: ia.id,
+                            rel: "参考图".into(),
+                        },
+                        RootLib {
+                            id: ib.id,
+                            rel: "参考图 (2)".into(),
+                        },
+                    ],
+                }
+            })
+            .expect("rootLibs");
+        let annots_at = ev
+            .iter()
+            .position(|e| match e {
+                LibraryEvent::Annots {
+                    generation: 11,
+                    items,
+                } => {
+                    let mut ids: Vec<u32> = items.iter().map(|i| i.id).collect();
+                    ids.sort();
+                    ids == vec![a.0, b.0] && items.contains(&brief(a))
+                }
+                _ => false,
+            })
+            .expect("只含这两张的全量 annots");
+        assert!(root_at < annots_at, "{ev:?}");
+
+        // 结果增量：补发新加入的那张。
+        fx.events.lock().unwrap().clear();
+        fx.h.annots_for(11, vec![(c.0, lb.join("z.png"))]);
+        fx.h.list();
+        assert!(fx.events().contains(&LibraryEvent::Annots {
+            generation: 11,
+            items: vec![brief(c)],
+        }));
+        // 旧会话的补发丢掉。
+        fx.events.lock().unwrap().clear();
+        fx.h.annots_for(10, vec![(c.0, lb.join("z.png"))]);
+        fx.h.list();
+        assert!(fx.events().is_empty(), "{:?}", fx.events());
+
+        // 虚拟会话里改标注：照常发给前端；登记、移除素材库后的 rootLibs 仍是显示名。
+        fx.events.lock().unwrap().clear();
+        fx.tag(&[b], &["新"]);
+        assert!(fx.events().iter().any(|e| matches!(
+            e,
+            LibraryEvent::Annots { generation: 11, items } if items.iter().any(|i| i.id == b.0)
+        )));
+        fx.h.add(AddPath::Abs(fx.dir("c/别的"))).unwrap();
+        assert!(fx.events().iter().any(|e| matches!(
+            e,
+            LibraryEvent::RootLibs { generation: 11, items } if items.len() == 2 && items[1].rel == "参考图 (2)"
+        )));
     }
 
     #[test]

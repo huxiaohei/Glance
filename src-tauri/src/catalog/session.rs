@@ -134,6 +134,7 @@ pub fn run(
                     rel_path,
                     size: item.size,
                     mtime_ms: item.mtime_ms,
+                    score: None,
                 }
             })
             .collect();
@@ -334,6 +335,8 @@ struct Current {
     attached: Option<(PathBuf, Sender<SessionMsg>)>,
     /// 当前会话是否包含子目录。
     recursive: bool,
+    /// 搜索会话（虚拟根）里涉及的素材库根；目录会话为 `None`。
+    search: Option<Vec<PathBuf>>,
 }
 
 /// 管理“当前这一次打开”。
@@ -363,6 +366,7 @@ impl Sessions {
                 cancel: None,
                 attached: None,
                 recursive: false,
+                search: None,
             }),
             codecs,
             index: Mutex::new(None),
@@ -393,6 +397,7 @@ impl Sessions {
             prev.store(true, Ordering::Relaxed);
         }
         cur.attached = None;
+        cur.search = None;
         cur.generation += 1;
         // 每次打开（启动参数、拖入、最近目录、对话框、刷新）都重新探测系统解码组件：
         // 用户可能刚装好组件。
@@ -420,7 +425,36 @@ impl Sessions {
             );
             cur.attached = Some((root, tx));
             cur.recursive = recursive;
+            cur.search = None;
         }
+    }
+
+    /// begin 之后调用：当前会话是搜索会话（虚拟根，见 `search::session`）。根记为空路径：
+    /// 代号照常可比，[`root`](Self::root) 为 `None`，[`contains`](Self::contains) 恒为 false，
+    /// 不进“当前文件夹”的条目快照；`libs` 是会话涉及的素材库根（批量输出用）。
+    /// 提示照常转给索引线程，再由会话线程按索引的变化重算。
+    pub fn attach_virtual(&self, generation: u32, libs: Vec<PathBuf>, tx: Sender<SessionMsg>) {
+        let mut cur = self.current.lock().unwrap();
+        if cur.generation == generation && cur.cancel.is_some() {
+            self.known
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .reset(0, PathBuf::new(), true);
+            cur.attached = Some((PathBuf::new(), tx));
+            cur.recursive = true;
+            cur.search = Some(libs);
+        }
+    }
+
+    /// 批量的输出根：目录会话是会话根，搜索会话是涉及的素材库根；没有会话时为 `None`。
+    pub fn out_roots(&self) -> Option<crate::batch::plan::OutRoots> {
+        use crate::batch::plan::OutRoots;
+        let cur = self.current.lock().unwrap();
+        let (root, _) = cur.attached.as_ref()?;
+        Some(match &cur.search {
+            Some(libs) => OutRoots::Libraries(libs.clone()),
+            None => OutRoots::Folder(root.clone()),
+        })
     }
 
     /// 条目快照的写入端：会话线程把发给前端的每条事件也交给它（[`Known::apply`]）。
@@ -479,19 +513,25 @@ impl Sessions {
         let Some((root, _)) = &cur.attached else {
             return false;
         };
+        if cur.search.is_some() {
+            return false;
+        }
         path != root
             && path.starts_with(root)
             && (cur.recursive || path.parent() == Some(root.as_path()))
             && !crate::catalog::scan::is_skipped_path(root, path)
     }
 
-    /// 当前会话的根目录；没有会话返回 None。
+    /// 当前会话的根目录；没有会话或是搜索会话（没有真实的根）时返回 None。
     pub fn root(&self) -> Option<PathBuf> {
         let cur = self.current.lock().unwrap();
+        if cur.search.is_some() {
+            return None;
+        }
         cur.attached.as_ref().map(|(root, _)| root.clone())
     }
 
-    /// 当前会话的代号与根目录；没有已 attach 的会话返回 None。
+    /// 当前会话的代号与根目录；没有已 attach 的会话返回 None。搜索会话的根是空路径。
     pub fn current(&self) -> Option<(u32, PathBuf)> {
         let cur = self.current.lock().unwrap();
         cur.attached
@@ -1085,6 +1125,7 @@ mod tests {
             rel_path: rel.into(),
             size: 10,
             mtime_ms: 20,
+            score: None,
         };
         {
             let mut k = sink.lock().unwrap();
@@ -1255,6 +1296,45 @@ mod tests {
         assert_eq!(received(&rx), 0);
         assert_eq!(received(&rx2), 1);
         assert_eq!(s.root(), Some(PathBuf::from("/r2")));
+    }
+
+    #[test]
+    fn virtual_search_session_has_no_real_root() {
+        use crate::batch::plan::OutRoots;
+        use std::sync::mpsc::channel;
+        let s = Sessions::default();
+        s.note(1);
+        let (g1, _) = s.begin(1).unwrap();
+        let (tx, _rx) = channel();
+        s.attach_scoped(g1, PathBuf::from("/r"), true, tx.clone());
+        assert_eq!(s.out_roots(), Some(OutRoots::Folder(PathBuf::from("/r"))));
+        s.note(2);
+        let (g2, _) = s.begin(2).unwrap();
+        let libs = vec![PathBuf::from("/a/参考图"), PathBuf::from("/b/参考图")];
+        s.attach_virtual(g2, libs.clone(), tx.clone());
+        assert_eq!(s.current(), Some((g2, PathBuf::new())), "代号照常可比");
+        assert_eq!(
+            s.root(),
+            None,
+            "没有真实的根：新建子目录、设为素材库都不可用"
+        );
+        assert!(
+            !s.contains(Path::new("/a/参考图/x.png")),
+            "搜索会话恒不包含"
+        );
+        assert!(!s.contains(Path::new("x.png")));
+        assert_eq!(s.out_roots(), Some(OutRoots::Libraries(libs)));
+        assert!(s.known_head(g2).is_none(), "搜索会话不进“当前文件夹”的快照");
+        // 过期的代号被忽略。
+        s.attach_virtual(g1, vec![PathBuf::from("/x")], tx.clone());
+        assert_eq!(s.current(), Some((g2, PathBuf::new())));
+        // 下一次打开文件夹：回到普通会话。
+        s.note(3);
+        let (g3, _) = s.begin(3).unwrap();
+        assert_eq!(s.out_roots(), None);
+        s.attach_scoped(g3, PathBuf::from("/r"), true, tx);
+        assert!(s.contains(Path::new("/r/a.png")));
+        assert_eq!(s.out_roots(), Some(OutRoots::Folder(PathBuf::from("/r"))));
     }
 
     #[test]

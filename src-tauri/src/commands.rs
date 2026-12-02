@@ -7,7 +7,7 @@ use tauri::ipc::Channel;
 use tauri::{Manager, State};
 
 use crate::catalog::details::{self, BasketEntry, ImageDetails, ImageStatus};
-use crate::catalog::events::{CatalogEvent, OpenError, RootInfo};
+use crate::catalog::events::{CatalogEvent, OpenError, RootInfo, RootKind};
 use crate::catalog::registry::FileId;
 use crate::catalog::registry::Registry;
 use crate::catalog::scan::is_image_path;
@@ -59,6 +59,7 @@ pub async fn open_path(
     let focus = focus_file.as_deref().map(|file| registry.register(file).0);
     let info = RootInfo {
         generation,
+        kind: RootKind::Folder,
         path: target.root.to_string_lossy().into_owned(),
         name,
         recursive: target.recursive,
@@ -237,7 +238,8 @@ pub(crate) fn note_recent(
     let Some((current, root)) = sessions.current() else {
         return;
     };
-    if current != generation {
+    // 搜索会话没有真实的根，不记最近目录。
+    if current != generation || root.as_os_str().is_empty() {
         return;
     }
     let under_root = |id: u32| {

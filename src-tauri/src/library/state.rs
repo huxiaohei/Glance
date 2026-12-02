@@ -93,6 +93,8 @@ pub struct Worker {
     pub(super) session: Option<(u32, PathBuf)>,
     /// 当前会话是否包含子目录（不含时只有根目录直接一层算在会话里）。
     pub(super) session_recursive: bool,
+    /// 当前会话是搜索会话时：（库编号，显示名）。这时 `session` 的根是空路径。
+    pub(super) session_virtual: Option<Vec<(LibraryId, String)>>,
     pub(super) fp_queue: VecDeque<(LibraryId, String)>,
     pub(super) fp_set: HashSet<(LibraryId, String)>,
     pub(super) count_tx: Sender<(LibraryId, u64)>,
@@ -223,6 +225,7 @@ impl Worker {
             next_snap: 0,
             session: None,
             session_recursive: true,
+            session_virtual: None,
             fp_queue: VecDeque::new(),
             fp_set: HashSet::new(),
             count_tx,
@@ -414,7 +417,7 @@ impl Worker {
         for (id, key) in keys {
             let Some(i) = self.idx(*id) else { continue };
             let path = key_path(&self.libs[i].root, key);
-            if !paths::contains(root, &path) {
+            if !self.session_has(root, &path) {
                 continue;
             }
             match self.libs[i].items.get(key).filter(|r| r.is_live()) {

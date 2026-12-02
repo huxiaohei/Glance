@@ -2,7 +2,7 @@
 //! 路径提示换成 `Change`（设计 7.2“外部的改动”）。
 
 use super::follow::{self, Change};
-use super::model::Record;
+use super::model::{LibraryId, Record};
 use super::paths;
 use super::recover::FileInfo;
 use super::state::{LibState, Worker, key_path};
@@ -52,11 +52,35 @@ impl Worker {
             .collect()
     }
 
-    /// 当前会话的 `rootLibs`；登记、移除素材库后也要重发。
+    /// `path` 在当前会话里：目录会话是根之下；搜索会话是会话涉及的某个库之下。
+    pub(super) fn session_has(&self, root: &Path, path: &Path) -> bool {
+        match &self.session_virtual {
+            Some(libs) => libs.iter().any(|(id, _)| {
+                self.idx(*id)
+                    .is_some_and(|i| paths::contains(&self.libs[i].root, path))
+            }),
+            None => paths::contains(root, path),
+        }
+    }
+
+    /// 当前会话的 `rootLibs`；登记、移除素材库后也要重发。搜索会话发开会话时定下的显示名。
     pub(super) fn emit_root_libs(&self) {
         let Some((generation, root)) = &self.session else {
             return;
         };
+        if let Some(libs) = &self.session_virtual {
+            self.emit(LibraryEvent::RootLibs {
+                generation: *generation,
+                items: libs
+                    .iter()
+                    .map(|(id, name)| RootLib {
+                        id: id.0,
+                        rel: name.clone(),
+                    })
+                    .collect(),
+            });
+            return;
+        }
         let items = self
             .libs
             .iter()
@@ -79,7 +103,66 @@ impl Worker {
     pub fn session_closed(&mut self, generation: u32) {
         if self.session.as_ref().is_some_and(|(g, _)| *g < generation) {
             self.session = None;
+            self.session_virtual = None;
         }
+    }
+
+    /// 搜索会话开始（设计 9.2）：记下会话（根为空路径）→ `rootLibs`（显示名）→ `files` 的全量 `annots`。
+    /// 不核对、不计数、不动收集箱；比当前会话旧的丢弃。
+    pub fn session_opened_virtual(
+        &mut self,
+        generation: u32,
+        libs: Vec<(LibraryId, String)>,
+        files: Vec<(u32, PathBuf)>,
+    ) {
+        if self.session.as_ref().is_some_and(|(g, _)| generation < *g) {
+            return;
+        }
+        self.session = Some((generation, PathBuf::new()));
+        self.session_recursive = true;
+        self.session_virtual = Some(libs);
+        self.emit_root_libs();
+        let items = self.briefs_of(&files);
+        self.emit(LibraryEvent::Annots { generation, items });
+    }
+
+    /// 搜索会话的结果新增了这些图：补发其中有标注的。
+    pub fn annots_for(&mut self, generation: u32, files: &[(u32, PathBuf)]) {
+        if self.session.as_ref().map(|(g, _)| *g) != Some(generation) {
+            return;
+        }
+        let items = self.briefs_of(files);
+        if !items.is_empty() {
+            self.emit(LibraryEvent::Annots { generation, items });
+        }
+    }
+
+    /// 这些图里在可读的库中有活记录的，各自的简要标注。
+    fn briefs_of(&self, files: &[(u32, PathBuf)]) -> Vec<AnnotBrief> {
+        files
+            .iter()
+            .filter_map(|(id, p)| {
+                let (i, key) = follow::locate(&self.libs, p)?;
+                if !self.readable(i) {
+                    return None;
+                }
+                let rec = self.libs[i].items.get(&key).filter(|r| r.is_live())?;
+                Some(brief(*id, rec))
+            })
+            .collect()
+    }
+
+    /// 全部素材库的编号、`uid` 与根目录（清单顺序）。
+    pub fn session_libs(&self) -> Vec<LibraryRoot> {
+        self.libs
+            .iter()
+            .zip(&self.meta)
+            .map(|(l, m)| LibraryRoot {
+                id: l.id,
+                uid: m.uid.clone(),
+                root: l.root.clone(),
+            })
+            .collect()
     }
 
     /// 目录扫描完成后（设计 6.2）：记下会话 → `rootLibs` → 核对涉及的库 → 计数 → 全量 `annots`。
@@ -96,6 +179,7 @@ impl Worker {
         }
         self.session = Some((generation, root.clone()));
         self.session_recursive = recursive;
+        self.session_virtual = None;
         self.emit_root_libs();
         // 打开的就是收集箱：新图看到了，蓝点清零（设计 8 节）。
         if self.is_inbox_dir(&root) {

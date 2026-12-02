@@ -8,6 +8,7 @@ pub mod mirror;
 pub mod model;
 pub mod pinyin;
 pub mod query;
+pub mod session;
 pub mod store;
 pub mod text;
 pub mod watch;

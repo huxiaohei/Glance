@@ -237,7 +237,7 @@ impl Worker {
         };
         let ids: Vec<u32> = paths
             .iter()
-            .filter(|p| paths::contains(root, p) && p.exists())
+            .filter(|p| self.session_has(root, p) && p.exists())
             .map(|p| self.registry.register(p).0)
             .collect();
         if !ids.is_empty() {

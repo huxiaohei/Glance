@@ -101,11 +101,18 @@ pub fn run() {
                 .map_or(0, |d| d.as_millis() as i64);
             // 索引线程：素材库清单由素材库线程交来后才开始建（窗口照常先显示）。
             let search_emitter = app.handle().clone();
+            // 当前搜索会话的收件口：索引变了也告诉它（防抖后重算）。
+            let search_live = Arc::new(search::session::Live::default());
+            let live_for_index = search_live.clone();
+            app.manage(search_live);
             let search = search::Handle::start(
                 app.path().app_cache_dir()?,
                 registry.clone(),
                 ThumbCache::new(app.path().app_cache_dir()?.join("thumbs")),
                 Box::new(move |ev| {
+                    if let search::events::SearchEvent::Changed { roots } = &ev {
+                        live_for_index.changed(roots);
+                    }
                     let _ = search_emitter.emit(search::events::EVENT, ev);
                 }),
             );
@@ -225,6 +232,8 @@ pub fn run() {
         library::commands::annot_note,
         library::commands::tags_list,
         search::commands::search_query,
+        search::commands::search_open,
+        search::commands::search_update,
         library::commands::tag_rename,
         library::commands::tag_delete,
         library::commands::library_poke,
@@ -302,6 +311,8 @@ pub fn run() {
         library::commands::annot_note,
         library::commands::tags_list,
         search::commands::search_query,
+        search::commands::search_open,
+        search::commands::search_update,
         library::commands::tag_rename,
         library::commands::tag_delete,
         library::commands::library_poke,
