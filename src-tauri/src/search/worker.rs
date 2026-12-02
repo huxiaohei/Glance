@@ -138,6 +138,7 @@ struct Opts {
     save_delay: Duration,
     watch: WatchMode,
     unwatched_rescan: Duration,
+    lister: ListFn,
 }
 
 /// 最后一个 `Handle` 离开时让索引线程写盘并退出（工作线程随之退出）。
@@ -257,6 +258,7 @@ impl Handle {
             save_delay,
             watch,
             unwatched_rescan,
+            lister: list,
         };
         Self::spawn(cache_dir, registry, runner, workers, opts, emit, None)
     }
@@ -323,6 +325,7 @@ impl Handle {
                 save_delay: SAVE_DELAY,
                 watch: WatchMode::Off,
                 unwatched_rescan: UNWATCHED_RESCAN,
+                lister: list,
             },
             Box::new(move |e| ev.lock().unwrap().push(e)),
             Some(Box::new(dir)),
@@ -602,6 +605,8 @@ fn in_output(rel: &str, out_dir: &str) -> bool {
     dirs.iter().any(|d| d.to_lowercase() == out)
 }
 
+type ListFn = fn(&Path, &str) -> Option<Vec<(String, u64, i64)>>;
+
 /// 整棵列一遍根目录（跳过规则同目录会话，另跳过批量输出目录）；根目录不在时为 `None`。
 fn list(root: &Path, out_dir: &str) -> Option<Vec<(String, u64, i64)>> {
     if !root.is_dir() {
@@ -807,6 +812,10 @@ struct Indexer {
     unwatched_rescan: Duration,
     /// 监听启动的编号发生器（各根共用，只增不减）。
     watch_seq: u64,
+    /// 列目录的函数（测试可换成会 panic 的）。
+    lister: ListFn,
+    /// 上一次报出去的“无法自动更新”的库数。
+    last_unwatched: u32,
     /// 根的序号就是下标，拿掉的根留空位，序号不复用。
     roots: Vec<Option<Root>>,
     /// 库还没进清单时先到的镜像（按 uid）：清单到了再应用，清单里没有的丢掉。
@@ -848,7 +857,9 @@ impl Indexer {
             watch_mode: opts.watch,
             unwatched_rescan: opts.unwatched_rescan,
             watch_seq: 0,
+            lister: opts.lister,
             roots: Vec::new(),
+            last_unwatched: 0,
             pending: HashMap::new(),
             focus: Vec::new(),
             out_dir: DEFAULT_BATCH_DIR.to_string(),
@@ -881,6 +892,7 @@ impl Indexer {
                 if let Some(msg) = msg {
                     self.handle(msg);
                 }
+                self.report_unwatched();
                 self.dispatch();
                 self.tick(Instant::now());
             }));
@@ -1088,13 +1100,9 @@ impl Indexer {
     fn watch_failed(&mut self, slot: usize) {
         let next = Instant::now() + self.unwatched_rescan;
         let Some(r) = self.root_mut(slot) else { return };
-        let was = r.watch_failed;
         r.watch = None;
         r.watch_failed = true;
         r.rescan_at = Some(next);
-        if !was {
-            (self.emit)(SearchEvent::IndexState(self.status()));
-        }
     }
 
     /// 包含 `p` 的在线素材库的根序号（素材库互不嵌套）。
@@ -1429,11 +1437,14 @@ impl Indexer {
         r.rescan_again = false;
         let (root, seq) = (r.ix.root.clone(), r.scan_seq);
         let (tx, epoch, out_dir) = (self.tx.clone(), self.epoch, self.out_dir.clone());
+        let self_list = self.lister;
         // 起不来就当这次没列：索引保持原样。
         let ok = std::thread::Builder::new()
             .name("glance-index-scan".into())
             .spawn(move || {
-                let entries = list(&root, &out_dir);
+                // panic 也要交回结果（读不出按根目录不在算），否则 `scanning` 永远为真。
+                let entries =
+                    catch_unwind(AssertUnwindSafe(|| (self_list)(&root, &out_dir))).unwrap_or(None);
                 let _ = tx.send(Msg::Listed {
                     slot,
                     epoch,
@@ -1814,6 +1825,23 @@ impl Indexer {
         out
     }
 
+    fn unwatched_count(&self) -> u32 {
+        self.roots
+            .iter()
+            .flatten()
+            .filter(|r| r.online && r.watch_failed)
+            .count() as u32
+    }
+
+    /// “无法自动更新”的库数变了（失败、离线、移除、换根）就报一次状态。
+    fn report_unwatched(&mut self) {
+        let n = self.unwatched_count();
+        if n != self.last_unwatched {
+            self.last_unwatched = n;
+            (self.emit)(SearchEvent::IndexState(self.status()));
+        }
+    }
+
     fn status(&self) -> IndexStatus {
         let (mut indexed, mut total) = (0u32, 0u32);
         for r in self.roots.iter().flatten().filter(|r| r.online) {
@@ -1837,12 +1865,7 @@ impl Indexer {
             indexed,
             total,
             bytes,
-            unwatched: self
-                .roots
-                .iter()
-                .flatten()
-                .filter(|r| r.online && r.watch_failed)
-                .count() as u32,
+            unwatched: self.unwatched_count(),
         }
     }
 
@@ -2721,5 +2744,66 @@ mod tests {
         h.libraries(k.libs(true));
         wait_built(&ev, 0, 2);
         assert_eq!(h.status().unwatched, 0);
+    }
+
+    #[test]
+    fn scan_after_a_panicked_scan_still_runs() {
+        use std::sync::atomic::{AtomicUsize, Ordering as O};
+        static CALLS: AtomicUsize = AtomicUsize::new(0);
+        fn flaky(root: &Path, out: &str) -> Option<Vec<(String, u64, i64)>> {
+            if CALLS.fetch_add(1, O::SeqCst) == 0 {
+                panic!("测试里故意的 panic");
+            }
+            list(root, out)
+        }
+        let k = Kit::new();
+        two(&k);
+        let events: Events = Arc::default();
+        let ev = events.clone();
+        let h = Handle::spawn(
+            k.cache.path().to_path_buf(),
+            k.registry.clone(),
+            k.runner(),
+            2,
+            Opts {
+                save_delay: k.save_delay,
+                watch: WatchMode::Failing,
+                unwatched_rescan: Duration::from_millis(100),
+                lister: flaky,
+            },
+            Box::new(move |e| ev.lock().unwrap().push(e)),
+            None,
+        );
+        h.libraries(k.libs(true));
+        // 第一次核对 panic，之后的定时核对仍能把库建起来。
+        wait_built(&events, 0, 2);
+        assert_eq!(h.dump("L1").len(), 2);
+    }
+
+    #[test]
+    fn unwatched_dropping_to_zero_is_reported() {
+        let k = Kit::new();
+        two(&k);
+        let (h, ev) = start_unwatched(&k, Duration::from_secs(60));
+        let states = |ev: &Events| {
+            ev.lock()
+                .unwrap()
+                .iter()
+                .filter_map(|e| match e {
+                    SearchEvent::IndexState(s) => Some(s.unwatched),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        h.libraries(k.libs(true));
+        wait("失败时报 1", || states(&ev).contains(&1));
+        h.libraries(k.libs(false));
+        wait("离线后报回 0", || {
+            states(&ev).last() == Some(&0) && states(&ev).contains(&1)
+        });
+        h.libraries(k.libs(true));
+        wait("再上线又报 1", || states(&ev).last() == Some(&1));
+        h.libraries(Vec::new());
+        wait("移除后报回 0", || states(&ev).last() == Some(&0));
     }
 }

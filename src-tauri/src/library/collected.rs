@@ -99,6 +99,8 @@ impl Worker {
         let mut tags_changed = false;
         let mut libs_changed = false;
         let mut landed: Vec<PathBuf> = Vec::new();
+        // 收到的图直接告诉索引线程，不等监听（与监听重复的靠大小与修改时间去重）。
+        let mut hinted: Vec<crate::catalog::reconcile::FsHint> = Vec::new();
         let now = now_ms();
         for (qpath, rec) in items {
             // 已应用、等写盘的同一份，或已删掉的迟到的一份：不再应用。
@@ -146,6 +148,7 @@ impl Worker {
                 remove_queue_file(&qpath);
                 continue;
             }
+            hinted.push(crate::catalog::reconcile::FsHint::Touched(rec.path.clone()));
             let id = self.libs[i].id;
             if rec.kind == RecordKind::New {
                 out.push(CollectedNew {
@@ -195,6 +198,9 @@ impl Worker {
             self.emit_libraries();
         }
         self.count_landed(&landed);
+        if let Some(search) = &self.search {
+            search.hints(hinted);
+        }
         out
     }
 
@@ -726,6 +732,29 @@ mod tests {
         assert!(!q.exists());
         assert!(w.applied.is_empty());
         assert!(fs::read_to_string(&main).unwrap().contains("e.com/p"));
+    }
+
+    #[test]
+    fn collected_file_is_hinted_to_the_index() {
+        let (_tmp, base, mut w) = sync_worker();
+        let (search, cap) = crate::search::Handle::capture();
+        w.search = Some(search);
+        let lib = base.join("lib");
+        let r = rec(
+            RecordKind::New,
+            &lib.join("a.png"),
+            "https://e.com/p",
+            &["x"],
+            now_ms(),
+        );
+        let q = queue::write_record(&base.join("config"), &r).unwrap();
+        w.apply_collected(vec![(q, r)], LIVE);
+        assert_eq!(
+            cap.hints(),
+            vec![vec![crate::catalog::reconcile::FsHint::Touched(
+                lib.join("a.png")
+            )]]
+        );
     }
 
     #[test]
