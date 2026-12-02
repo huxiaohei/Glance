@@ -1,7 +1,7 @@
 import { t } from "../i18n";
 import { showToast } from "../stores/toast";
 import { searchQuery, searchUpdate } from "../ipc/api";
-import type { DupMode, FileId, LibraryId, OpenErrorCode, ProbeError, ProbeOk, RootInfo, SearchQuery, SearchScope, SimilarCond, SmartFolder } from "../ipc/types";
+import type { ColorCond, DupMode, FileId, LibraryId, OpenErrorCode, ProbeError, ProbeOk, RootInfo, SearchQuery, SearchScope, SimilarCond, SmartFolder } from "../ipc/types";
 import { isSearchRoot } from "../lib/rootKind";
 import { clockNow, defaultScope, emptyQuery, hasText, isEmpty, sameQuery, setCond } from "../lib/searchQuery";
 import { useCatalog } from "../stores/catalog";
@@ -9,7 +9,7 @@ import { useLibrary } from "../stores/library";
 import { useListView } from "../stores/listView";
 import { useSearch } from "../stores/search";
 import { useSelection } from "../stores/selection";
-import { DEFAULT_CLOSENESS, DEFAULT_MIN_SHARE, MAX_COLORS, writeColor } from "./colorCond";
+import { DEFAULT_CLOSENESS, DEFAULT_MIN_SHARE, MAX_COLORS } from "./colorCond";
 import { cancelDupRun, endDupRun, startDupRun } from "./dupRun";
 import { startDupToast } from "./dupToast";
 import { openDupSession, openFolder, openSearchSession } from "./openFolder";
@@ -348,9 +348,11 @@ export function applySimilar(similar: SimilarCond, scope: SearchScope): void {
  */
 export function applyColorHex(hex: string, scope: SearchScope): void {
   const s = useSearch.getState();
-  s.setQuery({ ...s.query, scope });
-  const patch = { target: { hex }, closeness: DEFAULT_CLOSENESS, minShare: DEFAULT_MIN_SHARE };
-  if (writeColor(null, patch) === null) writeColor(MAX_COLORS - 1, patch);
+  const cur = s.query.colors ?? [];
+  const next: ColorCond = { target: { hex }, closeness: DEFAULT_CLOSENESS, minShare: DEFAULT_MIN_SHARE };
+  const colors = cur.length < MAX_COLORS ? [...cur, next] : [...cur.slice(0, MAX_COLORS - 1), next];
+  // 范围与颜色一次写进查询：分两次写会让查询订阅多开一次会话或多发一次查询
+  s.setQuery(setCond({ ...s.query, scope }, { colors }));
   s.openBar();
 }
 

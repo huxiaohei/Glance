@@ -132,7 +132,12 @@ export function deriveList(entries: Iterable<ImageEntry>, opts: ListOptions): Im
     if (scoreSort) {
       // 组按组内最高分降序，同分保持目录顺序（sort 稳定）
       const top = new Map<string, number>();
-      for (const [k, items] of buckets) top.set(k, Math.max(...items.map(scoreOf)));
+      // 逐个比较，不展开成参数：一个组很大（十几万张）时 Math.max(...) 会超出参数个数上限
+      for (const [k, items] of buckets) {
+        let max = -Infinity;
+        for (const e of items) max = Math.max(max, scoreOf(e));
+        top.set(k, max);
+      }
       keys.sort((a, b) => top.get(b)! - top.get(a)!);
     }
   }

@@ -216,6 +216,14 @@ describe("deriveList：搜索相关的过滤、排序与分组", () => {
     expect(out.ids).toEqual([2, 4, 3, 1]);
   });
 
+  it("按分数排序时一个组有几十万张也不抛错（组内最高分不靠展开参数求）", () => {
+    const n = 300_000;
+    const items = Array.from({ length: n }, (_, i) => scored(i + 1, `a/${i}.png`, i === 7 ? 2 : 0.5));
+    items.push(scored(n + 1, "b/x.png", 1));
+    const out = deriveList(items, { ...base, sort: "relevance" });
+    expect(out.groups.map((g) => g.key)).toEqual(["a", "b"]);
+  });
+
   it("none 只有一组，键为空串", () => {
     const out = deriveList(sample, { ...base, groupBy: "none" });
     expect(out.groupBy).toBe("none");

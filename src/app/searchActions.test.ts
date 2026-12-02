@@ -232,6 +232,25 @@ describe("原地过滤中刷新（同一路径换会话代号）", () => {
   });
 });
 
+describe("applyColorHex", () => {
+  it("范围与颜色一次写进查询（只触发一次查询变化）；满 3 个时换掉最后一个", () => {
+    searchQuery.mockReturnValue(new Promise(() => {}));
+    useSearch.getState().setQuery({ ...q("a"), colors: [] });
+    const seen: SearchQuery[] = [];
+    const off = useSearch.subscribe((st, prev) => { if (st.query !== prev.query) seen.push(st.query); });
+    actions.applyColorHex("#112233", { kind: "folder" });
+    expect(seen).toHaveLength(1);
+    expect(seen[0].colors?.map((c) => c.target)).toEqual([{ hex: "#112233" }]);
+    actions.applyColorHex("#445566", { kind: "folder" });
+    actions.applyColorHex("#778899", { kind: "folder" });
+    seen.length = 0;
+    actions.applyColorHex("#aabbcc", { kind: "folder" });
+    off();
+    expect(seen).toHaveLength(1);
+    expect(seen[0].colors?.map((c) => c.target)).toEqual([{ hex: "#112233" }, { hex: "#445566" }, { hex: "#aabbcc" }]);
+  });
+});
+
 describe("查询失败", () => {
   it("有上次结果时保留它", async () => {
     searchQuery.mockResolvedValue(result([1, 2]));
