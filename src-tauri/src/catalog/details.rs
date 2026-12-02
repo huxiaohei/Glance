@@ -20,8 +20,8 @@ use super::gps;
 use super::registry::{FileId, Registry};
 use super::scan::stamp_of;
 use super::source::read_image;
-use crate::search::model::Fmt;
 use crate::decode::{DecodeError, Decoder};
+use crate::search::model::Fmt;
 
 /// 单张图片的详情，供信息面板显示。
 ///
@@ -153,10 +153,22 @@ fn only_dims(dims: Option<(u32, u32)>) -> Option<FileMeta> {
     })
 }
 
+/// 同 [`file_meta`]，但读内存里的字节（可以只是文件开头一段；`file_len` 是文件的真实长度）。
+/// 要读到前缀之外才能得到的项（如放在文件尾的 TIFF 目录、SVG 超过前缀）当作读不出。
+pub(crate) fn file_meta_bytes(bytes: &[u8], file_len: u64) -> FileMeta {
+    catch_unwind(AssertUnwindSafe(|| {
+        file_meta_reader(BufReader::new(std::io::Cursor::new(bytes)), file_len).unwrap_or_default()
+    }))
+    .unwrap_or_default()
+}
+
 fn file_meta_inner(path: &Path) -> Option<FileMeta> {
     let file = File::open(path).ok()?;
     let len = file.metadata().ok()?.len();
-    let mut r = BufReader::new(file);
+    file_meta_reader(BufReader::new(file), len)
+}
+
+fn file_meta_reader(mut r: Src<impl Read + Seek>, len: u64) -> Option<FileMeta> {
     // HEIF 的宽高来自 ispe，只按 irot 转正；EXIF 方向不再参与（设计 4.3）
     if starts_with_ftyp(&mut r) {
         let info = glance_imaging::heif::parse(&mut r)?;

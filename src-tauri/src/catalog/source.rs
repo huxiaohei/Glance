@@ -40,8 +40,32 @@ pub fn read_image(path: &Path) -> io::Result<ImageBytes> {
     Ok(ImageBytes { bytes, file_len })
 }
 
+/// 只读文件开头至多 `max` 字节（建索引的元数据阶段用）；`file_len` 是文件真实长度。
+/// PSD 的文件头之后紧跟颜色表与资源段，可能很长，仍走 [`read_image`]（精简后读合成图之前的部分）。
+pub(crate) fn read_head(path: &Path, max: usize) -> io::Result<ImageBytes> {
+    let mut file = File::open(path)?;
+    let file_len = file.metadata()?.len();
+    let mut bytes = Vec::with_capacity((file_len.min(max as u64)) as usize);
+    (&mut file).take(max as u64).read_to_end(&mut bytes)?;
+    if bytes.starts_with(b"8BPS") {
+        return read_image(path);
+    }
+    Ok(ImageBytes { bytes, file_len })
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn read_head_caps_bytes_but_reports_real_length() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("a.bin");
+        std::fs::write(&p, vec![7u8; 1000]).unwrap();
+        let r = super::read_head(&p, 100).unwrap();
+        assert_eq!((r.bytes.len(), r.file_len), (100, 1000));
+        let r = super::read_head(&p, 5000).unwrap();
+        assert_eq!((r.bytes.len(), r.file_len), (1000, 1000));
+    }
+
     use super::*;
     use glance_imaging::psd::PsdMode;
     use glance_imaging::testkit::{PsdSpec, psd};

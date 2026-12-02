@@ -7,9 +7,9 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use super::model::{F_AI, F_ALPHA, F_ANIMATED, F_GPS, F_MULTIPAGE, F_VECTOR, Fmt, Rec, Stage};
-use crate::catalog::details::{file_meta, head_flags};
+use crate::catalog::details::{file_meta_bytes, head_flags};
 use crate::catalog::scan::{Stamp, stamp_of};
-use crate::catalog::source::read_image;
+use crate::catalog::source::{read_head, read_image};
 use crate::decode::{Decoder, Gate};
 use crate::thumbs::{ThumbCache, Tier};
 use glance_imaging::{RgbaView, features, jpeg_small, pack_lab};
@@ -18,6 +18,8 @@ use glance_imaging::{RgbaView, features, jpeg_small, pack_lab};
 const SMALL_EDGE: u32 = 320;
 /// 解出小图时放行的像素上限（缓存里的 WebP 与系统给出的缩略图都不会接近它）。
 const SMALL_MAX_PIXELS: u64 = 64 << 20;
+/// 元数据阶段至多读的字节数：文件头、EXIF、PNG 文本块都在文件开头。
+const META_HEAD_MAX: usize = 4 << 20;
 /// 读文件期间文件被改写时，最多尝试这么多次。
 const ATTEMPTS: usize = 3;
 /// 让路时的轮询间隔。
@@ -107,8 +109,8 @@ fn is_gone(e: &std::io::Error) -> bool {
 pub fn run_meta(path: &Path) -> Result<MetaOut, Gone> {
     for _ in 0..ATTEMPTS {
         let stamp = stamp_of(path).ok_or(Gone)?;
-        let bytes = match read_image(path) {
-            Ok(r) => r.bytes,
+        let (bytes, file_len) = match read_head(path, META_HEAD_MAX) {
+            Ok(r) => (r.bytes, r.file_len),
             Err(e) if is_gone(&e) => return Err(Gone),
             Err(_) => {
                 return Ok(MetaOut {
@@ -119,12 +121,16 @@ pub fn run_meta(path: &Path) -> Result<MetaOut, Gone> {
             }
         };
         // 解析库万一 panic，也只算这张没有元数据。
+        // 尺寸、拍摄时间、文件头与提示词都出自同一份字节。
         let parsed = catch_unwind(AssertUnwindSafe(|| {
-            (head_flags(&bytes), glance_imaging::aiinfo::read(&bytes))
+            (
+                head_flags(&bytes),
+                glance_imaging::aiinfo::read(&bytes),
+                file_meta_bytes(&bytes, file_len),
+            )
         }))
         .unwrap_or_default();
-        let (head, ai) = parsed;
-        let meta = file_meta(path);
+        let (head, ai, meta) = parsed;
         if stamp_of(path) != Some(stamp) {
             continue;
         }
@@ -188,6 +194,7 @@ pub fn run_features_with(
     for _ in 0..ATTEMPTS {
         let stamp = stamp_of(path).ok_or(Gone)?;
         let key = ThumbCache::key_for_stamp(path, stamp, Tier::S);
+        // 缓存键本身就含这份状态，命中时没有读原图，不必再比一次。
         let cached = thumbs.get(&key).and_then(|webp| decode_small(&webp));
         let small = match cached {
             Some(s) => Some(s),
@@ -306,11 +313,11 @@ mod tests {
         out
     }
 
-    fn setup() -> (tempfile::TempDir, ThumbCache) {
-        (
-            tempfile::tempdir().unwrap(),
-            ThumbCache::new(tempfile::tempdir().unwrap().keep()),
-        )
+    /// 图片目录、缓存目录（须一直拿着，离开作用域才清掉）、缓存。
+    fn setup() -> (tempfile::TempDir, tempfile::TempDir, ThumbCache) {
+        let cache_dir = tempfile::tempdir().unwrap();
+        let cache = ThumbCache::new(cache_dir.path().to_path_buf());
+        (tempfile::tempdir().unwrap(), cache_dir, cache)
     }
 
     fn blocks_png() -> Vec<u8> {
@@ -370,6 +377,26 @@ mod tests {
     }
 
     #[test]
+    fn meta_of_a_big_jpeg_comes_from_the_head_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let tiff = testimg::tiff(
+            &[(testimg::MODEL, V::Ascii("X1"))],
+            &[(0x9003, V::Ascii("2021:03:04 05:06:07"))],
+        );
+        let mut bytes = testimg::jpeg_with_exif(16, 8, &tiff);
+        // 4 MiB 之后全是垃圾：只读文件头的话不受影响
+        bytes.resize(6 << 20, 0xFF);
+        let p = dir.path().join("big.jpg");
+        std::fs::write(&p, &bytes).unwrap();
+        let out = run_meta(&p).unwrap();
+        assert_eq!(out.rec.stage, Stage::Meta);
+        assert_eq!((out.rec.w, out.rec.h), (16, 8));
+        assert_eq!(out.rec.shot_ms, Some(1_614_834_367_000));
+        assert_eq!(out.camera.as_deref(), Some("X1"));
+        assert_eq!(out.rec.size, 6 << 20);
+    }
+
+    #[test]
     fn meta_missing_file_is_gone_and_heif_extension_picks_fmt() {
         let dir = tempfile::tempdir().unwrap();
         assert!(run_meta(&dir.path().join("none.png")).is_err());
@@ -385,7 +412,7 @@ mod tests {
 
     #[test]
     fn features_pick_dominant_colors() {
-        let (dir, thumbs) = setup();
+        let (dir, _cache_dir, thumbs) = setup();
         let p = dir.path().join("a.png");
         std::fs::write(&p, blocks_png()).unwrap();
         let f = run_features(&p, &thumbs, Decoder::SYSTEM).unwrap();
@@ -417,7 +444,7 @@ mod tests {
 
     #[test]
     fn flat_image_has_no_hash() {
-        let (dir, thumbs) = setup();
+        let (dir, _cache_dir, thumbs) = setup();
         let p = dir.path().join("flat.png");
         std::fs::write(&p, color_blocks(32, 32, &[([10, 200, 30, 255], 1.0)])).unwrap();
         let f = run_features(&p, &thumbs, Decoder::SYSTEM).unwrap();
@@ -427,7 +454,7 @@ mod tests {
 
     #[test]
     fn cached_thumbnail_is_used_without_reading_the_original() {
-        let (dir, thumbs) = setup();
+        let (dir, _cache_dir, thumbs) = setup();
         let p = dir.path().join("a.png");
         std::fs::write(&p, blocks_png()).unwrap();
         // 缓存里的 320 档是纯绿，原图是红蓝：结果出自缓存。
@@ -450,7 +477,7 @@ mod tests {
 
     #[test]
     fn does_not_write_to_the_thumbnail_cache() {
-        let (dir, thumbs) = setup();
+        let (dir, _cache_dir, thumbs) = setup();
         let p = dir.path().join("a.png");
         std::fs::write(&p, blocks_png()).unwrap();
         run_features(&p, &thumbs, Decoder::SYSTEM).unwrap();
@@ -460,7 +487,7 @@ mod tests {
 
     #[test]
     fn broken_file_is_unreadable_and_missing_is_gone() {
-        let (dir, thumbs) = setup();
+        let (dir, _cache_dir, thumbs) = setup();
         let p = dir.path().join("bad.png");
         std::fs::write(&p, b"\x89PNG\r\n\x1a\nnot really").unwrap();
         let f = run_features(&p, &thumbs, Decoder::SYSTEM).unwrap();
@@ -471,7 +498,7 @@ mod tests {
 
     #[test]
     fn no_codec_is_unreadable() {
-        let (dir, thumbs) = setup();
+        let (dir, _cache_dir, thumbs) = setup();
         let p = dir.path().join("a.heic");
         let mut bytes = glance_imaging::heif::testkit::ftyp(b"heic", &[*b"mif1", *b"heic"]);
         bytes.extend_from_slice(&[0; 64]);
@@ -482,7 +509,7 @@ mod tests {
 
     #[test]
     fn rewrite_during_read_retries_with_new_content() {
-        let (dir, thumbs) = setup();
+        let (dir, _cache_dir, thumbs) = setup();
         let p = dir.path().join("a.png");
         std::fs::write(&p, color_blocks(32, 32, &[([255, 0, 0, 255], 1.0)])).unwrap();
         let n = Cell::new(0);
