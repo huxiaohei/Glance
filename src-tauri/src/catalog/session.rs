@@ -137,7 +137,10 @@ pub fn run(
             })
             .collect();
         let n = entries.len();
-        if send(CatalogEvent::Batch { generation, entries }) {
+        if send(CatalogEvent::Batch {
+            generation,
+            entries,
+        }) {
             emitted += n;
         }
     });
@@ -243,6 +246,8 @@ pub struct Sessions {
     current: Mutex<Current>,
     /// 每次打开时重置的系统解码组件状态；生产路径是进程内那一份。
     codecs: &'static CodecState,
+    /// 搜索索引线程：文件操作的提示也转给它（没有会话时照样转）。
+    index: Mutex<Option<crate::search::Handle>>,
 }
 
 impl Default for Sessions {
@@ -263,7 +268,13 @@ impl Sessions {
                 recursive: false,
             }),
             codecs,
+            index: Mutex::new(None),
         }
+    }
+
+    /// 接上索引线程：之后 [`Sessions::hint`] 同时转给它。
+    pub fn set_index(&self, h: crate::search::Handle) {
+        *self.index.lock().unwrap() = Some(h);
     }
 
     /// 记下见过的最大序号，不取消任何会话。
@@ -343,7 +354,11 @@ impl Sessions {
     }
 
     /// 把提示投给当前会话；没有会话或会话已结束时什么都不做。
+    /// 索引线程不看会话，有没有会话都转给它。
     pub fn hint(&self, hints: Vec<FsHint>) {
+        if let Some(ix) = self.index.lock().unwrap().as_ref() {
+            ix.hints(hints.clone());
+        }
         let cur = self.current.lock().unwrap();
         if let Some((_, tx)) = &cur.attached {
             // 会话线程已退出时发送失败，不是错误
@@ -361,12 +376,24 @@ mod tests {
 
     fn png(w: u32, h: u32) -> Vec<u8> {
         let data = vec![255u8; (w * h * 4) as usize];
-        encode_png_lossless(RgbaView { width: w, height: h, data: &data }, None).unwrap()
+        encode_png_lossless(
+            RgbaView {
+                width: w,
+                height: h,
+                data: &data,
+            },
+            None,
+        )
+        .unwrap()
     }
 
     /// 期望的根目录形式：非 Windows 上是规范路径（macOS 的临时目录在 /private/var 下）。
     fn canonical(p: &Path) -> PathBuf {
-        if cfg!(windows) { p.to_path_buf() } else { fs::canonicalize(p).unwrap() }
+        if cfg!(windows) {
+            p.to_path_buf()
+        } else {
+            fs::canonicalize(p).unwrap()
+        }
     }
 
     #[test]
@@ -375,7 +402,11 @@ mod tests {
         let dir = tmp.path();
         assert_eq!(
             resolve_open_target(dir, true).unwrap(),
-            OpenTarget { root: canonical(dir), recursive: true, focus_file: None }
+            OpenTarget {
+                root: canonical(dir),
+                recursive: true,
+                focus_file: None
+            }
         );
         assert!(!resolve_open_target(dir, false).unwrap().recursive);
     }
@@ -418,7 +449,11 @@ mod tests {
 
     #[test]
     fn root_display_name_falls_back_to_the_root_path() {
-        let target = OpenTarget { root: PathBuf::from("/"), recursive: false, focus_file: None };
+        let target = OpenTarget {
+            root: PathBuf::from("/"),
+            recursive: false,
+            focus_file: None,
+        };
         assert_eq!(root_display_name(Path::new("/"), &target), "/");
     }
 
@@ -429,17 +464,26 @@ mod tests {
         fs::write(dir.join("a.png"), png(4, 2)).unwrap();
         fs::write(dir.join("b.png"), png(1, 1)).unwrap();
         let registry = Registry::default();
-        let target = OpenTarget { root: dir.to_path_buf(), recursive: false, focus_file: None };
+        let target = OpenTarget {
+            root: dir.to_path_buf(),
+            recursive: false,
+            focus_file: None,
+        };
 
         let known = run(1, &target, &registry, &AtomicBool::new(false), &|_| {});
         assert_eq!(known.len(), 2);
         let a = dir.join("a.png");
         let (id, stamp) = known[&a];
-        assert_eq!(registry.path(crate::catalog::registry::FileId(id)), Some(a.clone()));
+        assert_eq!(
+            registry.path(crate::catalog::registry::FileId(id)),
+            Some(a.clone())
+        );
         assert_eq!(Some(stamp), crate::catalog::scan::stamp_of(&a));
 
         let cancel = AtomicBool::new(false);
-        let known = run(2, &target, &registry, &cancel, &|_| cancel.store(true, Ordering::Relaxed));
+        let known = run(2, &target, &registry, &cancel, &|_| {
+            cancel.store(true, Ordering::Relaxed)
+        });
         assert!(known.is_empty());
     }
 
@@ -466,7 +510,11 @@ mod tests {
 
         let registry = Registry::default();
         let events = Mutex::new(Vec::<CatalogEvent>::new());
-        let target = OpenTarget { root: dir.to_path_buf(), recursive: true, focus_file: None };
+        let target = OpenTarget {
+            root: dir.to_path_buf(),
+            recursive: true,
+            focus_file: None,
+        };
         run(9, &target, &registry, &AtomicBool::new(false), &|e| {
             events.lock().unwrap().push(e)
         });
@@ -476,9 +524,18 @@ mod tests {
             .iter()
             .position(|e| matches!(e, CatalogEvent::Done { .. }))
             .unwrap();
-        assert_eq!(events[done_at], CatalogEvent::Done { generation: 9, total: 3 });
         assert_eq!(
-            events.iter().filter(|e| matches!(e, CatalogEvent::Done { .. })).count(),
+            events[done_at],
+            CatalogEvent::Done {
+                generation: 9,
+                total: 3
+            }
+        );
+        assert_eq!(
+            events
+                .iter()
+                .filter(|e| matches!(e, CatalogEvent::Done { .. }))
+                .count(),
             1
         );
         for (i, e) in events.iter().enumerate() {
@@ -494,10 +551,15 @@ mod tests {
         let mut dims = vec![];
         for e in &events {
             match e {
-                CatalogEvent::Batch { generation, entries } => {
+                CatalogEvent::Batch {
+                    generation,
+                    entries,
+                } => {
                     assert_eq!(*generation, 9);
                     for en in entries {
-                        let abs = registry.path(crate::catalog::registry::FileId(en.id)).unwrap();
+                        let abs = registry
+                            .path(crate::catalog::registry::FileId(en.id))
+                            .unwrap();
                         assert_eq!(abs, dir.join(&en.rel_path));
                         rels.insert(en.rel_path.clone());
                     }
@@ -505,8 +567,14 @@ mod tests {
                 CatalogEvent::Dims { generation, items } => {
                     assert_eq!(*generation, 9);
                     for d in items {
-                        let abs = registry.path(crate::catalog::registry::FileId(d.id)).unwrap();
-                        dims.push((abs.file_name().unwrap().to_string_lossy().into_owned(), d.w.unwrap(), d.h.unwrap()));
+                        let abs = registry
+                            .path(crate::catalog::registry::FileId(d.id))
+                            .unwrap();
+                        dims.push((
+                            abs.file_name().unwrap().to_string_lossy().into_owned(),
+                            d.w.unwrap(),
+                            d.h.unwrap(),
+                        ));
                     }
                 }
                 CatalogEvent::Done { generation, .. } => assert_eq!(*generation, 9),
@@ -516,10 +584,17 @@ mod tests {
         }
         assert_eq!(
             rels,
-            BTreeSet::from(["a.png".to_string(), "子 目录/b.png".to_string(), "broken.png".to_string()])
+            BTreeSet::from([
+                "a.png".to_string(),
+                "子 目录/b.png".to_string(),
+                "broken.png".to_string()
+            ])
         );
         dims.sort();
-        assert_eq!(dims, vec![("a.png".to_string(), 4, 2), ("b.png".to_string(), 3, 5)]);
+        assert_eq!(
+            dims,
+            vec![("a.png".to_string(), 4, 2), ("b.png".to_string(), 3, 5)]
+        );
     }
 
     #[test]
@@ -530,10 +605,18 @@ mod tests {
         let t = tiff(&[(ORIENTATION, V::Short(6))], &[]);
         fs::write(dir.join("o6.jpg"), jpeg_with_exif(40, 20, &t)).unwrap();
         let events = Mutex::new(Vec::<CatalogEvent>::new());
-        let target = OpenTarget { root: dir.to_path_buf(), recursive: false, focus_file: None };
-        run(1, &target, &Registry::default(), &AtomicBool::new(false), &|e| {
-            events.lock().unwrap().push(e)
-        });
+        let target = OpenTarget {
+            root: dir.to_path_buf(),
+            recursive: false,
+            focus_file: None,
+        };
+        run(
+            1,
+            &target,
+            &Registry::default(),
+            &AtomicBool::new(false),
+            &|e| events.lock().unwrap().push(e),
+        );
         let dims: Vec<(u32, u32)> = events
             .into_inner()
             .unwrap()
@@ -558,7 +641,11 @@ mod tests {
         let registry = Registry::default();
         let cancel = AtomicBool::new(false);
         let events = Mutex::new(Vec::<CatalogEvent>::new());
-        let target = OpenTarget { root: dir.to_path_buf(), recursive: false, focus_file: None };
+        let target = OpenTarget {
+            root: dir.to_path_buf(),
+            recursive: false,
+            focus_file: None,
+        };
         run(1, &target, &registry, &cancel, &|e| {
             events.lock().unwrap().push(e);
             cancel.store(true, Ordering::Relaxed);
@@ -579,7 +666,11 @@ mod tests {
         let cancel = AtomicBool::new(false);
         let after_done_dims = Mutex::new(0usize);
         let done_seen = AtomicBool::new(false);
-        let target = OpenTarget { root: dir.to_path_buf(), recursive: false, focus_file: None };
+        let target = OpenTarget {
+            root: dir.to_path_buf(),
+            recursive: false,
+            focus_file: None,
+        };
         run(1, &target, &registry, &cancel, &|e| match e {
             CatalogEvent::Done { .. } => {
                 done_seen.store(true, Ordering::Relaxed);
@@ -596,8 +687,14 @@ mod tests {
     fn collect(dir: &Path) -> (Registry, Vec<CatalogEvent>) {
         let registry = Registry::default();
         let events = Mutex::new(Vec::<CatalogEvent>::new());
-        let target = OpenTarget { root: dir.to_path_buf(), recursive: false, focus_file: None };
-        run(1, &target, &registry, &AtomicBool::new(false), &|e| events.lock().unwrap().push(e));
+        let target = OpenTarget {
+            root: dir.to_path_buf(),
+            recursive: false,
+            focus_file: None,
+        };
+        run(1, &target, &registry, &AtomicBool::new(false), &|e| {
+            events.lock().unwrap().push(e)
+        });
         (registry, events.into_inner().unwrap())
     }
 
@@ -610,15 +707,31 @@ mod tests {
         }
         // 进度回调里睡一会儿再记录：没有锁时，先读到较小计数的线程会在这里被后到的线程超过，done 就会倒退
         let events = Mutex::new(Vec::<CatalogEvent>::new());
-        let target = OpenTarget { root: tmp.path().to_path_buf(), recursive: false, focus_file: None };
-        run(1, &target, &Registry::default(), &AtomicBool::new(false), &|e| {
-            if let CatalogEvent::MetaProgress { done, total, finished: false, .. } = &e {
-                // 计数越小睡得越久：没有锁时，后读到更大计数的线程会先记录
-                let steps = (total - done) / DIMS_BATCH;
-                std::thread::sleep(std::time::Duration::from_millis(3 * steps as u64));
-            }
-            events.lock().unwrap().push(e);
-        });
+        let target = OpenTarget {
+            root: tmp.path().to_path_buf(),
+            recursive: false,
+            focus_file: None,
+        };
+        run(
+            1,
+            &target,
+            &Registry::default(),
+            &AtomicBool::new(false),
+            &|e| {
+                if let CatalogEvent::MetaProgress {
+                    done,
+                    total,
+                    finished: false,
+                    ..
+                } = &e
+                {
+                    // 计数越小睡得越久：没有锁时，后读到更大计数的线程会先记录
+                    let steps = (total - done) / DIMS_BATCH;
+                    std::thread::sleep(std::time::Duration::from_millis(3 * steps as u64));
+                }
+                events.lock().unwrap().push(e);
+            },
+        );
         let events = events.into_inner().unwrap();
         let finished: Vec<usize> = events
             .iter()
@@ -626,16 +739,30 @@ mod tests {
             .filter(|(_, e)| matches!(e, CatalogEvent::MetaProgress { finished: true, .. }))
             .map(|(i, _)| i)
             .collect();
-        assert_eq!(finished, vec![events.len() - 1], "finished 恰一条且是最后一个事件");
+        assert_eq!(
+            finished,
+            vec![events.len() - 1],
+            "finished 恰一条且是最后一个事件"
+        );
         assert_eq!(
             events.last().unwrap(),
-            &CatalogEvent::MetaProgress { generation: 1, done: n, total: n, finished: true }
+            &CatalogEvent::MetaProgress {
+                generation: 1,
+                done: n,
+                total: n,
+                finished: true
+            }
         );
         let mut last = 0;
         let mut dims = 0;
         for e in &events {
             match e {
-                CatalogEvent::MetaProgress { done, total, finished, .. } => {
+                CatalogEvent::MetaProgress {
+                    done,
+                    total,
+                    finished,
+                    ..
+                } => {
                     assert_eq!(*total, n);
                     assert!(*done >= last, "done 单调不减");
                     last = *done;
@@ -649,7 +776,13 @@ mod tests {
         }
         assert_eq!(dims, n);
         assert!(
-            events.iter().any(|e| matches!(e, CatalogEvent::MetaProgress { finished: false, .. })),
+            events.iter().any(|e| matches!(
+                e,
+                CatalogEvent::MetaProgress {
+                    finished: false,
+                    ..
+                }
+            )),
             "整数倍时中途也应有进度"
         );
     }
@@ -658,10 +791,18 @@ mod tests {
     fn empty_dir_reports_finished_zero() {
         let tmp = tempfile::tempdir().unwrap();
         let (_, events) = collect(tmp.path());
-        let done_at = events.iter().position(|e| matches!(e, CatalogEvent::Done { .. })).unwrap();
+        let done_at = events
+            .iter()
+            .position(|e| matches!(e, CatalogEvent::Done { .. }))
+            .unwrap();
         assert_eq!(
             &events[done_at + 1..],
-            &[CatalogEvent::MetaProgress { generation: 1, done: 0, total: 0, finished: true }]
+            &[CatalogEvent::MetaProgress {
+                generation: 1,
+                done: 0,
+                total: 0,
+                finished: true
+            }]
         );
     }
 
@@ -673,7 +814,11 @@ mod tests {
         }
         let cancel = AtomicBool::new(false);
         let events = Mutex::new(Vec::<CatalogEvent>::new());
-        let target = OpenTarget { root: tmp.path().to_path_buf(), recursive: false, focus_file: None };
+        let target = OpenTarget {
+            root: tmp.path().to_path_buf(),
+            recursive: false,
+            focus_file: None,
+        };
         run(1, &target, &Registry::default(), &cancel, &|e| {
             if matches!(e, CatalogEvent::Dims { .. }) {
                 cancel.store(true, Ordering::Relaxed);
@@ -681,8 +826,16 @@ mod tests {
             events.lock().unwrap().push(e);
         });
         let events = events.into_inner().unwrap();
-        assert!(events.iter().any(|e| matches!(e, CatalogEvent::Dims { .. })));
-        assert!(!events.iter().any(|e| matches!(e, CatalogEvent::MetaProgress { finished: true, .. })));
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, CatalogEvent::Dims { .. }))
+        );
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, CatalogEvent::MetaProgress { finished: true, .. }))
+        );
     }
 
     #[test]
@@ -701,12 +854,22 @@ mod tests {
         }
         assert_eq!(items.len(), 1, "读不出的垃圾文件不出现在 Dims 里");
         let d = &items[0];
-        let abs = registry.path(crate::catalog::registry::FileId(d.id)).unwrap();
+        let abs = registry
+            .path(crate::catalog::registry::FileId(d.id))
+            .unwrap();
         assert_eq!(abs.file_name().unwrap(), "a.jpg");
-        assert_eq!((d.w, d.h, d.shot), (Some(40), Some(20), Some(1_793_714_709_000)));
+        assert_eq!(
+            (d.w, d.h, d.shot),
+            (Some(40), Some(20), Some(1_793_714_709_000))
+        );
         assert_eq!(
             events.last().unwrap(),
-            &CatalogEvent::MetaProgress { generation: 1, done: 2, total: 2, finished: true },
+            &CatalogEvent::MetaProgress {
+                generation: 1,
+                done: 2,
+                total: 2,
+                finished: true
+            },
             "垃圾文件也计入 done"
         );
     }
@@ -844,5 +1007,18 @@ mod tests {
         assert_eq!(received(&rx), 0);
         assert_eq!(received(&rx2), 1);
         assert_eq!(s.root(), Some(PathBuf::from("/r2")));
+    }
+
+    #[test]
+    fn hint_is_also_forwarded_to_the_index_even_without_a_session() {
+        use crate::catalog::reconcile::FsHint;
+        let (h, cap) = crate::search::Handle::capture();
+        let s = Sessions::default();
+        let hints = vec![FsHint::Touched(PathBuf::from("/lib/a.png"))];
+        s.hint(hints.clone()); // 还没接上索引：什么都不发
+        assert!(cap.hints().is_empty());
+        s.set_index(h);
+        s.hint(hints.clone());
+        assert_eq!(cap.hints(), vec![hints]);
     }
 }

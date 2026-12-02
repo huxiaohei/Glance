@@ -8,6 +8,7 @@ pub mod model;
 pub mod query;
 pub mod store;
 pub mod text;
+pub mod watch;
 pub mod worker;
 
 #[allow(unused_imports)]

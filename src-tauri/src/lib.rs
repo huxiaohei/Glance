@@ -10,7 +10,7 @@ mod dragout;
 pub mod edit;
 pub mod fileops;
 pub mod library;
-mod search;
+pub mod search;
 #[cfg(debug_assertions)]
 mod lab;
 #[cfg(target_os = "macos")]
@@ -111,6 +111,7 @@ pub fn run() {
             );
             search.set_output_dir(state::settings::batch_dir_name(&settings_now));
             let library_search = search.clone();
+            app.state::<Sessions>().set_index(search.clone());
             app.manage(search);
             let library = library::Handle::start(
                 config_dir.clone(),
