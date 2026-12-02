@@ -1,6 +1,8 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { useCatalog } from "../stores/catalog";
+import { toImageEntry } from "../lib/deriveList";
 import { useListView } from "../stores/listView";
+import { useSearch } from "../stores/search";
 import { getImageList } from "./useImageList";
 
 const w = (id: number) => ({ id, relPath: `${id}.png`, size: 1, mtimeMs: 1 });
@@ -104,5 +106,24 @@ describe("getImageList 的生效规则", () => {
     finish(1);
     expect(getImageList()).toBe(a);
     expect(getImageList().ids).toEqual([1, 2]);
+  });
+});
+
+describe("getImageList：原地过滤", () => {
+  it("只留结果集合内的图，换结果就换列表对象", () => {
+    useSearch.getState().reset();
+    useListView.setState(useListView.getInitialState(), true);
+    const entries = new Map([1, 2, 3].map((id) => [id, toImageEntry(w(id))] as const));
+    useCatalog.setState({ entries, listVersion: 100 });
+    expect(getImageList().ids).toEqual([1, 2, 3]);
+    useSearch.getState().setMode("inPlace");
+    useSearch.getState().setInPlace({ ids: new Set([2, 3]), score: new Map([[2, 0.1], [3, 0.9]]), pending: 0, offline: 0 });
+    useListView.getState().setSearchSort("relevance");
+    const filtered = getImageList();
+    expect(filtered.ids).toEqual([3, 2]);
+    expect(getImageList()).toBe(filtered);
+    useSearch.getState().setInPlace({ ids: new Set([2, 3]), score: new Map([[2, 0.9], [3, 0.1]]), pending: 0, offline: 0 });
+    expect(getImageList().ids).toEqual([2, 3]);
+    useSearch.getState().reset();
   });
 });

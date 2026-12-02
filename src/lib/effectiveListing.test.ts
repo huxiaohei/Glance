@@ -34,3 +34,13 @@ describe("needsShotTime", () => {
     expect(needsShotTime("name", "dir")).toBe(false);
   });
 });
+
+describe("effectiveListing：搜索专用的排序与分组", () => {
+  it.each([false, true])("相关度 / 相似度与不分组、按组不依赖拍摄时间（metaReady=%s）", (ready) => {
+    expect(effectiveListing({ sort: "relevance", groupBy: "none", fallbackSort: "size", metaReady: ready }))
+      .toEqual({ sort: "relevance", groupBy: "none" });
+    expect(effectiveListing({ sort: "similarity", groupBy: "dup", fallbackSort: "size", metaReady: ready }))
+      .toEqual({ sort: "similarity", groupBy: "dup" });
+    expect(needsShotTime("relevance", "none")).toBe(false);
+  });
+});

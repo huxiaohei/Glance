@@ -1,13 +1,19 @@
 import type { MouseEvent } from "react";
 import { t } from "../../i18n";
-import type { GroupBy } from "../../lib/deriveList";
+import type { ListGroupBy } from "../../lib/deriveList";
 import { formatDay } from "../../lib/shotTime";
 import { selectGroup } from "../../lib/selection";
 import { useGridCtx } from "../../stores/gridCtx";
 import { useListView } from "../../stores/listView";
 import { useSelection } from "../../stores/selection";
 
-interface Props { groupKey: string; groupBy: GroupBy; total: number; collapsed: boolean }
+interface Props { groupKey: string; groupBy: ListGroupBy; total: number; collapsed: boolean }
+
+function groupName(groupBy: ListGroupBy, key: string): string {
+  if (groupBy === "day") return formatDay(key);
+  if (groupBy === "dup") return key === "" ? t("grid.dupNone") : t("grid.dupGroup", { n: key });
+  return key === "" ? t("grid.rootGroup") : key;
+}
 
 function onSelectGroup(e: MouseEvent<HTMLButtonElement>, key: string): void {
   e.stopPropagation(); // 不触发标题的折叠
@@ -22,7 +28,7 @@ export default function GroupHeader({ groupKey, groupBy, total, collapsed }: Pro
       onClick={() => useListView.getState().toggleCollapsed(groupKey, groupBy)}
     >
       <span className="group-arrow" aria-hidden="true">▾</span>
-      <span className="group-name">{groupBy === "day" ? formatDay(groupKey) : groupKey === "" ? t("grid.rootGroup") : groupKey}</span>
+      <span className="group-name">{groupName(groupBy, groupKey)}</span>
       <button
         type="button"
         className="group-select"

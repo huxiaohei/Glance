@@ -72,3 +72,32 @@ it("resetForNewRoot 带 sort：一并设排序，fallbackSort 取该排序；是
   s.resetForNewRoot(true, "mtime");
   expect(useListView.getState()).toMatchObject({ sort: "mtime", fallbackSort: "mtime" });
 });
+
+it("搜索排序：进入时记下原排序，null 时恢复", () => {
+  const s = useListView.getState();
+  s.setSort("mtime");
+  s.setSearchSort("relevance");
+  expect(useListView.getState()).toMatchObject({ sort: "relevance", sortBeforeSearch: "mtime" });
+  s.setSearchSort("similarity");   // 换种搜索排序不覆盖原排序
+  expect(useListView.getState()).toMatchObject({ sort: "similarity", sortBeforeSearch: "mtime" });
+  s.setSearchSort(null);
+  expect(useListView.getState()).toMatchObject({ sort: "mtime", sortBeforeSearch: null });
+  s.setSearchSort(null);           // 没进入过，不动
+  expect(useListView.getState().sort).toBe("mtime");
+});
+
+it("搜索中用户自己改排序后，清空搜索不再覆盖", () => {
+  const s = useListView.getState();
+  s.setSearchSort("relevance");
+  s.setSort("size");
+  s.setSearchSort(null);
+  expect(useListView.getState().sort).toBe("size");
+});
+
+it("新目录不沿用搜索排序", () => {
+  const s = useListView.getState();
+  s.setSort("size");
+  s.setSearchSort("relevance");
+  s.resetForNewRoot(true);
+  expect(useListView.getState()).toMatchObject({ sort: "size", sortBeforeSearch: null });
+});

@@ -9,6 +9,8 @@ export const en: Record<MessageKey, string> = {
   "start.unpin": "Unpin",
   "start.remove": "Remove from List",
   "grid.scanning": "{n} found",
+  "grid.dupGroup": "Duplicate set {n}",
+  "grid.dupNone": "Ungrouped",
   "grid.count": "{n}",
   "grid.total": "{n} images",
   "status.watchFailed": "Can't watch this folder for changes. Press F5 to refresh.",

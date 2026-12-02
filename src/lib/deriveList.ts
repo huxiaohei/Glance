@@ -8,6 +8,8 @@ export interface ImageEntry {
   name: string;     // 文件名
   size: number; mtimeMs: number; width?: number; height?: number;
   shotMs?: number;  // 拍摄时间（墙上时间的毫秒数），读不到时缺省
+  score?: number;   // 搜索会话里的相关度 / 相似度，越大越靠前
+  dup?: number;     // 查重结果里的组号（从 1 起）
 }
 
 /** 宽高都已知且为正：尺寸可以显示。 */
@@ -22,6 +24,8 @@ export function toImageEntry(w: WireEntry): ImageEntry {
     dir: i < 0 ? "" : w.relPath.slice(0, i),
     name: i < 0 ? w.relPath : w.relPath.slice(i + 1),
     size: w.size, mtimeMs: w.mtimeMs,
+    ...(w.score !== undefined ? { score: w.score } : {}),
+    ...(w.dup !== undefined ? { dup: w.dup } : {}),
   };
 }
 
@@ -47,23 +51,33 @@ function sortPaths(paths: string[]): string[] {
   return [...paths].sort((a, b) => compareSegments(segs.get(a)!, segs.get(b)!));
 }
 
+/** 可持久化的排序（设置、最近目录与后端共用）。 */
 export type SortKey = "name" | "mtime" | "size" | "shotTime";
+/** 可持久化的分组方式（最近目录与后端共用）。 */
 export type GroupBy = "dir" | "day";
+/** 列表实际用的排序：多出只在搜索会话里有的两种，不进设置与最近目录。 */
+export type ListSortKey = SortKey | "relevance" | "similarity";
+/** 列表实际用的分组方式：多出只在搜索 / 查重会话里有的两种，不进最近目录。 */
+export type ListGroupBy = GroupBy | "none" | "dup";
+export const isScoreSort = (s: ListSortKey): s is "relevance" | "similarity" => s === "relevance" || s === "similarity";
+
 export interface ListOptions {
-  sort: SortKey;
+  sort: ListSortKey;
   includeSubdirs: boolean;
   dirFilter: string | null;            // 目录树选中的目录；null 表示“全部图片”
   collapsed: ReadonlySet<string>;      // 折叠的分组（组键）
-  groupBy: GroupBy;
+  groupBy: ListGroupBy;
+  filter?: ReadonlySet<FileId>;        // 原地过滤：只留集合内的条目
+  score?: ReadonlyMap<FileId, number>; // 原地过滤时的相关度；缺省取条目自带的 score
   offset?: OffsetFn;                   // 换算当地时间用的偏移，测试注入；缺省取本机
 }
-/** key：按目录时是目录路径（根目录为 ""），按天时是 "YYYY-MM-DD"。 */
+/** key：按目录时是目录路径（根目录为 ""），按天时是 "YYYY-MM-DD"，不分组是 ""，按组是组号字符串（没有组号的是 ""，排最后）。 */
 export interface Group { key: string; start: number; count: number; total: number }
-export interface ImageList { ids: FileId[]; groups: Group[]; groupBy: GroupBy }
+export interface ImageList { ids: FileId[]; groups: Group[]; groupBy: ListGroupBy }
 
 const byName = (a: ImageEntry, b: ImageEntry) => naturalCompare(a.name, b.name);
 
-function comparator(sort: Exclude<SortKey, "shotTime">): (a: ImageEntry, b: ImageEntry) => number {
+function comparator(sort: "name" | "mtime" | "size"): (a: ImageEntry, b: ImageEntry) => number {
   switch (sort) {
     case "name": return byName;
     case "mtime": return (a, b) => b.mtimeMs - a.mtimeMs || byName(a, b);
@@ -82,6 +96,7 @@ export function deriveList(entries: Iterable<ImageEntry>, opts: ListOptions): Im
   const prefix = base + "/";
   const scoped: ImageEntry[] = [];
   for (const e of entries) {
+    if (opts.filter && !opts.filter.has(e.id)) continue;
     const inScope = opts.includeSubdirs
       ? base === "" || e.dir === base || e.dir.startsWith(prefix)
       : e.dir === base;
@@ -94,8 +109,17 @@ export function deriveList(entries: Iterable<ImageEntry>, opts: ListOptions): Im
     const list = buckets.get(key);
     if (list) list.push(e); else buckets.set(key, [e]);
   };
+  const scoreOf = (e: ImageEntry) => opts.score?.get(e.id) ?? e.score ?? 0;
+  const scoreSort = isScoreSort(opts.sort);
   let keys: string[];
-  if (opts.groupBy === "day") {
+  if (opts.groupBy === "none") {
+    for (const e of scoped) add("", e);
+    keys = scoped.length > 0 ? [""] : [];
+  } else if (opts.groupBy === "dup") {
+    for (const e of scoped) add(e.dup === undefined ? "" : String(e.dup), e);
+    // 组号升序（数值比较），没有组号的排最后
+    keys = [...buckets.keys()].sort((a, b) => (a === "" ? Infinity : +a) - (b === "" ? Infinity : +b) || 0);
+  } else if (opts.groupBy === "day") {
     for (const e of scoped) {
       const w = wallMs(e, opts.offset);
       walls.set(e, w);
@@ -105,9 +129,19 @@ export function deriveList(entries: Iterable<ImageEntry>, opts: ListOptions): Im
   } else {
     for (const e of scoped) add(e.dir, e);
     keys = sortPaths([...buckets.keys()]);
+    if (scoreSort) {
+      // 组按组内最高分降序，同分保持目录顺序（sort 稳定）
+      const top = new Map<string, number>();
+      for (const [k, items] of buckets) top.set(k, Math.max(...items.map(scoreOf)));
+      keys.sort((a, b) => top.get(b)! - top.get(a)!);
+    }
   }
 
-  const cmp = opts.sort === "shotTime" ? null : comparator(opts.sort);
+  const pixels = (e: ImageEntry) => (e.width ?? 0) * (e.height ?? 0);
+  const cmp: ((a: ImageEntry, b: ImageEntry) => number) | null =
+    opts.groupBy === "dup" ? (a, b) => pixels(b) - pixels(a) || byName(a, b)
+    : scoreSort ? (a, b) => scoreOf(b) - scoreOf(a) || byName(a, b)
+    : opts.sort === "shotTime" ? null : comparator(opts.sort as "name" | "mtime" | "size");
   const ids: FileId[] = [];
   const groups: Group[] = [];
   for (const key of keys) {

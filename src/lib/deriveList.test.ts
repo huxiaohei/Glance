@@ -182,3 +182,54 @@ describe("deriveList 按天分组", () => {
     expect(deriveList(sample, base).groupBy).toBe("dir");
   });
 });
+
+describe("deriveList：搜索相关的过滤、排序与分组", () => {
+  const scored = (id: number, relPath: string, score?: number, dup?: number, w?: number, h?: number) =>
+    ({ ...toImageEntry({ id, relPath, size: 1, mtimeMs: 0, score, dup }), width: w, height: h });
+
+  it("toImageEntry 带上 score 与 dup", () => {
+    expect(toImageEntry({ id: 1, relPath: "a.png", size: 1, mtimeMs: 0, score: 0.5, dup: 3 })).toMatchObject({ score: 0.5, dup: 3 });
+    expect(toImageEntry({ id: 1, relPath: "a.png", size: 1, mtimeMs: 0 })).not.toHaveProperty("score");
+  });
+
+  it("filter 只留集合内的条目", () => {
+    expect(deriveList(sample, { ...base, filter: new Set([1, 5]) }).ids).toEqual([1, 5]);
+    expect(deriveList(sample, { ...base, filter: new Set() }).ids).toEqual([]);
+  });
+
+  it("相关度：分数降序，同分按文件名自然序；score 选项优先于条目自带的分数", () => {
+    const items = [scored(1, "b.png", 0.5), scored(2, "a.png", 0.5), scored(3, "c.png", 0.9)];
+    const opts = { ...base, sort: "relevance" as const, groupBy: "none" as const };
+    expect(deriveList(items, opts).ids).toEqual([3, 2, 1]);
+    expect(deriveList(items, { ...opts, score: new Map([[1, 1], [2, 0.1], [3, 0.2]]) }).ids).toEqual([1, 3, 2]);
+  });
+
+  it("相似度同样按分数降序", () => {
+    const items = [scored(1, "a.png", 0.2), scored(2, "b.png", 0.8)];
+    expect(deriveList(items, { ...base, sort: "similarity", groupBy: "none" }).ids).toEqual([2, 1]);
+  });
+
+  it("按目录分组且按分数排序时，组按组内最高分排", () => {
+    const items = [scored(1, "a/x.png", 0.3), scored(2, "b/y.png", 0.9), scored(3, "a/z.png", 0.5), scored(4, "b/w.png", 0.1)];
+    const out = deriveList(items, { ...base, sort: "relevance" });
+    expect(out.groups.map((g) => g.key)).toEqual(["b", "a"]);
+    expect(out.ids).toEqual([2, 4, 3, 1]);
+  });
+
+  it("none 只有一组，键为空串", () => {
+    const out = deriveList(sample, { ...base, groupBy: "none" });
+    expect(out.groupBy).toBe("none");
+    expect(out.groups).toEqual([{ key: "", start: 0, count: 6, total: 6 }]);
+    expect(out.ids).toEqual([2, 1, 6, 3, 5, 4]); // 整体按文件名排，不再按目录
+  });
+
+  it("dup：组号升序，组内按像素数降序", () => {
+    const items = [
+      scored(1, "a.png", undefined, 2, 10, 10), scored(2, "b.png", undefined, 1, 10, 10),
+      scored(3, "c.png", undefined, 1, 20, 20), scored(4, "d.png", undefined, 10, 5, 5), scored(5, "e.png", undefined, 2, 30, 30),
+    ];
+    const out = deriveList(items, { ...base, groupBy: "dup" });
+    expect(out.groups.map((g) => g.key)).toEqual(["1", "2", "10"]);
+    expect(out.ids).toEqual([3, 2, 5, 1, 4]);
+  });
+});

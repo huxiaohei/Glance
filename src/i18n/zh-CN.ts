@@ -7,6 +7,8 @@ export const zhCN = {
   "start.unpin": "取消固定",
   "start.remove": "从列表中移除",
   "grid.scanning": "已找到 {n} 张",
+  "grid.dupGroup": "重复组 {n}",
+  "grid.dupNone": "未分组",
   "grid.count": "{n} 张",
   "grid.total": "共 {n} 张",
   "status.watchFailed": "无法监听这个目录的变化，按 F5 刷新",

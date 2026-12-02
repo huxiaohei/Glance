@@ -1,6 +1,6 @@
 import type { FileId } from "../ipc/types";
 import type { BasketItem } from "./basket";
-import { deriveList, type DirNode, type GroupBy, type ImageEntry, type SortKey } from "./deriveList";
+import { deriveList, type DirNode, type ImageEntry, type ListGroupBy, type ListSortKey } from "./deriveList";
 import { naturalCompare } from "./naturalCompare";
 
 /** 添加面板的来源：当前文件夹、它的某个子目录（相对根），或用对话框选的其他文件夹（条目快照）。 */
@@ -34,7 +34,7 @@ export function panelOptions(
 /** 面板列出的图：root / dir 用网格生效的排序、分组与包含子目录派生（不折叠）；other 按文件名自然序。 */
 export function panelIds(
   entries: ReadonlyMap<FileId, ImageEntry>,
-  listing: { sort: SortKey; groupBy: GroupBy },
+  listing: { sort: ListSortKey; groupBy: ListGroupBy },
   includeSubdirs: boolean,
   source: PanelSource,
 ): FileId[] {

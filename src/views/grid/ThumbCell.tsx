@@ -2,7 +2,7 @@ import { memo, useState, type MouseEvent, type PointerEvent } from "react";
 import { showImageMenu } from "../../app/contextMenu";
 import { IS_MAC } from "../../app/keys";
 import { t } from "../../i18n";
-import type { GroupBy, ImageEntry } from "../../lib/deriveList";
+import type { ImageEntry, ListGroupBy } from "../../lib/deriveList";
 import { glanceUrl } from "../../lib/glanceUrl";
 import { middleEllipsis } from "../../lib/middleEllipsis";
 import { selectForContext, selectOnly, selectRange, toggle } from "../../lib/selection";
@@ -19,7 +19,7 @@ import { useThumbs } from "../../stores/thumbs";
 import UnavailableMark from "../common/UnavailableMark";
 import RenameInput from "../common/RenameInput";
 
-interface Props { entry: ImageEntry; cell: number; selected: boolean; focused: boolean; groupBy?: GroupBy }
+interface Props { entry: ImageEntry; cell: number; selected: boolean; focused: boolean; groupBy?: ListGroupBy }
 
 /**
  * 按下主键时选中：单击只选它，Mod + 单击切换，Shift + 单击从锚点连选。

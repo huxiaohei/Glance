@@ -1,3 +1,4 @@
+import { isScoreSort } from "../lib/deriveList";
 import { recentsNote, thumbsWant } from "../ipc/api";
 import { useCatalog } from "../stores/catalog";
 import { useListView } from "../stores/listView";
@@ -35,7 +36,10 @@ function currentNote(): Note | null {
   if (!root || scanning) return null;
   const view = topView();
   const last = view.kind === "single" ? view.id : useSelection.getState().focus;
-  const { sort, includeSubdirs, groupBy } = useListView.getState();
+  const { sort: listSort, includeSubdirs, groupBy: listGroup, sortBeforeSearch } = useListView.getState();
+  // 搜索专用的排序与分组不进最近目录
+  const sort = isScoreSort(listSort) ? (sortBeforeSearch ?? "name") : listSort;
+  const groupBy = listGroup === "none" || listGroup === "dup" ? "dir" : listGroup;
   return {
     generation: root.generation,
     count: entries.size,

@@ -1,7 +1,8 @@
-import { deriveList, type GroupBy, type ImageList, type ListOptions, type SortKey } from "../lib/deriveList";
+import { deriveList, type ImageList, type ListGroupBy, type ListOptions, type ListSortKey } from "../lib/deriveList";
 import { effectiveListing } from "../lib/effectiveListing";
 import { useCatalog } from "../stores/catalog";
 import { useListView } from "../stores/listView";
+import { useSearch } from "../stores/search";
 
 interface Key extends ListOptions { listVersion: number }
 const NO_COLLAPSED: ReadonlySet<string> = new Set();
@@ -9,10 +10,10 @@ let cached: { key: Key; list: ImageList } | null = null;
 
 const sameKey = (a: Key, b: Key) =>
   a.listVersion === b.listVersion && a.sort === b.sort && a.groupBy === b.groupBy && a.includeSubdirs === b.includeSubdirs &&
-  a.dirFilter === b.dirFilter && a.collapsed === b.collapsed;
+  a.dirFilter === b.dirFilter && a.collapsed === b.collapsed && a.filter === b.filter && a.score === b.score;
 
 /** 网格与面板实际使用的排序与分组：拍摄时间读完之前沿用原排序（见 effectiveListing）。 */
-export function getEffectiveListing(): { sort: SortKey; groupBy: GroupBy } {
+export function getEffectiveListing(): { sort: ListSortKey; groupBy: ListGroupBy } {
   const { sort, groupBy, fallbackSort } = useListView.getState();
   return effectiveListing({ sort, groupBy, fallbackSort, metaReady: useCatalog.getState().metaReady });
 }
@@ -24,9 +25,13 @@ export function getImageList(): ImageList {
   const { entries, listVersion } = useCatalog.getState();
   const { includeSubdirs, dirFilter, collapsed, collapsedFor } = useListView.getState();
   const { sort, groupBy } = getEffectiveListing();
+  // 原地过滤：结果对象每次换新（setInPlace），按引用比较即可
+  const { mode, inPlace } = useSearch.getState();
+  const filter = mode === "inPlace" && inPlace ? inPlace.ids : undefined;
+  const score = mode === "inPlace" && inPlace ? inPlace.score : undefined;
   // 折叠集合属于另一种分组时不生效（组键对不上）
   const key: Key = {
-    listVersion, sort, includeSubdirs, dirFilter, groupBy,
+    listVersion, sort, includeSubdirs, dirFilter, groupBy, filter, score,
     collapsed: collapsedFor === groupBy ? collapsed : NO_COLLAPSED,
   };
   if (!cached || !sameKey(cached.key, key)) {
@@ -46,5 +51,7 @@ export function useImageList(): ImageList {
   useListView((s) => s.dirFilter);
   useListView((s) => s.collapsed);
   useListView((s) => s.collapsedFor);
+  useSearch((s) => s.mode);
+  useSearch((s) => s.inPlace);
   return getImageList();
 }
