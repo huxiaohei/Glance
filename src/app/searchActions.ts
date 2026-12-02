@@ -9,6 +9,7 @@ import { useLibrary } from "../stores/library";
 import { useListView } from "../stores/listView";
 import { useSearch } from "../stores/search";
 import { useSelection } from "../stores/selection";
+import { DEFAULT_CLOSENESS, DEFAULT_MIN_SHARE, MAX_COLORS, writeColor } from "./colorCond";
 import { cancelDupRun, endDupRun, startDupRun } from "./dupRun";
 import { startDupToast } from "./dupToast";
 import { openDupSession, openFolder, openSearchSession } from "./openFolder";
@@ -338,6 +339,18 @@ function schedule(full: boolean) {
 export function applySimilar(similar: SimilarCond, scope: SearchScope): void {
   const s = useSearch.getState();
   s.setQuery(setCond({ ...s.query, scope }, { similar }));
+  s.openBar();
+}
+
+/**
+ * 详情面板点主色色块：以该色（适中、至少占 10%）加一个颜色条件，范围按默认。
+ * 颜色已满 3 个时换掉最后一个。只改查询，查询订阅负责搜索。
+ */
+export function applyColorHex(hex: string, scope: SearchScope): void {
+  const s = useSearch.getState();
+  s.setQuery({ ...s.query, scope });
+  const patch = { target: { hex }, closeness: DEFAULT_CLOSENESS, minShare: DEFAULT_MIN_SHARE };
+  if (writeColor(null, patch) === null) writeColor(MAX_COLORS - 1, patch);
   s.openBar();
 }
 

@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 import { act, fireEvent, render } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import css from "./single.css?raw";
 import App from "../../App";
-import { appVersion, basketRestore, clipboardCopyCoords, imageDetails, onOpenRequest, libraryList, libraryPoke, onLibraryEvent, takeOpenRequest, thumbsSubscribe, thumbsWant, updateCheck } from "../../ipc/api";
+import { appVersion, basketRestore, clipboardCopyCoords, imageDetails, searchFeatures, onOpenRequest, libraryList, libraryPoke, onLibraryEvent, takeOpenRequest, thumbsSubscribe, thumbsWant, updateCheck } from "../../ipc/api";
 import type { ImageDetails } from "../../ipc/types";
 import { setLanguage, t } from "../../i18n";
 import { useCatalog } from "../../stores/catalog";
@@ -334,5 +335,45 @@ describe("详细信息面板", () => {
       await act(async () => void fireEvent.click(btn(c, "Copy Coordinates")!));
       expect(useToast.getState().current?.text).toBe("Coordinates copied");
     });
+  });
+});
+
+describe("详细信息面板：主色与 AI 生图信息", () => {
+  it("组顺序：主色、AI 生图信息在文件之前，位置最后", async () => {
+    setLanguage("zh-CN");
+    vi.mocked(searchFeatures).mockResolvedValue({ colors: [{ hex: "#CC3344", share: 0.6 }], alphaShare: 0 });
+    vi.mocked(imageDetails).mockResolvedValue(
+      details({
+        ai: { tool: "webui", prompt: "a cat", negative: null },
+        gps: { coords: "1° N, 2° E", altitude: null },
+      }),
+    );
+    const c = setup();
+    press("i");
+    await flush();
+    const titles = [...panel(c)!.querySelectorAll(".details-title")].map((h) => h.textContent!);
+    const at = (name: string) => titles.findIndex((x) => x.includes(name));
+    const order = ["主色", "AI 生图信息", "文件", "图像", "拍摄信息", "位置"].map(at);
+    expect(order.every((i) => i >= 0)).toBe(true);
+    expect([...order].sort((a, b) => a - b)).toEqual(order);
+    setLanguage("system");
+  });
+
+  it("没有特征与 ai 时两组都不出现", async () => {
+    setLanguage("zh-CN");
+    vi.mocked(searchFeatures).mockResolvedValue(null);
+    vi.mocked(imageDetails).mockResolvedValue(details());
+    const c = setup();
+    press("i");
+    await flush();
+    const text = panel(c)!.textContent!;
+    expect(text).not.toContain("主色");
+    expect(text).not.toContain("AI 生图信息");
+    setLanguage("system");
+  });
+
+  it("面板宽 340 px，编辑与对比的 280 px 不动", () => {
+    const rule = /\.details-panel\s*\{[^}]*\}/.exec(css)![0];
+    expect(rule).toContain("width: 340px");
   });
 });

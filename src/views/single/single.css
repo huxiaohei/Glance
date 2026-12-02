@@ -341,7 +341,7 @@
 .details-panel {
   flex: none;
   box-sizing: border-box;
-  width: 280px;
+  width: 340px;
   overflow-y: auto;
   padding: var(--gap) calc(2 * var(--gap));
   background: var(--panel);
@@ -587,4 +587,68 @@
 }
 .source-link:hover {
   text-decoration: underline;
+}
+
+/* 详情面板的主色与 AI 生图信息组（V1.2-C） */
+.color-bar {
+  display: flex;
+  gap: 2px;
+  height: 28px;
+}
+.color-seg {
+  flex-basis: 0;
+  min-width: 8px;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  cursor: pointer;
+}
+.color-seg:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.color-pcts {
+  display: flex;
+  gap: 2px;
+  margin-top: 2px;
+  font-size: 11px;
+  color: var(--text-dim);
+}
+.color-pct {
+  flex-basis: 0;
+  min-width: 8px;
+  overflow: hidden;
+  text-align: center;
+  white-space: nowrap;
+}
+.ai-prompt {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+  user-select: text;
+}
+.ai-prompt.clamped {
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.ai-more {
+  margin-top: 2px;
+  padding: 0;
+  border: 0;
+  background: none;
+  font-size: 12px;
+  color: var(--accent);
+  cursor: pointer;
+}
+.ai-copy {
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: var(--accent);
+  cursor: pointer;
 }

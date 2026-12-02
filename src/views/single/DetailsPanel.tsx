@@ -10,6 +10,8 @@ import { copyCoords, showInMaps } from "../../app/gpsActions";
 import { useImageDetails } from "./useImageDetails";
 import AnnotGroup from "./AnnotGroup";
 import SourceGroup from "./SourceGroup";
+import ColorsGroup from "./ColorsGroup";
+import AiGroup from "./AiGroup";
 import { useAnnotFull, useInLibrary } from "./useAnnotFull";
 
 function Row({ label, children, selectable }: { label: string; children: ReactNode; selectable?: boolean }) {
@@ -55,7 +57,7 @@ function formatModified(ms: number): string {
   }
 }
 
-/** 右侧详细信息面板：标注、来源（有才出现）、文件、图像、拍摄信息、位置；缺失的项不显示。顺序按需求第 7 节。 */
+/** 右侧详细信息面板：标注、来源、主色、AI 生图信息（有才出现）、文件、图像、拍摄信息、位置；缺失的项不显示。顺序按需求第 7 节。 */
 export default function DetailsPanel({ id }: { id: FileId }) {
   const entry = useSingleEntry(id);
   const version = entry ? `${entry.mtimeMs}-${entry.size}` : "";
@@ -74,6 +76,8 @@ export default function DetailsPanel({ id }: { id: FileId }) {
     <aside className="details-panel" aria-label={t("details.title")}>
       <AnnotGroup id={id} full={full} />
       <SourceGroup id={id} source={full?.source ?? null} />
+      <ColorsGroup id={id} />
+      <AiGroup ai={details?.ai} />
       <Group title={t("details.group.file")}>
         {entry && <Row label={t("details.name")}>{entry.name}</Row>}
         {details && (
