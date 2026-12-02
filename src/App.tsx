@@ -6,6 +6,7 @@ import { registerFileCommands } from "./app/fileCommands";
 import { subscribeThumbs } from "./app/openFolder";
 import { startOpenRequests } from "./app/openRequests";
 import { startLibrarySync } from "./app/librarySync";
+import { startSearchSync } from "./app/searchSync";
 import { startPasteFollow } from "./app/pasteFollow";
 import { startRecentsSync } from "./app/recentsSync";
 import { startUpdateCheck } from "./app/updateCheck";
@@ -65,7 +66,10 @@ export default function App() {
     const stopPasteFollow = startPasteFollow();
     // 素材库与标注：取清单、订阅事件、窗口获得焦点时检查外部改动
     const stopLibrarySync = startLibrarySync();
+    // 搜索：订阅搜索事件、智能文件夹、当前文件夹原地过滤的重查
+    const stopSearchSync = startSearchSync();
     return () => {
+      stopSearchSync();
       stopLibrarySync();
       stopPasteFollow();
       stopBasketPersist();
