@@ -1,6 +1,7 @@
 //! 索引记录与内存索引。
 
 use super::mirror::AnnotLite;
+use super::pinyin;
 use super::text::fold;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -96,6 +97,10 @@ pub struct Folded {
     pub note_source: Vec<String>,
     pub hosts: Vec<String>,
     pub prompt: String,
+    /// 文件名（去扩展名）、目录名、各标签的拼音变体；不含汉字则为空。
+    pub pinyin_name: Vec<String>,
+    pub pinyin_dir: Vec<String>,
+    pub pinyin_tags: Vec<String>,
 }
 
 pub(super) fn host_of(url: &str) -> Option<String> {
@@ -104,6 +109,14 @@ pub(super) fn host_of(url: &str) -> Option<String> {
     let auth = auth.rsplit('@').next()?;
     let host = auth.split(':').next()?;
     (!host.is_empty()).then(|| fold(host))
+}
+
+/// 去掉最后一个扩展名（`.hidden` 这类点开头的名字原样返回）。
+fn stem_of(name: &str) -> &str {
+    match name.rsplit_once('.') {
+        Some((stem, _)) if !stem.is_empty() => stem,
+        _ => name,
+    }
 }
 
 fn build_folded(rel: &str, a: Option<&AnnotLite>, prompt: Option<&String>) -> Folded {
@@ -116,10 +129,13 @@ fn build_folded(rel: &str, a: Option<&AnnotLite>, prompt: Option<&String>) -> Fo
         name: fold(name),
         dir: fold(dir),
         prompt: prompt.map(|p| fold(p)).unwrap_or_default(),
+        pinyin_name: pinyin::variants(stem_of(name)),
+        pinyin_dir: pinyin::variants(dir),
         ..Default::default()
     };
     if let Some(a) = a {
         f.tags = a.tags.iter().map(|t| fold(t)).collect();
+        f.pinyin_tags = a.tags.iter().flat_map(|t| pinyin::variants(t)).collect();
         for s in [&a.note, &a.source_title, &a.source_page, &a.source_image]
             .into_iter()
             .flatten()
@@ -331,5 +347,26 @@ mod tests {
         assert_eq!(x.recs.len(), 1);
         assert_eq!(x.folded.len(), 1);
         assert!(x.folded[0].tags.is_empty() && x.folded[0].prompt.is_empty());
+    }
+
+    #[test]
+    fn folded_carries_pinyin_for_stem_dir_and_tags() {
+        let mut x = ix();
+        x.upsert(Rec::listed("角色/设计稿.PNG", 1, 1));
+        x.set_annot(
+            "角色/设计稿.PNG",
+            AnnotLite {
+                tags: vec!["赛博".into(), "ronin".into()],
+                ..Default::default()
+            },
+        );
+        let f = &x.folded[0];
+        assert!(f.pinyin_name.contains(&"sjg".to_string()));
+        assert!(!f.pinyin_name.iter().any(|v| v.contains("png")));
+        assert!(f.pinyin_dir.contains(&"js".to_string()));
+        assert!(f.pinyin_tags.contains(&"sb".to_string()));
+        assert!(Rec::listed("abc.png", 1, 1).rel == "abc.png");
+        x.upsert(Rec::listed("abc.png", 1, 1));
+        assert!(x.folded[1].pinyin_name.is_empty());
     }
 }

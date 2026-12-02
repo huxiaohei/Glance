@@ -52,7 +52,7 @@ impl Field {
     }
 }
 
-/// 待匹配的文字，各项都已 `fold`。拼音两项由后续任务填入。
+/// 待匹配的文字，各项都已 `fold`。拼音三项是对应字段的拼音变体（不含汉字则为空）。
 pub struct Haystack<'a> {
     pub name: &'a str,
     pub dir: &'a str,
@@ -60,26 +60,41 @@ pub struct Haystack<'a> {
     pub note_source: &'a [&'a str],
     pub prompt: &'a str,
     pub pinyin_name: &'a [String],
+    pub pinyin_dir: &'a [String],
     pub pinyin_tags: &'a [String],
+}
+
+/// 拼音命中的权重：所在字段的一半，向下取整，最少 1。
+fn half(f: Field) -> u32 {
+    (f.weight() / 2).max(1)
 }
 
 fn best_weight(term: &str, h: &Haystack) -> Option<u32> {
     let mut best: Option<u32> = None;
-    let mut hit = |f: Field| best = Some(best.map_or(f.weight(), |b| b.max(f.weight())));
-    if h.name.contains(term) || h.pinyin_name.iter().any(|p| p.contains(term)) {
-        hit(Field::Name);
+    let mut hit = |w: u32| best = Some(best.map_or(w, |b| b.max(w)));
+    // 纯 ASCII 字母且至少两个才走拼音，免得单个字母满屏命中。
+    let py = term.len() >= 2 && term.bytes().all(|b| b.is_ascii_alphabetic());
+    let py_hit = |list: &[String]| py && list.iter().any(|p| p.contains(term));
+    if h.name.contains(term) {
+        hit(Field::Name.weight());
+    } else if py_hit(h.pinyin_name) {
+        hit(half(Field::Name));
     }
-    if h.tags.iter().any(|t| t.contains(term)) || h.pinyin_tags.iter().any(|p| p.contains(term)) {
-        hit(Field::Tag);
+    if h.tags.iter().any(|t| t.contains(term)) {
+        hit(Field::Tag.weight());
+    } else if py_hit(h.pinyin_tags) {
+        hit(half(Field::Tag));
     }
     if h.dir.contains(term) {
-        hit(Field::Dir);
+        hit(Field::Dir.weight());
+    } else if py_hit(h.pinyin_dir) {
+        hit(half(Field::Dir));
     }
     if h.note_source.iter().any(|t| t.contains(term)) {
-        hit(Field::NoteSource);
+        hit(Field::NoteSource.weight());
     }
     if h.prompt.contains(term) {
-        hit(Field::Prompt);
+        hit(Field::Prompt.weight());
     }
     best
 }
@@ -116,8 +131,44 @@ mod tests {
             note_source: &[],
             prompt,
             pinyin_name: &[],
+            pinyin_dir: &[],
             pinyin_tags: &[],
         }
+    }
+
+    #[test]
+    fn pinyin_half_weight() {
+        let py = super::super::pinyin::variants("角色设计");
+        let tags = s(&["角色设计"]);
+        let h = Haystack {
+            name: "",
+            dir: "",
+            tags: &tags,
+            note_source: &[],
+            prompt: "",
+            pinyin_name: &[],
+            pinyin_dir: &[],
+            pinyin_tags: &py,
+        };
+        assert_eq!(score(&parse("jssj"), &h), Some(2));
+        assert_eq!(score(&parse("juesesheji"), &h), Some(2));
+        // 单字母不走拼音
+        assert_eq!(score(&parse("j"), &h), None);
+        // 含数字不走拼音
+        assert_eq!(score(&parse("js1"), &h), None);
+        // 名字的拼音是 4，目录的拼音至少 1
+        let hn = Haystack {
+            pinyin_name: &py,
+            pinyin_tags: &[],
+            ..h
+        };
+        assert_eq!(score(&parse("jssj"), &hn), Some(4));
+        let hd = Haystack {
+            pinyin_dir: &py,
+            pinyin_name: &[],
+            ..hn
+        };
+        assert_eq!(score(&parse("jssj"), &hd), Some(1));
     }
 
     #[test]
@@ -174,6 +225,7 @@ mod tests {
             note_source: &ns,
             prompt: "",
             pinyin_name: &[],
+            pinyin_dir: &[],
             pinyin_tags: &[],
         };
         assert_eq!(score(&parse("ronin"), &h), Some(3));

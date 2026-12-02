@@ -575,8 +575,9 @@ fn text_score(c: &Compiled, f: &Folded) -> Option<u32> {
             tags: &f.tags,
             note_source: &ns,
             prompt: &f.prompt,
-            pinyin_name: &[],
-            pinyin_tags: &[],
+            pinyin_name: &f.pinyin_name,
+            pinyin_dir: &f.pinyin_dir,
+            pinyin_tags: &f.pinyin_tags,
         },
     )
 }

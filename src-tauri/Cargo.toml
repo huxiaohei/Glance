@@ -35,6 +35,7 @@ notify-debouncer-full = "0.8.0"
 kamadak-exif = "0.6.2"
 tauri-plugin-clipboard-manager = "2.5.0"
 arboard = "3.7.0"
+pinyin = { version = "0.11.0", default-features = false, features = ["plain", "heteronym"] }
 tauri-plugin-opener = "2.7.3"
 tauri-plugin-window-state = "2"
 tauri-plugin-single-instance = "2.5.5"
