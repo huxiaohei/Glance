@@ -1,0 +1,1532 @@
+//! 索引线程 `glance-index` 与对外的 `Handle`（设计 5、6.4）。
+//!
+//! 索引线程持有各根（每个素材库一份）的 `Index`，收消息：库清单、聚焦、查询、写盘、重建，
+//! 以及列目录线程与工作线程交回的结果。它自己不读图片、不解码：读文件头与解小图都在
+//! `glance-index-N` 工作线程里，列目录在临时的 `glance-index-scan` 线程里。
+//!
+//! 队列分两段：全部根的元数据任务都做完（含在途的）才派特征任务；每段里聚焦的根排在前面。
+//! 记录 `Listed` →（元数据）`Meta` / `Unreadable` →（特征）`Featured` / `Unreadable`；
+//! 读不出的记录只有大小或修改时间变了才会重新入队。
+
+use super::build::{self, FeatOut, Gone, Job, JobOut, MetaOut};
+use super::events::{IndexStatus, SearchEvent};
+use super::model::{Index, Rec, RootKind, Stage};
+use super::query::{self, Clock, Hit, SIMILAR_LIMIT, SearchQuery, SimilarTarget};
+use super::store;
+use crate::catalog::registry::{FileId, Registry};
+use crate::catalog::scan::{self, stamp_of};
+use crate::decode::{Decoder, Gate};
+use crate::library::paths;
+use crate::state::settings::DEFAULT_BATCH_DIR;
+use crate::thumbs::ThumbCache;
+use std::cmp::Ordering;
+use std::collections::{BTreeSet, HashSet, VecDeque};
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::AtomicBool;
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+/// 有改动后多久写盘（从第一处改动算起，期间的改动并进同一次）。
+const SAVE_DELAY: Duration = Duration::from_secs(5);
+/// 进度事件的最小间隔。
+const PROGRESS_EVERY: Duration = Duration::from_millis(500);
+/// `Changed` 事件的防抖（从第一处改动算起）。
+const CHANGED_DELAY: Duration = Duration::from_millis(300);
+/// 没有待办的定时事时，收消息最多等这么久。
+const IDLE_WAIT: Duration = Duration::from_secs(3600);
+
+pub type Emit = Box<dyn Fn(SearchEvent) + Send + Sync>;
+
+/// 一个素材库：`uid`、根目录、是否在线（离线的不列目录、不建、查询时计入 `offline`）。
+#[derive(Clone, Debug, PartialEq)]
+pub struct LibRoot {
+    pub uid: String,
+    pub root: PathBuf,
+    pub online: bool,
+}
+
+/// 查询范围：每项是（根序号，目录前缀，排除的子树）。
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ResolvedScope {
+    pub roots: Vec<(usize, Option<String>, Vec<String>)>,
+}
+
+/// `similar`：相似查询的参照图（与 `query.similar` 要一致，见 `query::compile_with`）。
+pub struct QueryReq {
+    pub query: SearchQuery,
+    pub clock: Clock,
+    pub scope: ResolvedScope,
+    pub similar: Option<SimilarTarget>,
+}
+
+#[derive(Debug, Default, PartialEq)]
+pub struct QueryResp {
+    /// （文件，分数），已按相关度（相似时按距离）排好。
+    pub hits: Vec<(FileId, u32)>,
+    /// 范围里还没建到能判断这些条件的张数。
+    pub pending: u32,
+    /// 范围里离线的素材库数。
+    pub offline: u32,
+}
+
+type MetaFn = dyn Fn(&Path) -> Result<MetaOut, Gone> + Send + Sync;
+type FeatFn = dyn Fn(&Path) -> Result<FeatOut, Gone> + Send + Sync;
+
+/// 工作线程执行任务的方式；正式构建是 `build::run_meta` 与 `build::run_features`，测试可替换。
+pub(crate) struct Runner {
+    pub meta: Box<MetaFn>,
+    pub features: Box<FeatFn>,
+    /// 显示通道的闸门：工作线程取任务前等它空闲。
+    pub gate: &'static Gate,
+}
+
+enum Msg {
+    Libraries(Vec<LibRoot>),
+    Focus(Vec<PathBuf>),
+    OutputDir(String),
+    Flush(Sender<()>),
+    Rebuild,
+    Query(Box<QueryReq>, Sender<QueryResp>),
+    Status(Sender<IndexStatus>),
+    LibScope(Option<Vec<String>>, Sender<ResolvedScope>),
+    /// 列目录的结果：（相对路径，大小，修改时间）；根目录不在时为 `None`。
+    Listed {
+        slot: usize,
+        epoch: u64,
+        entries: Option<Vec<(String, u64, i64)>>,
+    },
+    Done {
+        epoch: u64,
+        meta: bool,
+        out: JobOut,
+    },
+    Quit,
+}
+
+/// 最后一个 `Handle` 离开时让索引线程写盘并退出（工作线程随之退出）。
+struct Life {
+    tx: Sender<Msg>,
+    _keep: Option<Box<dyn std::any::Any + Send + Sync>>,
+}
+
+impl Drop for Life {
+    fn drop(&mut self) {
+        let _ = self.tx.send(Msg::Quit);
+    }
+}
+
+/// 索引线程的入口；Tauri 托管它。
+#[derive(Clone)]
+pub struct Handle {
+    tx: Sender<Msg>,
+    _life: Arc<Life>,
+}
+
+impl Handle {
+    /// 起索引线程与 `clamp(核数 / 2, 2, 4)` 条工作线程。之后由 `libraries` 交来素材库清单才开始建。
+    pub fn start(
+        cache_dir: PathBuf,
+        registry: Arc<Registry>,
+        thumbs: ThumbCache,
+        emit: Emit,
+    ) -> Handle {
+        let runner = Runner {
+            meta: Box::new(build::run_meta),
+            features: Box::new(move |p| build::run_features(p, &thumbs, Decoder::SYSTEM)),
+            gate: Decoder::SYSTEM.gate,
+        };
+        let workers = std::thread::available_parallelism()
+            .map_or(2, |n| n.get() / 2)
+            .clamp(2, 4);
+        Self::start_with(cache_dir, registry, runner, workers, emit)
+    }
+
+    pub(crate) fn start_with(
+        cache_dir: PathBuf,
+        registry: Arc<Registry>,
+        runner: Runner,
+        workers: usize,
+        emit: Emit,
+    ) -> Handle {
+        Self::spawn(cache_dir, registry, runner, workers, emit, None)
+    }
+
+    fn spawn(
+        cache_dir: PathBuf,
+        registry: Arc<Registry>,
+        runner: Runner,
+        workers: usize,
+        emit: Emit,
+        keep: Option<Box<dyn std::any::Any + Send + Sync>>,
+    ) -> Handle {
+        let (tx, rx) = mpsc::channel();
+        let (jtx, jrx) = mpsc::channel::<(u64, Job)>();
+        let jrx = Arc::new(Mutex::new(jrx));
+        let runner = Arc::new(runner);
+        let mut spawned = 0;
+        for i in 1..=workers {
+            let (jrx, runner, tx) = (jrx.clone(), runner.clone(), tx.clone());
+            let ok = std::thread::Builder::new()
+                .name(format!("glance-index-{i}"))
+                .spawn(move || work(&runner, &jrx, &tx))
+                .is_ok();
+            spawned += usize::from(ok);
+        }
+        let ix = Indexer::new(
+            store::index_dir(&cache_dir),
+            registry,
+            emit,
+            tx.clone(),
+            jtx,
+            spawned,
+        );
+        // 起不来时收件口没人收：请求一律得到中性的结果。
+        let _ = std::thread::Builder::new()
+            .name("glance-index".into())
+            .spawn(move || ix.run(rx));
+        Handle {
+            tx: tx.clone(),
+            _life: Arc::new(Life { tx, _keep: keep }),
+        }
+    }
+
+    /// 测试用：真实的索引线程（临时缓存目录、新注册表、真实执行器），事件记进返回的列表。
+    #[cfg(test)]
+    pub(crate) fn recording() -> (Handle, Arc<Mutex<Vec<SearchEvent>>>) {
+        let dir = tempfile::tempdir().expect("临时目录");
+        let events: Arc<Mutex<Vec<SearchEvent>>> = Arc::default();
+        let ev = events.clone();
+        let thumbs = ThumbCache::new(dir.path().join("thumbs"));
+        let runner = Runner {
+            meta: Box::new(build::run_meta),
+            features: Box::new(move |p| build::run_features(p, &thumbs, Decoder::SYSTEM)),
+            gate: Decoder::SYSTEM.gate,
+        };
+        let h = Self::spawn(
+            dir.path().to_path_buf(),
+            Arc::new(Registry::default()),
+            runner,
+            2,
+            Box::new(move |e| ev.lock().unwrap().push(e)),
+            Some(Box::new(dir)),
+        );
+        (h, events)
+    }
+
+    fn send(&self, msg: Msg) {
+        let _ = self.tx.send(msg);
+    }
+
+    /// 发消息并等回信；线程已退出时返回 `fallback`。
+    fn ask<T>(&self, make: impl FnOnce(Sender<T>) -> Msg, fallback: T) -> T {
+        let (rtx, rrx) = mpsc::channel();
+        if self.tx.send(make(rtx)).is_err() {
+            return fallback;
+        }
+        rrx.recv().unwrap_or(fallback)
+    }
+
+    /// 全量的素材库清单。新的库读入索引文件并（在线时）列目录核对；不在清单里的从内存里拿掉。
+    pub fn libraries(&self, libs: Vec<LibRoot>) {
+        self.send(Msg::Libraries(libs));
+    }
+
+    /// 这些目录所在（或其下）的根的文件排到两段队列各自的前面。
+    pub fn focus(&self, roots: Vec<PathBuf>) {
+        self.send(Msg::Focus(roots));
+    }
+
+    /// 批量输出目录名（设置 `batchOutputDir`）：列目录时跳过任一级叫这个名字的目录，下一次列目录起生效。
+    pub fn set_output_dir(&self, name: String) {
+        self.send(Msg::OutputDir(name));
+    }
+
+    /// 立刻写出有改动的索引，最多等 `timeout`。
+    pub fn flush(&self, timeout: Duration) {
+        let (rtx, rrx) = mpsc::channel();
+        if self.tx.send(Msg::Flush(rtx)).is_ok() {
+            let _ = rrx.recv_timeout(timeout);
+        }
+    }
+
+    /// 清除并重建：删掉索引目录下的全部文件，各根从头建。
+    pub fn rebuild(&self) {
+        self.send(Msg::Rebuild);
+    }
+
+    pub fn query(&self, req: QueryReq) -> QueryResp {
+        self.ask(|r| Msg::Query(Box::new(req), r), QueryResp::default())
+    }
+
+    pub fn status(&self) -> IndexStatus {
+        self.ask(Msg::Status, IndexStatus::default())
+    }
+
+    /// 素材库的查询范围：`None` 为全部素材库（含离线的，查询时计入 `offline`），否则为这些 `uid`。
+    pub fn libs_scope(&self, uids: Option<Vec<String>>) -> ResolvedScope {
+        self.ask(|r| Msg::LibScope(uids, r), ResolvedScope::default())
+    }
+}
+
+/// 工作线程：取任务前让路给显示通道，执行时兜住 panic（只算这张读不出）。
+fn work(runner: &Runner, jobs: &Mutex<Receiver<(u64, Job)>>, tx: &Sender<Msg>) {
+    loop {
+        build::yield_to_display(runner.gate);
+        let next = jobs.lock().unwrap_or_else(|e| e.into_inner()).recv();
+        let Ok((epoch, job)) = next else {
+            return;
+        };
+        // 等任务期间显示通道可能忙起来了：动手前再看一次。
+        build::yield_to_display(runner.gate);
+        let (meta, out) = run_job(runner, job);
+        if tx.send(Msg::Done { epoch, meta, out }).is_err() {
+            return;
+        }
+    }
+}
+
+fn run_job(runner: &Runner, job: Job) -> (bool, JobOut) {
+    match job {
+        Job::Meta { root, rel, path } => {
+            let out = match catch_unwind(AssertUnwindSafe(|| (runner.meta)(&path))) {
+                Ok(Ok(m)) => JobOut::Meta {
+                    root,
+                    rel,
+                    rec: m.rec,
+                    prompt: m.prompt,
+                    camera: m.camera,
+                },
+                Ok(Err(Gone)) => JobOut::Gone { root, rel },
+                Err(_) => match stamp_of(&path) {
+                    Some(s) => {
+                        let mut rec = Rec::listed("", s.size, s.mtime_ms);
+                        rec.stage = Stage::Unreadable;
+                        JobOut::Meta {
+                            root,
+                            rel,
+                            rec,
+                            prompt: None,
+                            camera: None,
+                        }
+                    }
+                    None => JobOut::Gone { root, rel },
+                },
+            };
+            (true, out)
+        }
+        Job::Features { root, rel, path } => {
+            let f = match catch_unwind(AssertUnwindSafe(|| (runner.features)(&path))) {
+                Ok(Ok(f)) => f,
+                Ok(Err(Gone)) => return (false, JobOut::Gone { root, rel }),
+                Err(_) => match stamp_of(&path) {
+                    Some(s) => FeatOut {
+                        size: s.size,
+                        mtime_ms: s.mtime_ms,
+                        colors: Vec::new(),
+                        alpha_share: 0,
+                        hash: None,
+                        stage: Stage::Unreadable,
+                    },
+                    None => return (false, JobOut::Gone { root, rel }),
+                },
+            };
+            let out = JobOut::Features {
+                root,
+                rel,
+                size: f.size,
+                mtime_ms: f.mtime_ms,
+                colors: f.colors,
+                alpha_share: f.alpha_share,
+                hash: f.hash,
+                stage: f.stage,
+            };
+            (false, out)
+        }
+    }
+}
+
+/// `/` 分隔的相对路径接到根上。
+fn join_rel(root: &Path, rel: &str) -> PathBuf {
+    let mut p = root.to_path_buf();
+    p.extend(rel.split('/'));
+    p
+}
+
+/// `p` 相对 `root` 的 `/` 分隔写法；不在里面或名字不是 UTF-8 时为 `None`。
+fn rel_of(root: &Path, p: &Path) -> Option<String> {
+    let mut parts = Vec::new();
+    for c in p.strip_prefix(root).ok()?.components() {
+        match c {
+            Component::Normal(s) => parts.push(s.to_str()?),
+            _ => return None,
+        }
+    }
+    (!parts.is_empty()).then(|| parts.join("/"))
+}
+
+/// 相对路径的某一级目录是批量输出目录（不分大小写）。
+fn in_output(rel: &str, out_dir: &str) -> bool {
+    if out_dir.is_empty() {
+        return false;
+    }
+    let out = out_dir.to_lowercase();
+    let mut dirs: Vec<&str> = rel.split('/').collect();
+    dirs.pop();
+    dirs.iter().any(|d| d.to_lowercase() == out)
+}
+
+/// 整棵列一遍根目录（跳过规则同目录会话，另跳过批量输出目录）；根目录不在时为 `None`。
+fn list(root: &Path, out_dir: &str) -> Option<Vec<(String, u64, i64)>> {
+    if !root.is_dir() {
+        return None;
+    }
+    let mut out = Vec::new();
+    scan::scan(root, true, &AtomicBool::new(false), &mut |batch| {
+        for e in batch {
+            if let Some(rel) = rel_of(root, &e.path)
+                && !in_output(&rel, out_dir)
+            {
+                out.push((rel, e.size, e.mtime_ms));
+            }
+        }
+    });
+    Some(out)
+}
+
+/// 把各自已排好的几列合成一列：每次取各列队首里最靠前的，列内次序不变；`limit` 截断。
+fn merge_ranked<T>(
+    lists: Vec<Vec<T>>,
+    cmp: impl Fn(&T, &T) -> Ordering,
+    limit: Option<usize>,
+) -> Vec<T> {
+    let total: usize = lists.iter().map(Vec::len).sum();
+    let cap = limit.map_or(total, |l| l.min(total));
+    let mut lists: Vec<VecDeque<T>> = lists.into_iter().map(VecDeque::from).collect();
+    let mut out = Vec::with_capacity(cap);
+    while out.len() < cap {
+        let mut best: Option<usize> = None;
+        for i in 0..lists.len() {
+            let Some(x) = lists[i].front() else {
+                continue;
+            };
+            if best.is_none_or(|b| {
+                lists[b]
+                    .front()
+                    .is_some_and(|y| cmp(x, y) == Ordering::Less)
+            }) {
+                best = Some(i);
+            }
+        }
+        let Some(b) = best else {
+            break;
+        };
+        out.extend(lists[b].pop_front());
+    }
+    out
+}
+
+/// 一个根：索引与它的两段队列。
+struct Root {
+    ix: Index,
+    online: bool,
+    meta_q: VecDeque<String>,
+    feat_q: VecDeque<String>,
+    /// 在队列里的（队列里另有已作废的项，取出时按它判断）。
+    queued: HashSet<String>,
+    /// 已派给工作线程、结果未回的。
+    inflight: HashSet<String>,
+}
+
+impl Root {
+    fn new(ix: Index, online: bool) -> Root {
+        Root {
+            ix,
+            online,
+            meta_q: VecDeque::new(),
+            feat_q: VecDeque::new(),
+            queued: HashSet::new(),
+            inflight: HashSet::new(),
+        }
+    }
+
+    fn rec(&self, rel: &str) -> Option<&Rec> {
+        self.ix.by_rel.get(rel).map(|&i| &self.ix.recs[i as usize])
+    }
+
+    /// 按记录的阶段排进对应的队列；已在队列里或在途的不重复排。
+    fn enqueue(&mut self, rel: &str) {
+        if !self.online || self.queued.contains(rel) || self.inflight.contains(rel) {
+            return;
+        }
+        let q = match self.rec(rel).map(|r| r.stage) {
+            Some(Stage::Listed) => &mut self.meta_q,
+            Some(Stage::Meta) => &mut self.feat_q,
+            _ => return,
+        };
+        q.push_back(rel.to_string());
+        self.queued.insert(rel.to_string());
+    }
+
+    fn clear_queues(&mut self) {
+        self.meta_q.clear();
+        self.feat_q.clear();
+        self.queued.clear();
+    }
+
+    /// 取下一个任务（元数据段或特征段）。
+    fn pop(&mut self, slot: usize, meta: bool) -> Option<Job> {
+        if !self.online {
+            return None;
+        }
+        let want = if meta { Stage::Listed } else { Stage::Meta };
+        loop {
+            let rel = if meta {
+                self.meta_q.pop_front()?
+            } else {
+                self.feat_q.pop_front()?
+            };
+            if !self.queued.remove(&rel) || self.inflight.contains(&rel) {
+                continue;
+            }
+            if self.rec(&rel).map(|r| r.stage) != Some(want) {
+                // 排队期间阶段变了：按现在的阶段重排。
+                self.enqueue(&rel);
+                continue;
+            }
+            self.inflight.insert(rel.clone());
+            let path = join_rel(&self.ix.root, &rel);
+            return Some(if meta {
+                Job::Meta {
+                    root: slot,
+                    rel,
+                    path,
+                }
+            } else {
+                Job::Features {
+                    root: slot,
+                    rel,
+                    path,
+                }
+            });
+        }
+    }
+
+    /// 还没建完（只有路径或只有元数据）的张数；离线的根不算。
+    fn outstanding(&self) -> u32 {
+        if !self.online {
+            return 0;
+        }
+        self.ix
+            .recs
+            .iter()
+            .filter(|r| matches!(r.stage, Stage::Listed | Stage::Meta))
+            .count() as u32
+    }
+}
+
+/// 相机名换成字典序号（加一）；字典满了记 0。
+fn camera_id(ix: &mut Index, name: String) -> u16 {
+    if let Some(i) = ix.cameras.iter().position(|c| *c == name) {
+        return i as u16 + 1;
+    }
+    if ix.cameras.len() >= usize::from(u16::MAX) {
+        return 0;
+    }
+    ix.cameras.push(name);
+    ix.cameras.len() as u16
+}
+
+/// 索引线程的状态。
+struct Indexer {
+    dir: PathBuf,
+    registry: Arc<Registry>,
+    emit: Emit,
+    /// 交给列目录线程回信用。
+    tx: Sender<Msg>,
+    jobs: Sender<(u64, Job)>,
+    workers: usize,
+    /// 根的序号就是下标，拿掉的根留空位，序号不复用。
+    roots: Vec<Option<Root>>,
+    focus: Vec<PathBuf>,
+    out_dir: String,
+    /// 每次重建加一，之前派出的任务与列目录的结果作废。
+    epoch: u64,
+    inflight: usize,
+    meta_inflight: usize,
+    /// 这一轮建完的张数（发出 `done == total` 后清零）。
+    done: u32,
+    last_progress: Option<(u32, u32)>,
+    progress_at: Option<Instant>,
+    progress_due: bool,
+    save_at: Option<Instant>,
+    changed: BTreeSet<u32>,
+    changed_at: Option<Instant>,
+}
+
+impl Indexer {
+    fn new(
+        dir: PathBuf,
+        registry: Arc<Registry>,
+        emit: Emit,
+        tx: Sender<Msg>,
+        jobs: Sender<(u64, Job)>,
+        workers: usize,
+    ) -> Indexer {
+        Indexer {
+            dir,
+            registry,
+            emit,
+            tx,
+            jobs,
+            workers,
+            roots: Vec::new(),
+            focus: Vec::new(),
+            out_dir: DEFAULT_BATCH_DIR.to_string(),
+            epoch: 0,
+            inflight: 0,
+            meta_inflight: 0,
+            done: 0,
+            last_progress: None,
+            progress_at: None,
+            progress_due: false,
+            save_at: None,
+            changed: BTreeSet::new(),
+            changed_at: None,
+        }
+    }
+
+    fn run(mut self, rx: Receiver<Msg>) {
+        loop {
+            let wait = self
+                .next_deadline()
+                .map_or(IDLE_WAIT, |d| d.saturating_duration_since(Instant::now()));
+            match rx.recv_timeout(wait) {
+                Ok(Msg::Quit) | Err(RecvTimeoutError::Disconnected) => break,
+                Ok(msg) => self.handle(msg),
+                Err(RecvTimeoutError::Timeout) => {}
+            }
+            self.dispatch();
+            self.tick(Instant::now());
+        }
+        self.save_all();
+    }
+
+    fn handle(&mut self, msg: Msg) {
+        match msg {
+            Msg::Libraries(libs) => self.on_libraries(libs),
+            Msg::Focus(f) => self.focus = f,
+            Msg::OutputDir(n) => self.out_dir = n,
+            Msg::Flush(r) => {
+                self.save_all();
+                let _ = r.send(());
+            }
+            Msg::Rebuild => self.on_rebuild(),
+            Msg::Query(req, r) => {
+                let _ = r.send(self.query(*req));
+            }
+            Msg::Status(r) => {
+                let _ = r.send(self.status());
+            }
+            Msg::LibScope(uids, r) => {
+                let _ = r.send(self.lib_scope(uids));
+            }
+            Msg::Listed {
+                slot,
+                epoch,
+                entries,
+            } => self.on_listed(slot, epoch, entries),
+            Msg::Done { epoch, meta, out } => self.on_done(epoch, meta, out),
+            Msg::Quit => {}
+        }
+    }
+
+    fn root(&self, slot: usize) -> Option<&Root> {
+        self.roots.get(slot).and_then(Option::as_ref)
+    }
+
+    fn root_mut(&mut self, slot: usize) -> Option<&mut Root> {
+        self.roots.get_mut(slot).and_then(Option::as_mut)
+    }
+
+    fn mark_changed(&mut self, slot: usize) {
+        self.changed.insert(slot as u32);
+        self.changed_at
+            .get_or_insert_with(|| Instant::now() + CHANGED_DELAY);
+    }
+
+    fn lib_slot(&self, uid: &str) -> Option<usize> {
+        self.roots.iter().position(|r| {
+            r.as_ref()
+                .is_some_and(|r| matches!(&r.ix.kind, RootKind::Lib { uid: u } if u == uid))
+        })
+    }
+
+    fn on_libraries(&mut self, libs: Vec<LibRoot>) {
+        for slot in 0..self.roots.len() {
+            let gone = self.root(slot).is_some_and(|r| match &r.ix.kind {
+                RootKind::Lib { uid } => !libs.iter().any(|l| &l.uid == uid),
+                RootKind::Dir => false,
+            });
+            if gone {
+                // 索引文件留着：删文件是素材库移除时另发的事。
+                self.roots[slot] = None;
+                self.mark_changed(slot);
+            }
+        }
+        for lib in libs {
+            match self.lib_slot(&lib.uid) {
+                Some(slot) if self.root(slot).is_some_and(|r| r.ix.root == lib.root) => {
+                    let Some(r) = self.root_mut(slot) else {
+                        continue;
+                    };
+                    let was = std::mem::replace(&mut r.online, lib.online);
+                    if was == lib.online {
+                        continue;
+                    }
+                    if !lib.online {
+                        r.clear_queues();
+                    }
+                    self.mark_changed(slot);
+                    if lib.online {
+                        self.scan(slot);
+                    }
+                }
+                found => {
+                    if let Some(slot) = found {
+                        self.roots[slot] = None;
+                    }
+                    let kind = RootKind::Lib { uid: lib.uid };
+                    let ix = store::load(&self.dir, &kind, &lib.root)
+                        .unwrap_or_else(|| Index::new(lib.root.clone(), kind));
+                    self.roots.push(Some(Root::new(ix, lib.online)));
+                    let slot = self.roots.len() - 1;
+                    self.mark_changed(slot);
+                    if lib.online {
+                        self.scan(slot);
+                    }
+                }
+            }
+        }
+    }
+
+    /// 在后台线程里整棵列一遍，结果以 `Listed` 交回。
+    fn scan(&mut self, slot: usize) {
+        let Some(r) = self.root(slot) else {
+            return;
+        };
+        let root = r.ix.root.clone();
+        let (tx, epoch, out_dir) = (self.tx.clone(), self.epoch, self.out_dir.clone());
+        // 起不来就当这次没列：索引保持原样。
+        let _ = std::thread::Builder::new()
+            .name("glance-index-scan".into())
+            .spawn(move || {
+                let entries = list(&root, &out_dir);
+                let _ = tx.send(Msg::Listed {
+                    slot,
+                    epoch,
+                    entries,
+                });
+            });
+    }
+
+    /// 与索引比对：新文件与大小或修改时间变了的重置为 `Listed`，消失的删掉，未建完的入队。
+    fn on_listed(&mut self, slot: usize, epoch: u64, entries: Option<Vec<(String, u64, i64)>>) {
+        if epoch != self.epoch {
+            return;
+        }
+        let Some(r) = self.root_mut(slot) else {
+            return;
+        };
+        let Some(entries) = entries.filter(|_| r.online) else {
+            return;
+        };
+        let mut seen = HashSet::with_capacity(entries.len());
+        let mut touched = false;
+        for (rel, size, mtime_ms) in entries {
+            let same = r
+                .rec(&rel)
+                .is_some_and(|x| x.size == size && x.mtime_ms == mtime_ms);
+            if !same {
+                r.ix.upsert(Rec::listed(&rel, size, mtime_ms));
+                touched = true;
+            }
+            r.enqueue(&rel);
+            seen.insert(rel);
+        }
+        let gone: Vec<String> =
+            r.ix.recs
+                .iter()
+                .filter(|x| !seen.contains(&x.rel))
+                .map(|x| x.rel.clone())
+                .collect();
+        for rel in &gone {
+            r.ix.remove(rel);
+            r.queued.remove(rel);
+        }
+        if touched || !gone.is_empty() {
+            self.mark_changed(slot);
+        }
+        self.progress_due = true;
+    }
+
+    fn on_done(&mut self, epoch: u64, meta: bool, out: JobOut) {
+        self.inflight = self.inflight.saturating_sub(1);
+        if meta {
+            self.meta_inflight = self.meta_inflight.saturating_sub(1);
+        }
+        if epoch != self.epoch {
+            return;
+        }
+        self.progress_due = true;
+        let (slot, rel) = match &out {
+            JobOut::Meta { root, rel, .. }
+            | JobOut::Features { root, rel, .. }
+            | JobOut::Gone { root, rel } => (*root, rel.clone()),
+        };
+        let Some(r) = self.root_mut(slot) else {
+            return;
+        };
+        r.inflight.remove(&rel);
+        let mut finished = false;
+        let mut changed = false;
+        match out {
+            JobOut::Meta {
+                mut rec,
+                prompt,
+                camera,
+                ..
+            } => {
+                // 只收给当前这份文件的结果；派出后文件又变了就按新阶段重排。
+                let fits = r.rec(&rel).is_some_and(|x| {
+                    x.stage == Stage::Listed && x.size == rec.size && x.mtime_ms == rec.mtime_ms
+                });
+                if fits {
+                    rec.rel = rel.clone();
+                    rec.camera = camera.map_or(0, |c| camera_id(&mut r.ix, c));
+                    finished = rec.stage == Stage::Unreadable;
+                    r.ix.upsert(rec);
+                    r.ix.set_prompt(&rel, prompt);
+                    changed = true;
+                }
+            }
+            JobOut::Features {
+                size,
+                mtime_ms,
+                colors,
+                alpha_share,
+                hash,
+                stage,
+                ..
+            } => {
+                let cur = r
+                    .rec(&rel)
+                    .filter(|x| x.stage == Stage::Meta && x.size == size && x.mtime_ms == mtime_ms);
+                if let Some(x) = cur {
+                    let mut rec = x.clone();
+                    rec.colors = colors;
+                    rec.alpha_share = alpha_share;
+                    rec.hash = hash;
+                    rec.stage = stage;
+                    r.ix.upsert(rec);
+                    finished = true;
+                    changed = true;
+                }
+            }
+            JobOut::Gone { .. } => {
+                if let Some(st) = r.rec(&rel).map(|x| x.stage) {
+                    finished = matches!(st, Stage::Listed | Stage::Meta);
+                    r.ix.remove(&rel);
+                    changed = true;
+                }
+            }
+        }
+        r.enqueue(&rel);
+        if finished {
+            self.done += 1;
+        }
+        if changed {
+            self.mark_changed(slot);
+        }
+    }
+
+    /// 在线的根，聚焦的在前。
+    fn order(&self) -> Vec<usize> {
+        let focused = |r: &Root| {
+            self.focus
+                .iter()
+                .any(|f| paths::contains(&r.ix.root, f) || paths::contains(f, &r.ix.root))
+        };
+        let live = || {
+            self.roots
+                .iter()
+                .enumerate()
+                .filter_map(|(i, r)| r.as_ref().filter(|r| r.online).map(|r| (i, r)))
+        };
+        let mut out: Vec<usize> = live().filter(|(_, r)| focused(r)).map(|x| x.0).collect();
+        out.extend(live().filter(|(_, r)| !focused(r)).map(|x| x.0));
+        out
+    }
+
+    /// 先清空全部根的元数据段（含在途的），再派特征段。
+    fn next_job(&mut self) -> Option<(bool, Job)> {
+        let order = self.order();
+        for &slot in &order {
+            if let Some(job) = self.root_mut(slot).and_then(|r| r.pop(slot, true)) {
+                return Some((true, job));
+            }
+        }
+        if self.meta_inflight > 0 {
+            return None;
+        }
+        for &slot in &order {
+            if let Some(job) = self.root_mut(slot).and_then(|r| r.pop(slot, false)) {
+                return Some((false, job));
+            }
+        }
+        None
+    }
+
+    /// 在途任务至多与工作线程数相同，其余留在队列里，聚焦变化随时生效。
+    fn dispatch(&mut self) {
+        while self.inflight < self.workers {
+            let Some((meta, job)) = self.next_job() else {
+                break;
+            };
+            if self.jobs.send((self.epoch, job)).is_err() {
+                break;
+            }
+            self.inflight += 1;
+            if meta {
+                self.meta_inflight += 1;
+            }
+        }
+    }
+
+    fn next_deadline(&self) -> Option<Instant> {
+        let progress = self.progress_due.then(|| {
+            self.progress_at
+                .map_or_else(Instant::now, |t| t + PROGRESS_EVERY)
+        });
+        [self.save_at, self.changed_at, progress]
+            .into_iter()
+            .flatten()
+            .min()
+    }
+
+    fn tick(&mut self, now: Instant) {
+        if self.changed_at.is_some_and(|t| t <= now) {
+            self.changed_at = None;
+            let roots = std::mem::take(&mut self.changed).into_iter().collect();
+            (self.emit)(SearchEvent::Changed { roots });
+        }
+        if self.progress_due && self.progress_at.is_none_or(|t| t + PROGRESS_EVERY <= now) {
+            self.send_progress(now);
+        }
+        if self.save_at.is_none() && self.roots.iter().flatten().any(|r| r.ix.dirty) {
+            self.save_at = Some(now + SAVE_DELAY);
+        }
+        if self.save_at.is_some_and(|t| t <= now) {
+            self.save_all();
+        }
+    }
+
+    fn send_progress(&mut self, now: Instant) {
+        self.progress_due = false;
+        let outstanding: u32 = self.roots.iter().flatten().map(Root::outstanding).sum();
+        let (done, total) = (self.done, self.done + outstanding);
+        let finished = done == total;
+        // 一轮建完后 `done` 清零：`done > 0` 的完成总要发；没有新活的 0/0 不重复发。
+        let repeat = self.last_progress.is_some_and(|p| {
+            if finished {
+                done == 0 && p.0 == p.1
+            } else {
+                p == (done, total)
+            }
+        });
+        if !repeat {
+            (self.emit)(SearchEvent::Progress { done, total });
+            self.last_progress = Some((done, total));
+            self.progress_at = Some(now);
+            if finished {
+                (self.emit)(SearchEvent::IndexState(self.status()));
+            }
+        }
+        if finished {
+            self.done = 0;
+        }
+    }
+
+    fn save_all(&mut self) {
+        self.save_at = None;
+        // 缓存目录本身没了（被清掉）就不写，免得把它重新建出来。
+        if !self.dir.parent().is_some_and(Path::is_dir) {
+            return;
+        }
+        for r in self.roots.iter_mut().flatten() {
+            if r.ix.dirty && store::save(&self.dir, &r.ix).is_ok() {
+                r.ix.dirty = false;
+            }
+        }
+    }
+
+    fn on_rebuild(&mut self) {
+        self.epoch += 1;
+        self.done = 0;
+        self.save_at = None;
+        if let Ok(rd) = std::fs::read_dir(&self.dir) {
+            for e in rd.flatten() {
+                if e.file_type().is_ok_and(|t| t.is_file()) {
+                    let _ = std::fs::remove_file(e.path());
+                }
+            }
+        }
+        for slot in 0..self.roots.len() {
+            let Some(r) = self.root_mut(slot) else {
+                continue;
+            };
+            // 标注镜像不在索引文件里，换新索引时带过去。
+            let mut ix = Index::new(r.ix.root.clone(), r.ix.kind.clone());
+            for (k, a) in &r.ix.annots {
+                ix.set_annot(k, a.clone());
+            }
+            r.ix = ix;
+            r.clear_queues();
+            r.inflight.clear();
+            let online = r.online;
+            self.mark_changed(slot);
+            if online {
+                self.scan(slot);
+            }
+        }
+        self.progress_due = true;
+    }
+
+    fn query(&self, req: QueryReq) -> QueryResp {
+        let similar = req.similar.is_some();
+        let c = query::compile_with(&req.query, req.clock, req.similar);
+        let mut out = QueryResp::default();
+        let mut lists: Vec<Vec<(usize, Hit)>> = Vec::new();
+        for (slot, prefix, exclude) in &req.scope.roots {
+            let Some(r) = self.root(*slot) else {
+                continue;
+            };
+            if !r.online {
+                out.offline += 1;
+                continue;
+            }
+            let mut ev = query::eval_index(&r.ix, &c, prefix.as_deref(), exclude);
+            out.pending += ev.pending;
+            query::rank(&r.ix, &c, &mut ev.hits);
+            lists.push(ev.hits.into_iter().map(|h| (*slot, h)).collect());
+        }
+        // 各索引已各自排好；跨索引按分数、再按文件名合并，相似时合并后再截断。
+        let key = |x: &(usize, Hit)| {
+            let ix = &self.roots[x.0].as_ref().expect("查询期间根不变").ix;
+            let i = x.1.rel_idx as usize;
+            (&ix.folded[i].name, &ix.recs[i].rel)
+        };
+        let merged = merge_ranked(
+            lists,
+            |a, b| {
+                let ((na, ra), (nb, rb)) = (key(a), key(b));
+                b.1.score
+                    .cmp(&a.1.score)
+                    .then_with(|| query::natural_cmp(na, nb))
+                    .then_with(|| ra.cmp(rb))
+                    .then_with(|| a.0.cmp(&b.0))
+            },
+            similar.then_some(SIMILAR_LIMIT),
+        );
+        out.hits = merged
+            .into_iter()
+            .filter_map(|(slot, h)| {
+                let ix = &self.root(slot)?.ix;
+                let rel = &ix.recs[h.rel_idx as usize].rel;
+                Some((self.registry.register(&join_rel(&ix.root, rel)), h.score))
+            })
+            .collect();
+        out
+    }
+
+    fn status(&self) -> IndexStatus {
+        let (mut indexed, mut total) = (0u32, 0u32);
+        for r in self.roots.iter().flatten().filter(|r| r.online) {
+            for rec in &r.ix.recs {
+                total += 1;
+                if matches!(rec.stage, Stage::Featured | Stage::Unreadable) {
+                    indexed += 1;
+                }
+            }
+        }
+        let bytes = std::fs::read_dir(&self.dir)
+            .map(|rd| {
+                rd.flatten()
+                    .filter_map(|e| e.metadata().ok())
+                    .filter(|m| m.is_file())
+                    .map(|m| m.len())
+                    .sum()
+            })
+            .unwrap_or(0);
+        IndexStatus {
+            indexed,
+            total,
+            bytes,
+            unwatched: 0,
+        }
+    }
+
+    fn lib_scope(&self, uids: Option<Vec<String>>) -> ResolvedScope {
+        let roots = self
+            .roots
+            .iter()
+            .enumerate()
+            .filter_map(|(i, r)| {
+                let RootKind::Lib { uid } = &r.as_ref()?.ix.kind else {
+                    return None;
+                };
+                uids.as_ref()
+                    .is_none_or(|u| u.contains(uid))
+                    .then(|| (i, None, Vec::new()))
+            })
+            .collect();
+        ResolvedScope { roots }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::search::build::{run_features, run_meta};
+    use crate::search::query::{Clock, SearchQuery};
+    use crate::thumbs::ThumbCache;
+    use glance_imaging::testkit::color_blocks;
+    use serde_json::json;
+    use std::path::Path;
+    use std::sync::{Arc, Condvar, Mutex};
+    use std::time::{Duration, Instant};
+
+    /// 测试用的执行器：记下每个任务（`m:` 元数据、`f:` 特征，后跟文件名），特征任务可暂停。
+    struct Kit {
+        lib: tempfile::TempDir,
+        cache: tempfile::TempDir,
+        registry: Arc<Registry>,
+        log: Arc<Mutex<Vec<String>>>,
+        paused: Arc<(Mutex<bool>, Condvar)>,
+        panic_on: Arc<Mutex<Option<String>>>,
+    }
+
+    type Events = Arc<Mutex<Vec<SearchEvent>>>;
+
+    impl Kit {
+        fn new() -> Kit {
+            Kit {
+                lib: tempfile::tempdir().unwrap(),
+                cache: tempfile::tempdir().unwrap(),
+                registry: Arc::new(Registry::default()),
+                log: Arc::default(),
+                paused: Arc::new((Mutex::new(false), Condvar::new())),
+                panic_on: Arc::default(),
+            }
+        }
+
+        fn put(&self, rel: &str, rgb: [u8; 3], w: u32) {
+            let p = self.lib.path().join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            let png = color_blocks(w, 24, &[([rgb[0], rgb[1], rgb[2], 255], 1.0)]);
+            std::fs::write(p, png).unwrap();
+        }
+
+        fn runner(&self) -> Runner {
+            let name = |p: &Path| p.file_name().unwrap().to_string_lossy().into_owned();
+            let (log, panic_on) = (self.log.clone(), self.panic_on.clone());
+            let (log2, paused) = (self.log.clone(), self.paused.clone());
+            let thumbs = ThumbCache::new(self.cache.path().join("thumbs"));
+            Runner {
+                meta: Box::new(move |p| {
+                    log.lock().unwrap().push(format!("m:{}", name(p)));
+                    if panic_on.lock().unwrap().as_deref() == Some(name(p).as_str()) {
+                        panic!("测试里故意的 panic");
+                    }
+                    run_meta(p)
+                }),
+                features: Box::new(move |p| {
+                    log2.lock().unwrap().push(format!("f:{}", name(p)));
+                    let (m, cv) = &*paused;
+                    let mut g = m.lock().unwrap();
+                    while *g {
+                        g = cv.wait(g).unwrap();
+                    }
+                    drop(g);
+                    run_features(p, &thumbs, Decoder::SYSTEM)
+                }),
+                gate: Decoder::SYSTEM.gate,
+            }
+        }
+
+        fn pause(&self, on: bool) {
+            *self.paused.0.lock().unwrap() = on;
+            self.paused.1.notify_all();
+        }
+
+        fn start(&self) -> (Handle, Events) {
+            let events: Events = Arc::default();
+            let ev = events.clone();
+            let h = Handle::start_with(
+                self.cache.path().to_path_buf(),
+                self.registry.clone(),
+                self.runner(),
+                2,
+                Box::new(move |e| ev.lock().unwrap().push(e)),
+            );
+            (h, events)
+        }
+
+        fn libs(&self, online: bool) -> Vec<LibRoot> {
+            vec![LibRoot {
+                uid: "L1".into(),
+                root: self.lib.path().to_path_buf(),
+                online,
+            }]
+        }
+
+        fn log(&self) -> Vec<String> {
+            self.log.lock().unwrap().clone()
+        }
+
+        fn glix(&self) -> std::path::PathBuf {
+            store::index_dir(self.cache.path()).join("lib-L1.glix")
+        }
+    }
+
+    fn wait(what: &str, mut ok: impl FnMut() -> bool) {
+        let end = Instant::now() + Duration::from_secs(20);
+        while !ok() {
+            assert!(Instant::now() < end, "等不到：{what}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// 等到 `from` 之后出现一条 `done == total == n` 的进度。
+    fn wait_built(events: &Events, from: usize, n: u32) {
+        wait(&format!("进度 {n}/{n}"), || {
+            let g = events.lock().unwrap();
+            g[from.min(g.len())..].contains(&SearchEvent::Progress { done: n, total: n })
+        });
+    }
+
+    fn req(h: &Handle, q: serde_json::Value) -> QueryReq {
+        let mut v = json!({"text": "", "scope": {"kind": "all"}});
+        v.as_object_mut()
+            .unwrap()
+            .extend(q.as_object().unwrap().clone());
+        QueryReq {
+            query: serde_json::from_value::<SearchQuery>(v).unwrap(),
+            clock: Clock {
+                now_ms: 0,
+                tz_offset_min: 0,
+            },
+            scope: h.libs_scope(None),
+            similar: None,
+        }
+    }
+
+    fn names(k: &Kit, r: &QueryResp) -> Vec<String> {
+        let mut v: Vec<String> = r
+            .hits
+            .iter()
+            .map(|(id, _)| {
+                let p = k.registry.path(*id).unwrap();
+                p.strip_prefix(k.lib.path())
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace('\\', "/")
+            })
+            .collect();
+        v.sort();
+        v
+    }
+
+    fn two(k: &Kit) {
+        k.put("a_red.png", [255, 0, 0], 40);
+        k.put("sub/b_blue.png", [0, 0, 255], 30);
+    }
+
+    #[test]
+    fn builds_a_library_and_finds_by_name() {
+        let k = Kit::new();
+        two(&k);
+        let (h, ev) = k.start();
+        h.libraries(k.libs(true));
+        wait_built(&ev, 0, 2);
+        let r = h.query(req(&h, json!({"text": "red"})));
+        assert_eq!(names(&k, &r), vec!["a_red.png"]);
+        assert_eq!((r.pending, r.offline), (0, 0));
+        let r = h.query(req(&h, json!({"text": "blue"})));
+        assert_eq!(names(&k, &r), vec!["sub/b_blue.png"]);
+        let s = h.status();
+        assert_eq!((s.indexed, s.total), (2, 2));
+        let mut log = k.log();
+        log.sort();
+        assert_eq!(
+            log,
+            ["f:a_red.png", "f:b_blue.png", "m:a_red.png", "m:b_blue.png"]
+        );
+    }
+
+    #[test]
+    fn metadata_comes_before_features() {
+        let k = Kit::new();
+        for (i, rgb) in [[255, 0, 0], [0, 0, 255], [0, 200, 0], [250, 250, 0]]
+            .into_iter()
+            .enumerate()
+        {
+            k.put(&format!("d{i}/p{i}.png"), rgb, 20 + i as u32);
+        }
+        k.pause(true);
+        let (h, ev) = k.start();
+        h.libraries(k.libs(true));
+        wait("元数据都过完、特征开始", || {
+            let log = k.log();
+            log.iter().filter(|l| l.starts_with("m:")).count() == 4
+                && log.iter().any(|l| l.starts_with("f:"))
+        });
+        let log = k.log();
+        let first_f = log.iter().position(|l| l.starts_with("f:")).unwrap();
+        assert!(
+            log[first_f..].iter().all(|l| l.starts_with("f:")),
+            "{log:?}"
+        );
+        // 尺寸已可判；颜色条件算不命中、计入 pending。
+        let r = h.query(req(&h, json!({"size": {"short": [20, null]}})));
+        assert_eq!(
+            names(&k, &r),
+            vec!["d0/p0.png", "d1/p1.png", "d2/p2.png", "d3/p3.png"]
+        );
+        assert_eq!(r.pending, 0);
+        let red =
+            json!({"colors": [{"target": {"preset": "red"}, "closeness": 0.5, "minShare": 0.3}]});
+        let r = h.query(req(&h, red.clone()));
+        assert!(r.hits.is_empty());
+        assert_eq!(r.pending, 4);
+        k.pause(false);
+        wait_built(&ev, 0, 4);
+        let r = h.query(req(&h, red));
+        assert_eq!(names(&k, &r), vec!["d0/p0.png"]);
+        assert_eq!(r.pending, 0);
+    }
+
+    #[test]
+    fn restart_reads_the_index_and_dispatches_nothing() {
+        let k = Kit::new();
+        two(&k);
+        let (h, ev) = k.start();
+        h.libraries(k.libs(true));
+        wait_built(&ev, 0, 2);
+        h.flush(Duration::from_secs(5));
+        assert!(k.glix().is_file());
+        drop(h);
+        k.log.lock().unwrap().clear();
+        let (h, ev) = k.start();
+        h.libraries(k.libs(true));
+        wait("重启后的进度", || {
+            ev.lock()
+                .unwrap()
+                .iter()
+                .any(|e| matches!(e, SearchEvent::Progress { done, total } if done == total))
+        });
+        assert!(k.log().is_empty(), "{:?}", k.log());
+        let r = h.query(req(&h, json!({"text": "blue"})));
+        assert_eq!(names(&k, &r), vec!["sub/b_blue.png"]);
+    }
+
+    #[test]
+    fn rewritten_file_is_the_only_one_rebuilt_after_restart() {
+        let k = Kit::new();
+        two(&k);
+        let (h, ev) = k.start();
+        h.libraries(k.libs(true));
+        wait_built(&ev, 0, 2);
+        h.flush(Duration::from_secs(5));
+        drop(h);
+        k.log.lock().unwrap().clear();
+        k.put("a_red.png", [0, 255, 0], 64);
+        let (h, ev) = k.start();
+        h.libraries(k.libs(true));
+        wait_built(&ev, 0, 1);
+        assert_eq!(k.log(), ["m:a_red.png", "f:a_red.png"]);
+        let r = h.query(req(&h, json!({"size": {"long": [60, null]}})));
+        assert_eq!(names(&k, &r), vec!["a_red.png"]);
+    }
+
+    #[test]
+    fn broken_index_file_is_rebuilt_in_full() {
+        let k = Kit::new();
+        two(&k);
+        let (h, ev) = k.start();
+        h.libraries(k.libs(true));
+        wait_built(&ev, 0, 2);
+        h.flush(Duration::from_secs(5));
+        drop(h);
+        let mut b = std::fs::read(k.glix()).unwrap();
+        let mid = b.len() / 2;
+        b[mid] ^= 0xFF;
+        std::fs::write(k.glix(), b).unwrap();
+        k.log.lock().unwrap().clear();
+        let (h, ev) = k.start();
+        h.libraries(k.libs(true));
+        wait_built(&ev, 0, 2);
+        assert_eq!(k.log().len(), 4, "{:?}", k.log());
+        drop(h);
+    }
+
+    #[test]
+    fn rebuild_deletes_files_and_builds_again() {
+        let k = Kit::new();
+        two(&k);
+        let (h, ev) = k.start();
+        h.libraries(k.libs(true));
+        wait_built(&ev, 0, 2);
+        h.flush(Duration::from_secs(5));
+        assert!(k.glix().is_file());
+        let mark = ev.lock().unwrap().len();
+        h.rebuild();
+        // `status` 有回信：此前的 `rebuild` 已处理完。
+        h.status();
+        assert!(!k.glix().exists());
+        wait_built(&ev, mark, 2);
+        h.flush(Duration::from_secs(5));
+        assert!(k.glix().is_file());
+        assert_eq!(k.log().len(), 8, "{:?}", k.log());
+        let r = h.query(req(&h, json!({"text": "red"})));
+        assert_eq!(names(&k, &r), vec!["a_red.png"]);
+    }
+
+    #[test]
+    fn flush_writes_the_index_file() {
+        let k = Kit::new();
+        two(&k);
+        let (h, ev) = k.start();
+        h.libraries(k.libs(true));
+        wait_built(&ev, 0, 2);
+        assert!(!k.glix().exists(), "写盘有 5 秒防抖，不该这么快");
+        h.flush(Duration::from_secs(5));
+        assert!(k.glix().is_file());
+        assert!(h.status().bytes > 0);
+    }
+
+    #[test]
+    fn panicking_job_counts_as_unreadable_and_is_not_retried() {
+        let k = Kit::new();
+        two(&k);
+        *k.panic_on.lock().unwrap() = Some("a_red.png".into());
+        let (h, ev) = k.start();
+        h.libraries(k.libs(true));
+        wait_built(&ev, 0, 2);
+        // 读不出的图仍能按文件名找到；它没有特征任务。
+        let r = h.query(req(&h, json!({"text": "red"})));
+        assert_eq!(names(&k, &r), vec!["a_red.png"]);
+        assert!(!k.log().contains(&"f:a_red.png".to_string()));
+        h.flush(Duration::from_secs(5));
+        drop(h);
+        k.log.lock().unwrap().clear();
+        let (h, ev) = k.start();
+        h.libraries(k.libs(true));
+        wait("重启后的进度", || {
+            ev.lock()
+                .unwrap()
+                .iter()
+                .any(|e| matches!(e, SearchEvent::Progress { done, total } if done == total))
+        });
+        assert!(k.log().is_empty(), "{:?}", k.log());
+    }
+
+    #[test]
+    fn skips_hidden_dirs_and_the_batch_output_dir() {
+        let k = Kit::new();
+        two(&k);
+        k.put(".glance/x.png", [1, 2, 3], 8);
+        k.put("sub/_GLANCE_OUTPUT/y.png", [1, 2, 3], 8);
+        k.put("_glance_output/z.png", [1, 2, 3], 8);
+        let (h, ev) = k.start();
+        h.set_output_dir("_glance_output".into());
+        h.libraries(k.libs(true));
+        wait_built(&ev, 0, 2);
+        assert_eq!(h.status().total, 2);
+    }
+
+    #[test]
+    fn offline_library_is_not_scanned_and_is_counted() {
+        let k = Kit::new();
+        two(&k);
+        let (h, _ev) = k.start();
+        h.libraries(k.libs(false));
+        let r = h.query(req(&h, json!({"text": "red"})));
+        assert!(r.hits.is_empty());
+        assert_eq!(r.offline, 1);
+        assert!(k.log().is_empty());
+        assert_eq!(h.status().total, 0);
+    }
+
+    #[test]
+    fn focused_root_goes_first() {
+        let k = Kit::new();
+        let other = tempfile::tempdir().unwrap();
+        for i in 0..3 {
+            let p = other.path().join(format!("o{i}.png"));
+            std::fs::write(p, color_blocks(8, 8, &[([9, 9, 9, 255], 1.0)])).unwrap();
+        }
+        k.put("k0.png", [1, 1, 1], 8);
+        k.put("k1.png", [1, 1, 1], 8);
+        k.pause(true);
+        let (h, ev) = k.start();
+        let mut libs = vec![LibRoot {
+            uid: "L0".into(),
+            root: other.path().to_path_buf(),
+            online: true,
+        }];
+        libs.extend(k.libs(true));
+        h.libraries(libs);
+        // 两条工作线程都卡在特征任务上，余下 3 个在队列里。
+        wait("两个特征任务在途", || {
+            k.log().iter().filter(|l| l.starts_with("f:")).count() == 2
+        });
+        h.focus(vec![k.lib.path().join("sub")]);
+        h.status();
+        k.pause(false);
+        wait_built(&ev, 0, 5);
+        let log = k.log();
+        let rest: Vec<&String> = log.iter().filter(|l| l.starts_with("f:")).skip(2).collect();
+        let first_o = rest
+            .iter()
+            .position(|l| l.starts_with("f:o"))
+            .unwrap_or(rest.len());
+        assert!(
+            rest[first_o..].iter().all(|l| l.starts_with("f:o")),
+            "聚焦的库应排在前面：{log:?}"
+        );
+    }
+
+    #[test]
+    fn merge_keeps_each_list_order_and_truncates() {
+        // (分数, 名字, 列表内序号)：列表内的次序不因跨列表比较而打乱。
+        let a = vec![(9, "b", 0), (5, "z", 1), (5, "a", 2)];
+        let b = vec![(9, "a", 0), (5, "m", 1)];
+        let cmp =
+            |x: &(u32, &str, u32), y: &(u32, &str, u32)| y.0.cmp(&x.0).then_with(|| x.1.cmp(y.1));
+        let m = merge_ranked(vec![a.clone(), b.clone()], cmp, None);
+        assert_eq!(
+            m,
+            vec![
+                (9, "a", 0),
+                (9, "b", 0),
+                (5, "m", 1),
+                (5, "z", 1),
+                (5, "a", 2)
+            ]
+        );
+        let m = merge_ranked(vec![a, b], cmp, Some(3));
+        assert_eq!(m.len(), 3);
+    }
+}

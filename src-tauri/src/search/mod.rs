@@ -2,11 +2,14 @@
 #![allow(dead_code)]
 
 pub mod build;
+pub mod events;
 pub mod mirror;
 pub mod model;
 pub mod query;
 pub mod store;
 pub mod text;
+pub mod worker;
 
 #[allow(unused_imports)]
 pub use text::{fold, parse, score, Field, Haystack, Terms};
+pub use worker::Handle;

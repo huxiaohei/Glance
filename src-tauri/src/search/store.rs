@@ -20,18 +20,32 @@ pub fn index_dir(cache: &Path) -> PathBuf {
     cache.join("index")
 }
 
+/// `<前缀>-<BLAKE3 前 8 字节十六进制>.glix`。
+fn hashed_name(prefix: &str, text: &str) -> String {
+    let h = blake3::hash(text.as_bytes());
+    let mut s = format!("{prefix}-");
+    for b in &h.as_bytes()[..8] {
+        s.push_str(&format!("{b:02x}"));
+    }
+    s.push_str(".glix");
+    s
+}
+
+/// 库 uid 能直接进文件名：只含 `[A-Za-z0-9_-]`，1 到 64 个字符。
+fn plain_uid(uid: &str) -> bool {
+    (1..=64).contains(&uid.len())
+        && uid
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+/// 索引文件名。库 uid 来自可手改的 `libraries.json`：不是 [`plain_uid`] 的改用它的哈希，
+/// 免得文件落到索引目录之外。
 pub fn file_name(kind: &RootKind, root: &Path) -> String {
     match kind {
-        RootKind::Lib { uid } => format!("lib-{uid}.glix"),
-        RootKind::Dir => {
-            let h = blake3::hash(root.to_string_lossy().as_bytes());
-            let mut s = String::from("dir-");
-            for b in &h.as_bytes()[..8] {
-                s.push_str(&format!("{b:02x}"));
-            }
-            s.push_str(".glix");
-            s
-        }
+        RootKind::Lib { uid } if plain_uid(uid) => format!("lib-{uid}.glix"),
+        RootKind::Lib { uid } => hashed_name("lib", uid),
+        RootKind::Dir => hashed_name("dir", &root.to_string_lossy()),
     }
 }
 
@@ -581,6 +595,31 @@ mod tests {
         assert!(a.starts_with("dir-") && a.ends_with(".glix") && a.len() == 4 + 16 + 5);
         assert_ne!(a, file_name(&RootKind::Dir, Path::new("/x/z")));
         assert_eq!(index_dir(Path::new("/c")), PathBuf::from("/c/index"));
+    }
+
+    #[test]
+    fn library_uid_never_escapes_the_index_dir() {
+        let lib = |uid: &str| file_name(&RootKind::Lib { uid: uid.into() }, Path::new("/r"));
+        assert_eq!(lib("Ab_9-z"), "lib-Ab_9-z.glix");
+        assert_eq!(lib(&"a".repeat(64)), format!("lib-{}.glix", "a".repeat(64)));
+        for bad in ["../x", "a/b", "a\\b", "", "C:x", "点", &"a".repeat(65)] {
+            let n = lib(bad);
+            assert!(
+                n.starts_with("lib-") && n.ends_with(".glix") && n.len() == 4 + 16 + 5,
+                "{bad}: {n}"
+            );
+            assert!(n[4..20].bytes().all(|b| b.is_ascii_hexdigit()), "{n}");
+        }
+        assert_ne!(lib("../x"), lib("../y"));
+        // 写出与读回都落在索引目录里。
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path().join("index");
+        let kind = RootKind::Lib { uid: "../x".into() };
+        let ix = Index::new(PathBuf::from("/r"), kind.clone());
+        save(&dir, &ix).unwrap();
+        assert!(!d.path().join("x.glix").exists());
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        assert!(load(&dir, &kind, Path::new("/r")).is_some());
     }
 
     #[test]

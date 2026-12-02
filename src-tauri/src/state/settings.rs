@@ -205,7 +205,11 @@ pub fn settings_set(
     settings: Settings,
 ) -> Result<(), String> {
     let theme = settings.theme;
+    let out_dir = batch_dir_name(&settings);
     state.set(settings).map_err(|_| "saveFailed".to_string())?;
+    if let Some(search) = app.try_state::<crate::search::Handle>() {
+        search.set_output_dir(out_dir);
+    }
     apply_window_theme(&app, theme);
     Ok(())
 }

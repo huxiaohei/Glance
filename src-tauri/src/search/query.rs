@@ -680,7 +680,7 @@ pub fn eval_index(ix: &Index, c: &Compiled, dir_prefix: Option<&str>, exclude: &
 }
 
 /// 自然序比较：数字段按数值，其余按字节；入参应已规范化（`fold`），这里不分配。
-fn natural_cmp(a: &str, b: &str) -> Ordering {
+pub(super) fn natural_cmp(a: &str, b: &str) -> Ordering {
     let (mut x, mut y) = (a.as_bytes(), b.as_bytes());
     while let (Some(&p), Some(&q)) = (x.first(), y.first()) {
         if p.is_ascii_digit() && q.is_ascii_digit() {

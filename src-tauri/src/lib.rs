@@ -86,7 +86,8 @@ pub fn run() {
                 });
             app.manage(Thumbs::start(cache, registry.clone()));
             let settings = state::settings::SettingsState::load(&app.path().app_config_dir()?);
-            let theme = settings.get().theme;
+            let settings_now = settings.get();
+            let theme = settings_now.theme;
             let lang_is_zh = library::lang_is_zh(settings.get().language);
             app.manage(settings);
             // 素材库清单与标注在工作线程里读，不占主线程。
@@ -98,6 +99,18 @@ pub fn run() {
             let started_ms = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |d| d.as_millis() as i64);
+            // 索引线程：素材库清单由素材库线程交来后才开始建（窗口照常先显示）。
+            let search_emitter = app.handle().clone();
+            let search = search::Handle::start(
+                app.path().app_cache_dir()?,
+                registry.clone(),
+                ThumbCache::new(app.path().app_cache_dir()?.join("thumbs")),
+                Box::new(move |ev| {
+                    let _ = search_emitter.emit(search::events::EVENT, ev);
+                }),
+            );
+            search.set_output_dir(state::settings::batch_dir_name(&settings_now));
+            app.manage(search);
             let library = library::Handle::start(
                 config_dir.clone(),
                 app.path().home_dir()?,
@@ -302,11 +315,15 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
         .run(|_app, _event| {
-            if let tauri::RunEvent::Exit = _event
-                && let Some(library) = _app.try_state::<library::Handle>()
-            {
-                // 未写出的标注改动立刻写出，最多等 2 秒。
-                library.flush(std::time::Duration::from_secs(2));
+            if let tauri::RunEvent::Exit = _event {
+                if let Some(library) = _app.try_state::<library::Handle>() {
+                    // 未写出的标注改动立刻写出，最多等 2 秒。
+                    library.flush(std::time::Duration::from_secs(2));
+                }
+                if let Some(search) = _app.try_state::<search::Handle>() {
+                    // 索引尽力写一次，最多等 1 秒。
+                    search.flush(std::time::Duration::from_secs(1));
+                }
             }
             #[cfg(target_os = "macos")]
             {
