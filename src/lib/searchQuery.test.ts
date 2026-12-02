@@ -166,3 +166,31 @@ describe("clockNow", () => {
     vi.useRealTimers();
   });
 });
+
+describe("空状态不算条件（弹层会造出这些状态）", () => {
+  it("标签名单为空、时间两端都不限：没有胶囊、查询仍算空", () => {
+    const a = q({ tags: { names: [], mode: "all" } });
+    expect(chips(a)).toEqual([]);
+    expect(isEmpty(a)).toBe(true);
+    const b = q({ time: { field: "shot", from: null, to: null } });
+    expect(chips(b)).toEqual([]);
+    expect(isEmpty(b)).toBe(true);
+  });
+  it("setCond 把这两种空状态直接去掉", () => {
+    expect(setCond(q(), { tags: { names: [], mode: "any" } }).tags).toBeUndefined();
+    expect(setCond(q(), { time: { field: "mtime", from: null, to: null } }).time).toBeUndefined();
+    expect(setCond(q(), { tags: { none: true } }).tags).toEqual({ none: true });
+    expect(setCond(q(), { time: { field: "mtime", from: "2024-01-01", to: null } }).time).toBeDefined();
+    expect(setCond(q(), { time: { field: "mtime", preset: "7d" } }).time).toBeDefined();
+  });
+});
+
+describe("setCond 清掉条件里的空子项", () => {
+  it("尺寸的空范围、更多里的空范围与空名单不留下", () => {
+    expect(setCond(q(), { size: { short: [null, null], long: [null, 9] } }).size).toEqual({ long: [null, 9] });
+    expect(setCond(q(), { size: { short: [null, null] } }).size).toBeUndefined();
+    const m = setCond(q(), { more: { alpha: true, bytes: [null, null], cameras: [], domains: [] } }).more;
+    expect(m).toEqual({ alpha: true });
+    expect(setCond(q(), { more: { cameras: [] } }).more).toBeUndefined();
+  });
+});

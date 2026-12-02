@@ -18,6 +18,7 @@ import { useNav } from "../../stores/nav";
 import { useSelection } from "../../stores/selection";
 import Sidebar from "./Sidebar";
 import DragBadge from "./DragBadge";
+import FilterBar from "../search/FilterBar";
 import GridToolbar from "./GridToolbar";
 import GroupHeader from "./GroupHeader";
 import { registerGridCommands } from "./gridCommands";
@@ -242,6 +243,7 @@ export default function GridView({ hidden = false }: { hidden?: boolean }) {
   return (
     <div ref={viewRef} className={hidden ? "grid-view grid-hidden" : "grid-view"} inert={hidden}>
       <GridToolbar />
+      <FilterBar />
       <div className="grid-progress">{scanning && <div className="grid-progress-bar" />}</div>
       <div className="grid-body">
         <Sidebar nodes={tree} total={entries.size} />

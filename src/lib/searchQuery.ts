@@ -1,6 +1,6 @@
 import { t, type MessageKey } from "../i18n";
 import type {
-  Clock, MoreCond, Range, RootInfo, RootLib, SearchQuery, SearchScope, SizeCond, TimeCond,
+  Clock, MoreCond, Range, RootInfo, RootLib, SearchQuery, SearchScope, SizeCond, TagsCond, TimeCond,
 } from "../ipc/types";
 import { formatBytes } from "./formatBytes";
 import { PRESETS } from "./oklab";
@@ -27,6 +27,16 @@ function rangeOn<T>(r: Range<T> | undefined): boolean {
   return !!r && (r[0] !== null || r[1] !== null);
 }
 
+/** 名单为空的“标签”不是条件（弹层里取消勾选最后一个标签时会出现）。 */
+function tagsOn(c: TagsCond | undefined): boolean {
+  return !!c && ("none" in c || c.names.length > 0);
+}
+
+/** 两端都不限的日期范围不是条件。 */
+function timeOn(c: TimeCond | undefined): boolean {
+  return !!c && ("preset" in c || c.from !== null || c.to !== null);
+}
+
 function moreKeys(m: MoreCond): MoreKey[] {
   return MORE_KEYS.filter((k) => {
     const v = m[k];
@@ -40,14 +50,14 @@ function moreKeys(m: MoreCond): MoreKey[] {
 function activeKeys(q: SearchQuery): ChipKey[] {
   const keys: ChipKey[] = [];
   if (q.similar) keys.push("similar");
-  if (q.tags) keys.push("tags");
+  if (tagsOn(q.tags)) keys.push("tags");
   q.colors?.forEach((_, i) => keys.push(`color:${i}`));
   if (q.formats && q.formats.length > 0) keys.push("formats");
   if (rangeOn(q.size?.short)) keys.push("size.short");
   if (rangeOn(q.size?.long)) keys.push("size.long");
   if (q.orient) keys.push("orient");
   if (q.rating) keys.push("rating");
-  if (q.time) keys.push("time");
+  if (timeOn(q.time)) keys.push("time");
   if (q.more) keys.push(...moreKeys(q.more));
   return keys;
 }
@@ -129,8 +139,23 @@ export function setCond(q: SearchQuery, patch: Partial<SearchQuery>): SearchQuer
   const out: Record<string, unknown> = { ...q, ...patch };
   for (const k of Object.keys(out)) if (out[k] === undefined) delete out[k];
   const next = out as unknown as SearchQuery;
-  if (next.more && moreKeys(next.more).length === 0) delete next.more;
-  if (next.size && !rangeOn(next.size.short) && !rangeOn(next.size.long)) delete next.size;
+  if (next.more) {
+    const m = { ...next.more };
+    if (m.domains?.length === 0) delete m.domains;
+    if (m.cameras?.length === 0) delete m.cameras;
+    if (m.bytes && !rangeOn(m.bytes)) delete m.bytes;
+    next.more = moreKeys(m).length === 0 ? undefined : m;
+    if (!next.more) delete next.more;
+  }
+  if (next.size) {
+    const z = { ...next.size };
+    if (!rangeOn(z.short)) delete z.short;
+    if (!rangeOn(z.long)) delete z.long;
+    next.size = z.short || z.long ? z : undefined;
+    if (!next.size) delete next.size;
+  }
+  if (!tagsOn(next.tags)) delete next.tags;
+  if (!timeOn(next.time)) delete next.time;
   if (next.colors && next.colors.length === 0) delete next.colors;
   if (next.formats && next.formats.length === 0) delete next.formats;
   return next;

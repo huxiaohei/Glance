@@ -1,0 +1,176 @@
+/* 筛选条与条件弹层（V1.2-C）。胶囊用强调蓝；弹层用 --popover。 */
+.filter-bar {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--line);
+  font-size: 12px;
+}
+.filter-chips {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.filter-actions {
+  flex: none;
+  display: flex;
+  gap: 4px;
+}
+.filter-link {
+  height: 24px;
+  padding: 0 8px;
+  color: var(--text-dim);
+  background: transparent;
+  border: none;
+  border-radius: 6px;
+  font: inherit;
+}
+.filter-link:hover:not(:disabled) { color: var(--text); background: var(--panel); }
+.filter-link:disabled { opacity: 0.45; }
+
+.fchip {
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+  box-sizing: border-box;
+  border-radius: 12px;
+  font: inherit;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.fchip.off {
+  padding: 0 10px;
+  color: var(--text-dim);
+  background: transparent;
+  border: 1px dashed var(--line);
+  cursor: pointer;
+}
+.fchip.off:hover:not(:disabled) { color: var(--text); border-color: var(--text-dim); }
+.fchip.off:disabled { opacity: 0.45; cursor: default; }
+.fchip.on {
+  color: var(--on-accent);
+  background: var(--accent);
+}
+.fchip-main,
+.fchip-x {
+  height: 100%;
+  color: inherit;
+  background: transparent;
+  border: none;
+  font: inherit;
+  cursor: pointer;
+}
+.fchip-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 4px 0 10px;
+}
+.fchip-x { padding: 0 8px 0 2px; opacity: 0.8; }
+.fchip-x:hover { opacity: 1; }
+.fchip-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  border: 1px solid var(--on-accent);
+}
+
+.filter-popover {
+  position: fixed;
+  z-index: 90;
+  box-sizing: border-box;
+  min-width: 240px;
+  max-width: 320px;
+  padding: 14px;
+  color: var(--text);
+  background: var(--popover);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  box-shadow: var(--shadow);
+  font-size: 12px;
+}
+.fp-body { display: flex; flex-direction: column; gap: 10px; }
+.fp-list { display: flex; flex-direction: column; max-height: 220px; overflow-y: auto; }
+.fp-empty { padding: 8px 6px; color: var(--text-dim); }
+.fp-row { display: flex; align-items: center; gap: 8px; }
+.fp-label { flex: none; color: var(--text-dim); }
+.fp-note { color: var(--text-dim); }
+.fp-presets { display: flex; flex-wrap: wrap; gap: 6px; }
+.fp-btn {
+  height: 24px;
+  padding: 0 10px;
+  color: var(--text);
+  background: transparent;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  font: inherit;
+  cursor: pointer;
+}
+.fp-btn:hover { border-color: var(--text-dim); }
+.fp-btn.on { color: var(--on-accent); background: var(--accent); border-color: var(--accent); }
+.fp-range { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+.fp-range .filter-input { width: 70px; }
+
+.filter-input {
+  height: 24px;
+  box-sizing: border-box;
+  padding: 0 8px;
+  min-width: 0;
+  color: var(--text);
+  background: transparent;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  font: inherit;
+  font-size: 12px;
+}
+.filter-input:focus { outline: none; border-color: var(--accent); }
+.fp-search { width: 100%; }
+
+.frow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 26px;
+  padding: 0 6px;
+  color: var(--text);
+  background: transparent;
+  border: none;
+  border-radius: 6px;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.frow:hover:not(:disabled) { background: var(--panel); }
+.frow:disabled { opacity: 0.45; cursor: default; }
+.frow-check {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  line-height: 12px;
+  text-align: center;
+  font-size: 11px;
+  border: 1px solid var(--line);
+  border-radius: 3px;
+}
+.frow[aria-checked="true"] .frow-check { color: var(--on-accent); background: var(--accent); border-color: var(--accent); }
+.frow-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.frow-count { flex: none; color: var(--text-dim); }
+
+.segmented { display: inline-flex; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
+.seg {
+  height: 24px;
+  padding: 0 12px;
+  color: var(--text-dim);
+  background: transparent;
+  border: none;
+  font: inherit;
+  cursor: pointer;
+}
+.seg + .seg { border-left: 1px solid var(--line); }
+.seg.on { color: var(--on-accent); background: var(--accent); }
+
+.slider { width: 100%; accent-color: var(--accent); }
