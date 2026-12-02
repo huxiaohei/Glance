@@ -1667,6 +1667,7 @@ dependencies = [
  "clap",
  "glance-imaging",
  "image",
+ "kamadak-exif",
  "rand",
  "tempfile",
  "tiff",

@@ -35,6 +35,8 @@ pub enum Preset {
     Colors,
     /// V1.2-C 的相似图样张：20 张底图各带 5 个变体（JPG、缩小、裁边、提亮、水印）加 300 张干扰图。
     Similar,
+    /// V1.2-C 建索引计时样张：`--count`（默认 1000）张 4000×3000 的 JPEG，偶数号带 EXIF 缩略图、奇数号不带。
+    Photos,
 }
 
 #[derive(Parser)]
@@ -43,7 +45,7 @@ struct Cli {
     preset: Preset,
     #[arg(long)]
     out: PathBuf,
-    /// 数量；`many` 默认 300，`shots` 不给则造固定样张集合。
+    /// 数量；`many` 默认 300，`photos` 默认 1000，`shots` 不给则造固定样张集合。
     #[arg(long)]
     count: Option<usize>,
 }
@@ -60,6 +62,7 @@ pub fn generate(preset: Preset, out: &Path, count: usize) -> Result<Vec<PathBuf>
         Preset::Gps => gps(out),
         Preset::Colors => colors(out),
         Preset::Similar => similar(out),
+        Preset::Photos => photos(out, count, PHOTO_W, PHOTO_H),
     }
 }
 
@@ -782,6 +785,146 @@ fn similar(out: &Path) -> Result<Vec<PathBuf>> {
     Ok(files)
 }
 
+const PHOTO_W: u32 = 4000;
+const PHOTO_H: u32 = 3000;
+const PHOTO_THUMB_W: u32 = 160;
+const PHOTO_THUMB_H: u32 = 120;
+
+/// 照片样张：低频彩色纹理叠逐像素噪声（让 JPEG 的体积与解码量接近真实照片），质量 90。
+/// 每张都带 EXIF（相机名与拍摄时间）；偶数号另在 IFD1 里带一张 160×120 的 JPEG 缩略图。
+/// 多线程生成，文件名 `IMG_NNNN.jpg`。
+fn photos(out: &Path, count: usize, w: u32, h: u32) -> Result<Vec<PathBuf>> {
+    let files: Vec<PathBuf> = (0..count)
+        .map(|n| out.join(format!("IMG_{n:04}.jpg")))
+        .collect();
+    let threads = std::thread::available_parallelism()
+        .map_or(4, |n| n.get())
+        .min(count.max(1));
+    std::thread::scope(|s| -> Result<()> {
+        let handles: Vec<_> = (0..threads)
+            .map(|t| {
+                let files = &files;
+                s.spawn(move || -> Result<()> {
+                    for n in (t..count).step_by(threads) {
+                        fs::write(&files[n], photo_jpg(n as u64, w, h, n % 2 == 0)?)?;
+                    }
+                    Ok(())
+                })
+            })
+            .collect();
+        for h in handles {
+            h.join().expect("生成线程 panic")?;
+        }
+        Ok(())
+    })?;
+    Ok(files)
+}
+
+fn photo_jpg(n: u64, w: u32, h: u32, with_thumb: bool) -> Result<Vec<u8>> {
+    let rgba =
+        glance_imaging::testkit::texture(n.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0x5EED, w, h);
+    let mut rng = n.wrapping_add(1).wrapping_mul(0xD6E8_FEB8_6659_FD93);
+    let mut rgb = Vec::with_capacity((w * h * 3) as usize);
+    for px in rgba.chunks_exact(4) {
+        // xorshift64：每像素一个随机数，三通道各取 4 位作 ±8 的噪声
+        rng ^= rng << 13;
+        rng ^= rng >> 7;
+        rng ^= rng << 17;
+        for (c, v) in px[..3].iter().enumerate() {
+            let noise = ((rng >> (c * 4)) & 15) as i32 - 8;
+            rgb.push((i32::from(*v) + noise).clamp(0, 255) as u8);
+        }
+    }
+    let thumb = if with_thumb {
+        Some(photo_thumb(&rgb, w, h)?)
+    } else {
+        None
+    };
+    let exif = photo_exif(n, thumb.as_deref());
+    let mut bytes = Vec::new();
+    let mut encoder = JpegEncoder::new_with_quality(&mut bytes, 90);
+    encoder.set_exif_metadata(exif)?;
+    encoder.write_image(&rgb, w, h, ExtendedColorType::Rgb8)?;
+    Ok(bytes)
+}
+
+/// 最近邻缩成 160×120 的 JPEG（质量 75）。
+fn photo_thumb(rgb: &[u8], w: u32, h: u32) -> Result<Vec<u8>> {
+    let (tw, th) = (PHOTO_THUMB_W, PHOTO_THUMB_H);
+    let mut small = Vec::with_capacity((tw * th * 3) as usize);
+    for y in 0..th {
+        for x in 0..tw {
+            let (sx, sy) = (x * w / tw, y * h / th);
+            let at = ((sy * w + sx) * 3) as usize;
+            small.extend_from_slice(&rgb[at..at + 3]);
+        }
+    }
+    let mut out = Vec::new();
+    JpegEncoder::new_with_quality(&mut out, 75).write_image(
+        &small,
+        tw,
+        th,
+        ExtendedColorType::Rgb8,
+    )?;
+    Ok(out)
+}
+
+/// 大端 TIFF：IFD0（Make、Model、Exif IFD 指针）→ Exif IFD（DateTimeOriginal）；
+/// 有缩略图时 IFD0 的下一个 IFD 是 IFD1（Compression = 6、JPEGInterchangeFormat 与长度），缩略图字节放在最后。
+fn photo_exif(n: u64, thumb: Option<&[u8]>) -> Vec<u8> {
+    fn ascii(s: &str) -> Vec<u8> {
+        let mut v = s.as_bytes().to_vec();
+        v.push(0);
+        if v.len() % 2 == 1 {
+            v.push(0);
+        }
+        v
+    }
+    fn entry(out: &mut Vec<u8>, tag: u16, ty: u16, count: u32, value: [u8; 4]) {
+        out.extend(tag.to_be_bytes());
+        out.extend(ty.to_be_bytes());
+        out.extend(count.to_be_bytes());
+        out.extend(value);
+    }
+    let make = ascii("Glance");
+    let model = ascii("Fixture Cam");
+    let time = exif_time_from(n * 60);
+    let time = ascii(&time);
+    let ifd0_at = 8u32;
+    let ifd0_len = 2 + 3 * 12 + 4;
+    let make_at = ifd0_at + ifd0_len;
+    let model_at = make_at + make.len() as u32;
+    let exif_at = model_at + model.len() as u32;
+    let exif_len = 2 + 12 + 4;
+    let time_at = exif_at + exif_len;
+    let ifd1_at = time_at + time.len() as u32;
+    let ifd1_len = 2 + 3 * 12 + 4;
+    let thumb_at = ifd1_at + ifd1_len;
+
+    let mut t = b"MM\0\x2a\0\0\0\x08".to_vec();
+    t.extend(3u16.to_be_bytes());
+    entry(&mut t, 0x010F, 2, 7, make_at.to_be_bytes());
+    entry(&mut t, 0x0110, 2, 12, model_at.to_be_bytes());
+    entry(&mut t, 0x8769, 4, 1, exif_at.to_be_bytes());
+    let next = if thumb.is_some() { ifd1_at } else { 0 };
+    t.extend(next.to_be_bytes());
+    t.extend(&make);
+    t.extend(&model);
+    t.extend(1u16.to_be_bytes());
+    entry(&mut t, 0x9003, 2, 20, time_at.to_be_bytes());
+    t.extend(0u32.to_be_bytes());
+    t.extend(&time);
+    if let Some(thumb) = thumb {
+        t.extend(3u16.to_be_bytes());
+        entry(&mut t, 0x0103, 3, 1, [0, 6, 0, 0]);
+        entry(&mut t, 0x0201, 4, 1, thumb_at.to_be_bytes());
+        entry(&mut t, 0x0202, 4, 1, (thumb.len() as u32).to_be_bytes());
+        t.extend(0u32.to_be_bytes());
+        t.extend(thumb);
+    }
+    t
+}
+
 fn write_png_dims(path: &Path, rgb: &[u8], w: u32, h: u32) -> Result<()> {
     PngEncoder::new(BufWriter::new(File::create(path)?)).write_image(
         rgb,
@@ -796,6 +939,7 @@ fn main() -> Result<()> {
     let cli = Cli::parse();
     let count = cli.count.unwrap_or(match cli.preset {
         Preset::Shots => 0,
+        Preset::Photos => 1000,
         _ => 300,
     });
     for file in generate(cli.preset, &cli.out, count)? {
@@ -994,5 +1138,38 @@ mod tests {
         let on_disk = all_files(dir.path());
         assert_eq!(on_disk.len(), 20);
         assert!(on_disk.iter().all(|f| f.extension().unwrap() == "jpg"));
+    }
+
+    #[test]
+    fn photos_preset_alternates_exif_thumbnails() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = photos(dir.path(), 4, 64, 48).unwrap();
+        assert_eq!(files.len(), 4);
+        assert_eq!(all_files(dir.path()).len(), 4);
+        for (n, f) in files.iter().enumerate() {
+            assert_eq!(image::image_dimensions(f).unwrap(), (64, 48));
+            let bytes = std::fs::read(f).unwrap();
+            let exif = exif::Reader::new()
+                .read_from_container(&mut std::io::Cursor::new(&bytes))
+                .unwrap();
+            let model = exif.get_field(exif::Tag::Model, exif::In::PRIMARY).unwrap();
+            assert_eq!(model.display_value().to_string(), "\"Fixture Cam\"");
+            assert!(
+                exif.get_field(exif::Tag::DateTimeOriginal, exif::In::PRIMARY)
+                    .is_some()
+            );
+            let thumb = exif.get_field(exif::Tag::JPEGInterchangeFormat, exif::In::THUMBNAIL);
+            let len = exif.get_field(exif::Tag::JPEGInterchangeFormatLength, exif::In::THUMBNAIL);
+            if n % 2 == 0 {
+                let at = thumb.unwrap().value.get_uint(0).unwrap() as usize;
+                let len = len.unwrap().value.get_uint(0).unwrap() as usize;
+                let tiff = exif.buf();
+                let jpg = &tiff[at..at + len];
+                assert_eq!(&jpg[..3], &[0xFF, 0xD8, 0xFF], "第 {n} 张的缩略图不是 JPEG");
+                assert_eq!(image::load_from_memory(jpg).unwrap().width(), 160);
+            } else {
+                assert!(thumb.is_none(), "第 {n} 张不该带缩略图");
+            }
+        }
     }
 }
