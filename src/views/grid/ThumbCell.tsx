@@ -19,7 +19,7 @@ import { useThumbs } from "../../stores/thumbs";
 import UnavailableMark from "../common/UnavailableMark";
 import RenameInput from "../common/RenameInput";
 
-interface Props { entry: ImageEntry; cell: number; selected: boolean; focused: boolean; groupBy?: ListGroupBy }
+interface Props { entry: ImageEntry; cell: number; selected: boolean; focused: boolean; groupBy?: ListGroupBy; keep?: boolean }
 
 /**
  * 按下主键时选中：单击只选它，Mod + 单击切换，Shift + 单击从锚点连选。
@@ -77,7 +77,7 @@ function annotTip(a: AnnotBrief | undefined): string {
 /** 12px 字体下窄字符约 6.5px、全角约 13px：按窄字符单位估算每格预算。 */
 const nameBudget = (cell: number) => Math.max(8, Math.floor(cell / 6.5));
 
-function ThumbCell({ entry, cell, selected, focused, groupBy }: Props) {
+function ThumbCell({ entry, cell, selected, focused, groupBy, keep }: Props) {
   const ready = useThumbs((s) => s.ready.get(entry.id));
   const broken = useThumbs((s) => s.broken.has(entry.id));
   const unavailable = useThumbs((s) => s.unavailable.get(entry.id));
@@ -122,6 +122,8 @@ function ThumbCell({ entry, cell, selected, focused, groupBy }: Props) {
         ) : (
           <div className="thumb-placeholder" style={placeholder ?? { width: "100%", height: "100%" }} />
         )}
+        {/* 缩略图干净规则的唯一例外：查重结果里每组第一张（要保留的那张）带“保留”小标 */}
+        {keep && groupBy === "dup" && <span className="thumb-keep-badge" title={t("dup.keepTitle")}>{t("dup.keep")}</span>}
         {inBasket && <span className="thumb-basket-badge" role="img" aria-label={t("basket.inBasket")} />}
         <button
           type="button"

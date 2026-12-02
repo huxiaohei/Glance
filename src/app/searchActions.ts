@@ -1,14 +1,18 @@
 import { t } from "../i18n";
 import { showToast } from "../stores/toast";
 import { searchQuery, searchUpdate } from "../ipc/api";
-import type { FileId, OpenErrorCode, ProbeError, ProbeOk, RootInfo, SearchQuery, SearchScope, SimilarCond, SmartFolder } from "../ipc/types";
+import type { DupMode, FileId, LibraryId, OpenErrorCode, ProbeError, ProbeOk, RootInfo, SearchQuery, SearchScope, SimilarCond, SmartFolder } from "../ipc/types";
 import { isSearchRoot } from "../lib/rootKind";
-import { clockNow, defaultScope, hasText, isEmpty, sameQuery, setCond } from "../lib/searchQuery";
+import { clockNow, defaultScope, emptyQuery, hasText, isEmpty, sameQuery, setCond } from "../lib/searchQuery";
 import { useCatalog } from "../stores/catalog";
 import { useLibrary } from "../stores/library";
 import { useListView } from "../stores/listView";
 import { useSearch } from "../stores/search";
-import { openFolder, openSearchSession } from "./openFolder";
+import { useSelection } from "../stores/selection";
+import { cancelDupRun, endDupRun, startDupRun } from "./dupRun";
+import { startDupToast } from "./dupToast";
+import { openDupSession, openFolder, openSearchSession } from "./openFolder";
+import { getImageList } from "./useImageList";
 import { scoreSortFor } from "./searchStash";
 
 /** 重查的防抖（设计 9.1）：只用于索引变化与条目变化触发的重查；用户改查询不再叠加（搜索框自己有 150 ms）。 */
@@ -44,6 +48,7 @@ function stopInPlace() {
  */
 export function runSearch(q: SearchQuery, opts: { keep?: boolean } = {}): void {
   if (isEmpty(q)) return;
+  cancelDupRun();
   if (q.scope.kind !== "folder") {
     cancelPending();
     void enterSession(q, t("search.sessionName"));
@@ -155,7 +160,8 @@ function resetSearch(opts: { keepQuery?: boolean; keepBar?: boolean } = {}): voi
  */
 export async function enterSession(q: SearchQuery, name: string, opts: { reopen?: boolean } = {}): Promise<void> {
   // reopen：会话中也重新打开（换搜索根的名字），暂存沿用
-  if (inSession() && !opts.reopen) return updateSession(q, false);
+  // 查重结果是一次快照，不接受会话内换查询：当作重新打开，换成普通搜索会话
+  if (inSession() && !opts.reopen && !useSearch.getState().dup) return updateSession(q, false);
   // 原地过滤的在途与待发请求作废；结果与排序在会话 begin 时清掉
   seq++;
   cancelPending();
@@ -190,6 +196,57 @@ async function openAndSettle(q: SearchQuery, name: string): Promise<void> {
 }
 
 /**
+ * 查找重复图片（设计 10.6）：与 enterSession 一样先作废原地过滤、暂存当前文件夹（begin 时），
+ * 只是结果来自 searchDup：分组固定按组，进度提示条带“取消”，进入后默认选中每组除第一张外的全部。
+ * 取消或被取代不开会话也不提示；失败走 enterFailed。
+ */
+export async function enterDupSession(lib: LibraryId, mode: DupMode): Promise<void> {
+  cancelDupRun();
+  seq++;
+  cancelPending();
+  const run = startDupRun();
+  const toast = startDupToast();
+  const p = (async () => {
+    const res = await openDupSession(lib, mode, t(mode === "exact" ? "dup.session.exact" : "dup.session.near"), emptyQuery({ kind: "folder" }));
+    if (res.superseded) return;
+    if (res.error) await enterFailed(res.error);
+    else preselectExtras();
+  })();
+  entering = p;
+  try {
+    await p;
+  } finally {
+    if (entering === p) entering = null;
+    toast.stop();
+    endDupRun(run);
+  }
+}
+
+/**
+ * 查重结果到齐（扫描结束且尺寸读完，组内“第一张”才定下来）后选中每组除第一张外的全部；只选一次，
+ * 换了会话就放弃。组里的第一张是要保留的那张（像素最多），其余默认待删。
+ */
+function preselectExtras(): void {
+  const generation = useCatalog.getState().root?.generation;
+  let off = () => {};
+  const check = (): void => {
+    const c = useCatalog.getState();
+    if (c.root?.generation !== generation) return off();
+    if (c.scanning || !c.metaReady) return;
+    off();
+    const list = getImageList();
+    const ids = new Set<FileId>();
+    for (const g of list.groups) {
+      if (g.key === "") continue;
+      for (const id of list.ids.slice(g.start + 1, g.start + g.count)) ids.add(id);
+    }
+    useSelection.getState().set({ ids, focus: null, anchor: null });
+  };
+  off = useCatalog.subscribe(check);
+  check();
+}
+
+/**
  * 进入失败（不是被取代）：提示，复位搜索。后端在 Sessions::begin 之前就拒绝（notFound：范围不对）时
  * 原目录会话还在，网格照旧；之后才失败时原目录会话已被取消，重开网格正显示的文件夹：
  * 是搜索根就恢复暂存，是文件夹就按刷新重开（条目、列表选项、选中都保留）。
@@ -210,6 +267,7 @@ async function enterFailed(code: OpenErrorCode): Promise<void> {
  * keepBar：筛选条不收起（会话中删光查询时，用户还在搜索框里）。
  */
 export async function clearSearch(opts: { then?: SearchQuery; keepBar?: boolean } = {}): Promise<void> {
+  cancelDupRun();
   const reset = { keepQuery: !!opts.then, keepBar: !!opts.then || !!opts.keepBar };
   resetSearch(reset);
   while (entering) {

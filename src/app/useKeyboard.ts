@@ -10,6 +10,7 @@ import { IS_MAC } from "./keys";
 import { useTagManager } from "../stores/tagManager";
 import { useTagEditor } from "../stores/tagEditor";
 import { useFilterUi } from "../stores/filterUi";
+import { closeDupDialog, useDupDialog } from "../stores/dupDialog";
 
 export const useHelp = create<{ open: boolean }>(() => ({ open: false }));
 
@@ -68,17 +69,20 @@ export function handleKeyDown(e: KeyboardEvent): void {
   // 带 Mod 的只拦已注册的命令，留给 Cmd+Q 等系统快捷键。
   const tagManagerOpen = useTagManager.getState().open;
   const filterOpen = useFilterUi.getState().open !== null;
-  if (tagManagerOpen || filterOpen || useTagEditor.getState().open !== null) {
+  const dupOpen = useDupDialog.getState().lib !== null;
+  if (tagManagerOpen || filterOpen || dupOpen || useTagEditor.getState().open !== null) {
     if (e.metaKey || e.ctrlKey) {
       if (findCommand(e, view, false, IS_MAC)) e.preventDefault();
       return;
     }
     if (e.key === "Escape") {
-      if (tagManagerOpen) useTagManager.getState().close();
+      if (dupOpen) closeDupDialog();
+      else if (tagManagerOpen) useTagManager.getState().close();
       else if (filterOpen) useFilterUi.getState().close();
       else useTagEditor.getState().close();
     }
-    if (e.key !== "Tab") e.preventDefault();
+    // 查重对话框里回车、空格留给聚焦的按钮
+    if (e.key !== "Tab" && !(dupOpen && (e.key === "Enter" || e.key === " "))) e.preventDefault();
     return;
   }
   if (useSettings.getState().open) {

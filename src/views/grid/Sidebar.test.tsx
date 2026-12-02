@@ -93,14 +93,14 @@ describe("Sidebar", () => {
     expect(libraryRemove).toHaveBeenCalledWith(1);
   });
 
-  it("右键：设为默认 / 移除素材库", async () => {
+  it("右键：查找重复图片 / 设为默认 / 移除素材库", async () => {
     useLibrary.setState({ libraries: [lib({ isDefault: false })] });
     const { container } = render(<Sidebar nodes={[]} total={0} />);
     await act(async () => void fireEvent.contextMenu(container.querySelector(".lib-item")!));
     const nodes = vi.mocked(popup).mock.calls[0][0];
     const labels = nodes.map((n) => (n.kind === "item" ? n.label : "|"));
-    expect(labels).toEqual([t("menu.setDefaultLibrary"), t("menu.removeLibrary")]);
-    const [setDef, remove] = nodes as Array<{ kind: "item"; run(): void; enabled: boolean }>;
+    expect(labels).toEqual([t("menu.findDuplicates"), t("menu.setDefaultLibrary"), t("menu.removeLibrary")]);
+    const [, setDef, remove] = nodes as Array<{ kind: "item"; run(): void; enabled: boolean }>;
     expect(setDef.enabled).toBe(true);
     await act(async () => setDef.run());
     expect(librarySetDefault).toHaveBeenCalledWith(1);

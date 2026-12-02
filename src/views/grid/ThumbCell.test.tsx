@@ -159,4 +159,16 @@ describe("ThumbCell 对比篮", () => {
     // fireEvent 返回 false 表示默认行为被拦下
     expect(fireEvent.mouseDown(btn, { button: 0 })).toBe(false);
   });
+
+  it("“保留”小标：只在查重分组里、且是该组第一张（keep）时出现", () => {
+    const { container, rerender } = render(<ThumbCell entry={entry} cell={160} selected={false} focused={false} groupBy="dup" keep />);
+    expect(container.querySelector(".thumb-keep-badge")?.textContent).toBe(t("dup.keep"));
+    rerender(<ThumbCell entry={entry} cell={160} selected={false} focused={false} groupBy="dup" keep={false} />);
+    expect(container.querySelector(".thumb-keep-badge")).toBeNull();
+    // 非查重会话：即使传了 keep 也不出现
+    rerender(<ThumbCell entry={entry} cell={160} selected={false} focused={false} groupBy="dir" keep />);
+    expect(container.querySelector(".thumb-keep-badge")).toBeNull();
+    rerender(<ThumbCell entry={entry} cell={160} selected={false} focused={false} />);
+    expect(container.querySelector(".thumb-keep-badge")).toBeNull();
+  });
 });

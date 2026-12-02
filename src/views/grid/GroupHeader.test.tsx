@@ -26,4 +26,10 @@ describe("GroupHeader", () => {
     fireEvent.click(container.querySelector(".group-header")!);
     expect(useListView.getState().collapsed.has("2026-11-03")).toBe(true);
   });
+
+  it("查重：标题带组号与张数，张数不在右侧重复", () => {
+    const { container } = render(<GroupHeader groupKey="3" groupBy="dup" total={4} collapsed={false} />);
+    expect(screen.getByText(t("grid.dupGroup", { n: 3, c: 4 }))).toBeTruthy();
+    expect(container.querySelector(".group-count")).toBeNull();
+  });
 });

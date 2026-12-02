@@ -16,6 +16,7 @@ import { popup } from "./nativeMenu";
 import { canPaste } from "./paste";
 import { addLibrary, removeLibrary, setDefaultLibrary } from "./libraryActions";
 import { useLibrary } from "../stores/library";
+import { openDupDialog } from "../stores/dupDialog";
 import type { LibraryInfo, SmartFolder } from "../ipc/types";
 import { deleteSmart, editSmart, renameSmart } from "./smartActions";
 import { singleSource } from "./singleSource";
@@ -213,9 +214,10 @@ export function showDirMenu(rel: string): void {
   if (nodes.length > 0) popupQuietly(nodes);
 }
 
-/** 侧栏素材库一行的右键菜单：设为默认（已是默认时置灰）、移除素材库。 */
+/** 侧栏素材库一行的右键菜单：查找重复图片（离线时置灰）、设为默认（已是默认时置灰）、移除素材库。设置里的素材库列表同用。 */
 export function buildLibraryMenu(lib: LibraryInfo): MenuNode[] {
   return [
+    { kind: "item", label: t("menu.findDuplicates"), enabled: lib.state !== "offline", run: () => openDupDialog({ id: lib.id, name: lib.name }) },
     { kind: "item", label: t("menu.setDefaultLibrary"), enabled: !lib.isDefault, run: () => void setDefaultLibrary(lib.id) },
     { kind: "item", label: t("menu.removeLibrary"), enabled: true, run: () => void removeLibrary(lib.id) },
   ];

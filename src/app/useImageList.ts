@@ -4,13 +4,14 @@ import { useCatalog } from "../stores/catalog";
 import { useListView } from "../stores/listView";
 import { useSearch } from "../stores/search";
 
-interface Key extends ListOptions { listVersion: number }
+/** ready：查重分组时组内按像素排，尺寸（dims 事件）不改 listVersion，读完那一刻要重算一次。 */
+interface Key extends ListOptions { listVersion: number; ready: boolean }
 const NO_COLLAPSED: ReadonlySet<string> = new Set();
 let cached: { key: Key; list: ImageList } | null = null;
 
 const sameKey = (a: Key, b: Key) =>
   a.listVersion === b.listVersion && a.sort === b.sort && a.groupBy === b.groupBy && a.includeSubdirs === b.includeSubdirs &&
-  a.dirFilter === b.dirFilter && a.collapsed === b.collapsed && a.filter === b.filter && a.score === b.score;
+  a.dirFilter === b.dirFilter && a.ready === b.ready && a.collapsed === b.collapsed && a.filter === b.filter && a.score === b.score;
 
 /** 网格与面板实际使用的排序与分组：拍摄时间读完之前沿用原排序（见 effectiveListing）。 */
 export function getEffectiveListing(): { sort: ListSortKey; groupBy: ListGroupBy } {
@@ -32,6 +33,7 @@ export function getImageList(): ImageList {
   // 折叠集合属于另一种分组时不生效（组键对不上）
   const key: Key = {
     listVersion, sort, includeSubdirs, dirFilter, groupBy, filter, score,
+    ready: groupBy === "dup" ? useCatalog.getState().metaReady : true,
     collapsed: collapsedFor === groupBy ? collapsed : NO_COLLAPSED,
   };
   if (!cached || !sameKey(cached.key, key)) {

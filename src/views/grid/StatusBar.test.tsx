@@ -96,6 +96,23 @@ describe("StatusBar", () => {
     expect(trashTargets).toHaveBeenCalledTimes(1);
   });
 
+  it("查重会话：按钮写明选中张数，点击调用 trashTargets；普通的“删除”按钮不再出现", () => {
+    useSearch.getState().setMode("session");
+    useSearch.getState().setDup(true);
+    useSelection.getState().set({ ids: new Set([1, 2]), focus: null, anchor: null });
+    render(<StatusBar total={5} />);
+    expect(screen.queryByRole("button", { name: t("status.delete") })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: t("dup.trash", { n: 2 }) }));
+    expect(trashTargets).toHaveBeenCalledTimes(1);
+    useSearch.getState().reset();
+  });
+
+  it("非查重会话没有“移到废纸篓”按钮", () => {
+    useSelection.getState().set(selectOnly(1));
+    render(<StatusBar total={3} />);
+    expect(screen.queryByRole("button", { name: t("dup.trash", { n: 1 }) })).toBeNull();
+  });
+
   it("没有选中时没有删除按钮", () => {
     render(<StatusBar total={3} />);
     expect(screen.queryByRole("button", { name: t("status.delete") })).toBeNull();

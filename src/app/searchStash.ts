@@ -47,17 +47,20 @@ export function takeStash(root: RootInfo): Stash {
  * 搜索会话开始：从文件夹进入时先暂存现场；从搜索根再进入（例如恢复还没完成就又搜了）沿用已有的暂存。
  * 模式先于 catalog.begin 改成 session：原地过滤的订阅在换根时只管 inPlace，不会再对搜索根重查。
  */
-export function beginSearch(info: RootInfo, q: SearchQuery, counts: Counts | null): void {
+export function beginSearch(info: RootInfo, q: SearchQuery, counts: Counts | null, opts: { dup?: boolean } = {}): void {
   const search = useSearch.getState();
   const cur = useCatalog.getState().root;
   const stash = cur && !isSearchRoot(cur) ? takeStash(cur) : search.stash;
   search.setInPlace(null);
   search.setMode("session");
+  search.setDup(opts.dup === true);
   search.setStash(stash);
   useListView.getState().resetForNewRoot(true);
+  // 查重结果的分组固定为按组；排序不用相关度
+  if (opts.dup) useListView.getState().setGroupBy("dup");
   useCatalog.getState().begin(info);
   search.setSession(counts ?? { pending: 0, offline: 0 }, info.generation);
-  useListView.getState().setSearchSort(scoreSortFor(q));
+  useListView.getState().setSearchSort(opts.dup ? null : scoreSortFor(q));
 }
 
 /**

@@ -65,12 +65,17 @@ describe("useSearch", () => {
     s.apply({ type: "sessionCounts", generation: 7, pending: 3, offline: 1 });
     expect(useSearch.getState().session).toEqual({ pending: 3, offline: 1 });
   });
-  it("dupProgress 事件记下，不认识的事件不改状态", () => {
+  it("dupProgress 事件只在查重运行期间记下，结束后清掉；不认识的事件不改状态", () => {
+    useSearch.getState().apply({ type: "dupProgress", done: 1, total: 9 });
+    expect(useSearch.getState().dupProgress).toBeNull();
+    useSearch.getState().setDupRunning(true);
     useSearch.getState().apply({ type: "dupProgress", done: 2, total: 9 });
     expect(useSearch.getState().dupProgress).toEqual({ done: 2, total: 9 });
     const before = useSearch.getState();
     useSearch.getState().apply({ type: "changed", roots: [0] });
     useSearch.getState().apply({ type: "nope" } as unknown as SearchEvent);
     expect(useSearch.getState()).toBe(before);
+    useSearch.getState().setDupRunning(false);
+    expect(useSearch.getState().dupProgress).toBeNull();
   });
 });

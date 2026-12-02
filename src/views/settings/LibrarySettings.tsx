@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { showLibraryMenu } from "../../app/contextMenu";
 import { pickAndAddLibrary, removeLibrary, setDefaultLibrary, setInboxName } from "../../app/libraryActions";
 import { t, type MessageKey } from "../../i18n";
 import { libraryInbox } from "../../ipc/api";
@@ -10,7 +11,13 @@ import { useTagManager } from "../../stores/tagManager";
 function LibraryRow({ lib }: { lib: LibraryInfo }) {
   const offline = lib.state === "offline";
   return (
-    <div className={offline ? "settings-lib settings-lib-offline" : "settings-lib"}>
+    <div
+      className={offline ? "settings-lib settings-lib-offline" : "settings-lib"}
+      onContextMenu={(e) => {
+        e.preventDefault();
+        showLibraryMenu(lib);
+      }}
+    >
       <div className="settings-lib-main">
         <div className="settings-lib-name">
           <span>{lib.name}</span>

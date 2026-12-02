@@ -27,7 +27,7 @@ import { useCatalog } from "../stores/catalog";
 import { useNav } from "../stores/nav";
 import { registerCompareCommands } from "../views/compare/compareCommands";
 import { registerGridCommands } from "../views/grid/gridCommands";
-import { buildBlankMenu, buildImageMenu, showBlankMenu, showImageMenu, type MenuNode } from "./contextMenu";
+import { buildBlankMenu, buildImageMenu, buildLibraryMenu, showBlankMenu, showImageMenu, type MenuNode } from "./contextMenu";
 import { registerFileCommands } from "./fileCommands";
 import { useEditUi } from "../stores/editUi";
 import { noteAnimated } from "../stores/animated";
@@ -384,5 +384,22 @@ describe("目录树右键菜单", () => {
     vi.mocked(popup).mockClear();
     showDirMenu("a");
     expect(vi.mocked(popup).mock.calls[0][0].map((n) => (n.kind === "item" ? n.label : "-"))).toEqual([T("annot.makeLibrary")]);
+  });
+});
+
+describe("素材库右键菜单", () => {
+  const lib = { id: 7, name: "素材", path: "/lib", count: 3, state: "ready", isDefault: false } as never;
+  it("第一项“查找重复图片…”打开查重对话框，带库 id 与名字", async () => {
+    const { useDupDialog } = await import("../stores/dupDialog");
+    useDupDialog.setState({ lib: null });
+    const [first] = buildLibraryMenu(lib);
+    expect(first).toMatchObject({ kind: "item", label: t("menu.findDuplicates"), enabled: true });
+    (first as { run(): void }).run();
+    expect(useDupDialog.getState().lib).toEqual({ id: 7, name: "素材" });
+    useDupDialog.setState({ lib: null });
+  });
+  it("素材库离线时置灰", () => {
+    const [first] = buildLibraryMenu({ ...(lib as object), state: "offline" } as never);
+    expect(first).toMatchObject({ enabled: false });
   });
 });

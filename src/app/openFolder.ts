@@ -1,6 +1,6 @@
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
-import { openPath, searchOpen, thumbsSubscribe } from "../ipc/api";
-import type { OpenErrorCode, RecentEntry, SearchOpened, SearchQuery } from "../ipc/types";
+import { openPath, searchDup, searchOpen, thumbsSubscribe } from "../ipc/api";
+import type { DupMode, LibraryId, OpenErrorCode, RecentEntry, SearchOpened, SearchQuery } from "../ipc/types";
 import type { GroupBy, SortKey } from "../lib/deriveList";
 import { changedIds, useCatalog } from "../stores/catalog";
 import { createThumbBatcher } from "../stores/thumbBatcher";
@@ -15,6 +15,7 @@ import { clockNow } from "../lib/searchQuery";
 import { useSearch, type Stash } from "../stores/search";
 import { createOpener, type OpenResult } from "./openSession";
 import { flushRecents } from "./recentsSync";
+import { cancelDupRun } from "./dupRun";
 import { refreshSearch } from "./searchActions";
 import { beginRestore, beginSearch, discardSearchSession } from "./searchStash";
 
@@ -29,7 +30,7 @@ interface OpenTag {
   groupBy?: GroupBy;
   restore?: boolean;
   stash?: Stash;
-  search?: { query: SearchQuery; opened: () => SearchOpened | null };
+  search?: { query: SearchQuery; opened: () => SearchOpened | null; dup?: boolean };
 }
 
 const opener = createOpener<OpenTag>({
@@ -37,7 +38,7 @@ const opener = createOpener<OpenTag>({
   begin: (info, tag) => {
     if (tag?.search) {
       const o = tag.search.opened();
-      beginSearch(info, tag.search.query, o && { pending: o.pending, offline: o.offline });
+      beginSearch(info, tag.search.query, o && { pending: o.pending, offline: o.offline }, { dup: tag.search.dup });
       return;
     }
     if (tag?.stash) {
@@ -104,6 +105,8 @@ async function openWith(
   recursive: boolean | undefined,
   opts?: OpenOpts & { sort?: SortKey; groupBy?: GroupBy },
 ): Promise<OpenResult> {
+  // 另一次查重还在算时，换目录就不再需要它：取消，免得后端继续读文件
+  cancelDupRun();
   const rec = recursive ?? useSettings.getState().settings.includeSubdirs;
   const keepView = opts?.keepView === true;
   try {
@@ -145,12 +148,24 @@ export async function openRecent(entry: RecentEntry): Promise<void> {
  * 被取代时不提示；其他失败（范围里的库已不在等）也不提示，网格保持原样。
  */
 export async function openSearchSession(query: SearchQuery, name: string): Promise<OpenResult> {
+  cancelDupRun();
   let opened: SearchOpened | null = null;
   return enqueue(true, () =>
     opener.run(async (seq, onEvent) => {
       opened = await searchOpen(query, clockNow(), name, seq, onEvent);
       return opened.root;
     }, { search: { query, opened: () => opened } }));
+}
+
+/**
+ * 查重并把结果作为搜索会话打开：同一队列、同一序号。被取消或被取代时 superseded 为真（不 begin）。
+ * 调用方负责 startDupRun / 结束（见 searchActions.enterDupSession）；这里不取消进行中的查重。
+ */
+export async function openDupSession(lib: LibraryId, mode: DupMode, name: string, query: SearchQuery): Promise<OpenResult> {
+  return enqueue(true, () =>
+    opener.run((seq, onEvent) => searchDup(lib, mode, name, seq, onEvent), {
+      search: { query, opened: () => null, dup: true },
+    }));
 }
 
 /** 刷新当前目录：视图状态与已有条目保留，扫描结束后移除已不存在的文件；没有打开目录时什么也不做。 */

@@ -348,3 +348,17 @@
 .toolbar-help { min-width: 26px; padding-left: 0; padding-right: 0; font-weight: 600; }
 
 .no-results-chips { display: flex; flex-wrap: wrap; gap: var(--gap); justify-content: center; max-width: 480px; }
+
+/* 查重结果里每组第一张的“保留”小标 */
+.thumb-keep-badge {
+  position: absolute;
+  top: 6px;
+  left: 6px;
+  padding: 1px 6px;
+  border-radius: 8px;
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--on-accent);
+  background: var(--accent);
+  pointer-events: none;
+}

@@ -105,6 +105,7 @@ export default function StatusBar({ total, libs = 0 }: { total: number; libs?: n
   const pending = useSearch((s) => searchCounts(s).pending);
   const offline = useSearch((s) => searchCounts(s).offline);
   const progress = useSearch((s) => s.progress);
+  const dup = useSearch((s) => s.dup && s.mode === "session");
   const sep = <span aria-hidden="true">{t("status.sep")}</span>;
   return (
     <div className="status-bar">
@@ -135,9 +136,15 @@ export default function StatusBar({ total, libs = 0 }: { total: number; libs?: n
           {t("status.move")}
         </button>
       )}
-      {selected > 0 && (
+      {selected > 0 && !dup && (
         <button type="button" className="status-action" title={deleteTitle()} onClick={() => void trashTargets()}>
           {t("status.delete")}
+        </button>
+      )}
+      {/* 查重结果：勾选就是选中，一键移到废纸篓（一步撤销） */}
+      {selected > 0 && dup && (
+        <button type="button" className="status-action status-dup-trash" onClick={() => void trashTargets()}>
+          {t("dup.trash", { n: selected })}
         </button>
       )}
     </div>

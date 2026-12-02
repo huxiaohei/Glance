@@ -23,6 +23,7 @@ import ConfirmPrompt from "./views/common/ConfirmPrompt";
 import NamePrompt from "./views/common/NamePrompt";
 import TagEditorHost from "./views/common/TagEditorHost";
 import TagManager from "./views/library/TagManager";
+import DupDialog from "./views/search/DupDialog";
 import CompareView from "./views/compare/CompareView";
 import { registerCompareCommands } from "./views/compare/compareCommands";
 import GridView from "./views/grid/GridView";
@@ -109,6 +110,7 @@ export default function App() {
         <ConfirmPrompt />
         <TagEditorHost />
         <TagManager />
+        <DupDialog />
         <Toast />
       </Fragment>
       {dragging && !overSearch && <div className="drop-outline" />}

@@ -246,6 +246,13 @@ export default function GridView({ hidden = false }: { hidden?: boolean }) {
   const searching = useSearch((s) => s.active || s.mode !== "idle");
   const rootLibs = useLibrary((s) => s.rootLibs);
   // 库数取当前列表里可见的图（含目录筛选；折叠的组里的图不算）；张数取各组总数
+  // 查重结果里每组第一张：要保留的那张
+  const keepIds = useMemo(() => {
+    const keep = new Set<number>();
+    if (list.groupBy !== "dup") return keep;
+    for (const g of list.groups) if (g.key !== "" && g.count > 0) keep.add(list.ids[g.start]);
+    return keep;
+  }, [list]);
   const libs = useMemo(() => (searching ? libsInvolved(list.ids, entries, rootLibs) : 0), [searching, list, entries, rootLibs]);
   // 不含子目录时列表为空，但当前范围内其实有下级图片：提示打开“包含子目录”
   const hintSubdirs = empty && !rootGone && !includeSubdirs &&
@@ -305,6 +312,7 @@ export default function GridView({ hidden = false }: { hidden?: boolean }) {
                               selected={selectedIds.has(id)}
                               focused={focusId === id}
                               groupBy={list.groupBy}
+                              keep={keepIds.has(id)}
                             />
                           ) : null;
                         })

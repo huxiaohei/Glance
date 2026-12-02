@@ -9,9 +9,9 @@ import { useSelection } from "../../stores/selection";
 
 interface Props { groupKey: string; groupBy: ListGroupBy; total: number; collapsed: boolean }
 
-function groupName(groupBy: ListGroupBy, key: string): string {
+function groupName(groupBy: ListGroupBy, key: string, total: number): string {
   if (groupBy === "day") return formatDay(key);
-  if (groupBy === "dup") return key === "" ? t("grid.dupNone") : t("grid.dupGroup", { n: key });
+  if (groupBy === "dup") return key === "" ? t("grid.dupNone") : t("grid.dupGroup", { n: key, c: total });
   return key === "" ? t("grid.rootGroup") : key;
 }
 
@@ -28,7 +28,7 @@ export default function GroupHeader({ groupKey, groupBy, total, collapsed }: Pro
       onClick={() => useListView.getState().toggleCollapsed(groupKey, groupBy)}
     >
       <span className="group-arrow" aria-hidden="true">▾</span>
-      <span className="group-name">{groupName(groupBy, groupKey)}</span>
+      <span className="group-name">{groupName(groupBy, groupKey, total)}</span>
       <button
         type="button"
         className="group-select"
@@ -37,7 +37,8 @@ export default function GroupHeader({ groupKey, groupBy, total, collapsed }: Pro
       >
         {t("grid.selectGroup")}
       </button>
-      <span className="group-count">{t("grid.count", { n: total })}</span>
+      {/* 查重的组标题自己带张数（“第 3 组 · 4 张”），不再重复 */}
+      {!(groupBy === "dup" && groupKey !== "") && <span className="group-count">{t("grid.count", { n: total })}</span>}
     </div>
   );
 }

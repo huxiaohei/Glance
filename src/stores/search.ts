@@ -49,6 +49,10 @@ export interface SearchState {
   /** 建索引进度；建完为 null。与查询无关，clear 不动它。 */
   progress: Progress | null;
   dupProgress: Progress | null;
+  /** 本前端发起的查重正在算：只有这时才采用 dupProgress 事件（事件不带会话代号）。 */
+  dupRunning: boolean;
+  /** 当前搜索会话是查重结果（一次快照，不随查询重算）。 */
+  dup: boolean;
 
   setQuery(q: SearchQuery): void;
   openBar(): void;
@@ -64,6 +68,9 @@ export interface SearchState {
   setStash(s: Stash | null): void;
   setEditingSmart(id: number | null): void;
   setProgress(p: Progress | null): void;
+  /** 查重开始或结束；结束时清掉进度。 */
+  setDupRunning(v: boolean): void;
+  setDup(v: boolean): void;
   apply(e: SearchEvent): void;
   /** 测试与整体复位用：回到初始状态。 */
   reset(): void;
@@ -81,6 +88,8 @@ const initial = {
   editingSmart: null,
   progress: null,
   dupProgress: null,
+  dupRunning: false,
+  dup: false,
 };
 
 export const useSearch = create<SearchState>((set) => ({
@@ -99,6 +108,7 @@ export const useSearch = create<SearchState>((set) => ({
     session: null,
     sessionGen: null,
     editingSmart: null,
+    dup: false,
   })),
   setMode: (mode) => set({ mode }),
   setInPlace: (inPlace) => set({ inPlace }),
@@ -106,6 +116,8 @@ export const useSearch = create<SearchState>((set) => ({
   setStash: (stash) => set({ stash }),
   setEditingSmart: (editingSmart) => set({ editingSmart }),
   setProgress: (progress) => set({ progress }),
+  setDupRunning: (dupRunning) => set(dupRunning ? { dupRunning } : { dupRunning, dupProgress: null }),
+  setDup: (dup) => set({ dup }),
   apply: (e) => set((s) => {
     switch (e.type) {
       case "progress":
@@ -115,7 +127,7 @@ export const useSearch = create<SearchState>((set) => ({
           ? { session: { pending: e.pending, offline: e.offline } }
           : s;
       case "dupProgress":
-        return { dupProgress: { done: e.done, total: e.total } };
+        return s.dupRunning ? { dupProgress: { done: e.done, total: e.total } } : s;
       default:
         return s;
     }
