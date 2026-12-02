@@ -8,6 +8,7 @@ use crate::catalog::registry::Registry;
 use crate::catalog::session::Sessions;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use tauri::ipc::Channel;
 use tauri::{Emitter, Manager};
 
@@ -162,7 +163,10 @@ fn open_session(
         hints,
     );
     let (tx, rx) = std::sync::mpsc::channel();
-    app.state::<Arc<session::Live>>().set(generation, tx);
+    // 并发的打开交错时，较旧的这一次不得顶掉较新的会话收件口。
+    if !app.state::<Arc<session::Live>>().set(generation, tx) || cancel.load(Ordering::Relaxed) {
+        return Err(OpenError::Superseded);
+    }
     let emitter = app.clone();
     let ctx = session::Ctx {
         generation,
@@ -179,7 +183,7 @@ fn open_session(
         }),
         delay: session::DEBOUNCE,
     };
-    let (s, counts) = session::SearchSession::open(ctx, libs, query, clock)?;
+    let (s, counts) = session::SearchSession::open_guarded(ctx, libs, query, clock)?;
     std::thread::Builder::new()
         .name("glance-search".into())
         .spawn(move || s.run(rx))

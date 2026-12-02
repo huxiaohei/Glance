@@ -92,8 +92,14 @@ impl Live {
     }
 
     /// 换成新的搜索会话；旧会话线程的收件口随之断开，线程退出。
-    pub fn set(&self, generation: u32, tx: Sender<Msg>) {
-        *self.lock() = Some((generation, tx));
+    /// 并发的打开可能交错到达：只有代号比记着的更新才换，返回是否换上。
+    pub fn set(&self, generation: u32, tx: Sender<Msg>) -> bool {
+        let mut cur = self.lock();
+        if cur.as_ref().is_some_and(|(g, _)| *g >= generation) {
+            return false;
+        }
+        *cur = Some((generation, tx));
+        true
     }
 
     /// 索引变了（`search` 事件 `changed` 的根序号）。没有搜索会话时什么都不做。
@@ -229,6 +235,18 @@ impl SearchSession {
         }
         let counts = s.counts;
         Ok((s, counts))
+    }
+
+    /// 同 [`open`](Self::open)，第一次求值里的 panic 兜成 `Unreadable`（此时原会话已取消，
+    /// 不能让命令展开、留下一个没有线程的会话）。
+    pub fn open_guarded(
+        ctx: Ctx,
+        libs: Vec<LibraryRoot>,
+        query: SearchQuery,
+        clock: Clock,
+    ) -> Result<(SearchSession, SearchCounts), OpenError> {
+        catch_unwind(AssertUnwindSafe(|| Self::open(ctx, libs, query, clock)))
+            .unwrap_or(Err(OpenError::Unreadable))
     }
 
     fn cancelled(&self) -> bool {
@@ -860,6 +878,42 @@ mod tests {
                 .iter()
                 .any(|e| e.id == hero && e.rel_path == "角色/hero.png")
         );
+    }
+
+    #[test]
+    fn an_older_session_never_replaces_a_newer_one_in_live() {
+        let live = Live::default();
+        let (tx1, rx1) = std::sync::mpsc::channel();
+        let (tx2, rx2) = std::sync::mpsc::channel();
+        // 两次 search_open 交错：B（代号 2）先登记，A（代号 1）后到。
+        assert!(live.set(2, tx2));
+        assert!(!live.set(1, tx1), "旧代号不得顶掉新会话");
+        live.changed(&[0]);
+        assert!(matches!(rx2.try_recv(), Ok(Msg::Changed(_))));
+        assert!(rx1.try_recv().is_err());
+        assert!(live.update(1, query(json!({})), CLOCK, false).is_none());
+        // 更新的代号照常换上。
+        let (tx3, rx3) = std::sync::mpsc::channel();
+        assert!(live.set(3, tx3));
+        live.changed(&[0]);
+        assert!(matches!(rx3.try_recv(), Ok(Msg::Changed(_))));
+    }
+
+    #[test]
+    fn a_panic_in_the_first_evaluation_is_an_open_error() {
+        let w = World::new();
+        let mut ctx = w.ctx(8);
+        ctx.emit = Box::new(|_| panic!("测试里故意的 panic"));
+        let r = SearchSession::open_guarded(ctx, w.libs.clone(), query(json!({})), CLOCK);
+        assert!(matches!(r, Err(OpenError::Unreadable)));
+        // 不认识的范围照常是 NotFound。
+        let r = SearchSession::open_guarded(
+            w.ctx(9),
+            w.libs.clone(),
+            query(json!({"scope": {"kind": "folder"}})),
+            CLOCK,
+        );
+        assert!(matches!(r, Err(OpenError::NotFound)));
     }
 
     #[test]
