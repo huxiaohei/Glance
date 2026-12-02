@@ -3,6 +3,7 @@
 //! 只读不改字节；任何读不出的情形都当作“没有”，不报错、不 panic。
 
 use serde::Serialize;
+use serde_json::Value;
 
 /// 文本块（解压后）的字节上限。
 pub const MAX_TEXT: usize = 1 << 20;
@@ -61,30 +62,41 @@ fn read_png(bytes: &[u8]) -> Option<AiInfo> {
     let reader = dec.read_info().ok()?;
     let info = reader.info();
     let (mut parameters, mut prompt, mut workflow) = (None, None, None);
+    // 所有压缩块合计最多解压这么多：恶意文件塞很多小块也只花有限的 CPU。
+    let mut budget = 4 * MAX_TEXT;
     for c in &info.uncompressed_latin1_text {
-        keep(
-            &c.keyword,
-            Some(c.text.clone()),
-            &mut parameters,
-            &mut prompt,
-            &mut workflow,
-        );
+        if let Some(slot) = slot_for(&c.keyword, &mut parameters, &mut prompt, &mut workflow) {
+            *slot = Some(c.text.clone()).filter(|t| t.len() <= MAX_TEXT);
+        }
     }
     for c in &info.compressed_latin1_text {
-        let mut c = c.clone();
-        let t = c
-            .decompress_text_with_limit(MAX_TEXT)
-            .ok()
-            .and_then(|_| c.get_text().ok());
-        keep(&c.keyword, t, &mut parameters, &mut prompt, &mut workflow);
+        if budget == 0 {
+            break;
+        }
+        if let Some(slot) = slot_for(&c.keyword, &mut parameters, &mut prompt, &mut workflow) {
+            let mut c = c.clone();
+            budget = budget.saturating_sub(MAX_TEXT);
+            *slot = c
+                .decompress_text_with_limit(MAX_TEXT)
+                .ok()
+                .and_then(|_| c.get_text().ok());
+        }
     }
     for c in &info.utf8_text {
-        let mut c = c.clone();
-        let t = c
-            .decompress_text_with_limit(MAX_TEXT)
-            .ok()
-            .and_then(|_| c.get_text().ok());
-        keep(&c.keyword, t, &mut parameters, &mut prompt, &mut workflow);
+        if budget == 0 {
+            break;
+        }
+        if let Some(slot) = slot_for(&c.keyword, &mut parameters, &mut prompt, &mut workflow) {
+            let mut c = c.clone();
+            if c.compressed {
+                budget = budget.saturating_sub(MAX_TEXT);
+            }
+            *slot = c
+                .decompress_text_with_limit(MAX_TEXT)
+                .ok()
+                .and_then(|_| c.get_text().ok())
+                .filter(|t| t.len() <= MAX_TEXT);
+        }
     }
     if let Some(t) = parameters {
         return parse_webui(&t, false);
@@ -95,23 +107,21 @@ fn read_png(bytes: &[u8]) -> Option<AiInfo> {
     workflow.and_then(|t| parse_comfy_workflow(&t))
 }
 
-/// 记下关心的三个关键字的文本；过长或读不出的当作没有，同名的取第一个。
-fn keep(
+/// 关键字是关心的三个之一、且对应的位置还空着才返回它；其余（含同名的后到者）一律跳过，
+/// 这样在克隆与解压之前就把无关块挡掉了。
+fn slot_for<'a>(
     key: &str,
-    text: Option<String>,
-    parameters: &mut Option<String>,
-    prompt: &mut Option<String>,
-    workflow: &mut Option<String>,
-) {
+    parameters: &'a mut Option<String>,
+    prompt: &'a mut Option<String>,
+    workflow: &'a mut Option<String>,
+) -> Option<&'a mut Option<String>> {
     let slot = match key {
         "parameters" => parameters,
         "prompt" => prompt,
         "workflow" => workflow,
-        _ => return,
+        _ => return None,
     };
-    if slot.is_none() {
-        *slot = text.filter(|t| t.len() <= MAX_TEXT);
-    }
+    slot.is_none().then_some(slot)
 }
 
 // ---------- JPEG / WebP 里的 EXIF ----------
@@ -257,8 +267,6 @@ fn clean(s: &str) -> Option<String> {
 }
 
 // ---------- ComfyUI ----------
-
-use serde_json::Value;
 
 fn parse_json(text: &str) -> Option<Value> {
     // 文本已在 MAX_TEXT 以内；serde_json 自带递归深度上限（128）。
@@ -547,6 +555,35 @@ mod tests {
         let p = read(&b).unwrap().prompt;
         assert!(p.len() <= MAX_PROMPT && MAX_PROMPT - p.len() < 3);
         assert!(p.chars().all(|c| c == '字'));
+    }
+
+    #[test]
+    fn many_irrelevant_compressed_chunks_are_cheap() {
+        let zeros = "\0".repeat(MAX_TEXT);
+        let chunks: Vec<(String, Kind)> =
+            (0..200).map(|_| ("x".to_string(), Kind::ZText)).collect();
+        let list: Vec<(&str, &str, Kind)> = chunks
+            .iter()
+            .map(|(k, kind)| (k.as_str(), zeros.as_str(), *kind))
+            .collect();
+        let b = png_with(&list);
+        let t = std::time::Instant::now();
+        assert!(read(&b).is_none());
+        assert!(
+            t.elapsed() < std::time::Duration::from_secs(1),
+            "{:?}",
+            t.elapsed()
+        );
+    }
+
+    #[test]
+    fn duplicate_parameters_first_wins() {
+        let b = png_with(&[
+            ("parameters", WEBUI, Kind::Text),
+            ("parameters", "other\nSteps: 1", Kind::ZText),
+            ("parameters", "third\nSteps: 1", Kind::IText),
+        ]);
+        assert_eq!(read(&b).unwrap().prompt, "cyber ronin, neon");
     }
 
     #[test]
