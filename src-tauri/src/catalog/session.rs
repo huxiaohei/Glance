@@ -13,7 +13,7 @@ use super::registry::{FileId, Registry};
 use super::scan::{Stamp, is_image_path, scan};
 use super::watch::SessionMsg;
 use crate::decode::{CodecState, Decoder};
-use crate::search::worker::EntryMeta;
+use crate::search::worker::{EntryMeta, KnownItems};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct OpenTarget {
@@ -243,6 +243,8 @@ pub struct Known {
     items: HashMap<u32, (String, EntryMeta)>,
     /// 每换一次会话或收一条本会话的条目事件加一：没变就不必重新核对。
     version: u64,
+    /// 本会话的扫描已完成（收到了 `Done`）：之前的快照只是已扫到的一部分。
+    complete: bool,
 }
 
 impl Known {
@@ -253,20 +255,23 @@ impl Known {
             recursive,
             items: HashMap::new(),
             version: self.version + 1,
+            complete: false,
         };
     }
 
-    /// `generation` 是这份快照的会话时，取全部条目（绝对路径）。
-    pub fn items_of(&self, generation: u32) -> Option<Vec<(FileId, PathBuf, EntryMeta)>> {
-        (self.generation == generation).then(|| {
-            self.items
+    /// `generation` 是这份快照的会话时，取全部条目（绝对路径）与扫描是否已完成。
+    pub fn items_of(&self, generation: u32) -> Option<KnownItems> {
+        (self.generation == generation).then(|| KnownItems {
+            items: self
+                .items
                 .iter()
                 .map(|(&id, (rel, m))| {
                     let mut p = self.root.clone();
                     p.extend(rel.split('/'));
                     (FileId(id), p, *m)
                 })
-                .collect()
+                .collect(),
+            complete: self.complete,
         })
     }
 
@@ -274,6 +279,7 @@ impl Known {
     pub fn apply(&mut self, ev: &CatalogEvent) {
         let mine = match ev {
             CatalogEvent::Batch { generation, .. }
+            | CatalogEvent::Done { generation, .. }
             | CatalogEvent::Dims { generation, .. }
             | CatalogEvent::Removed { generation, .. }
             | CatalogEvent::Renamed { generation, .. } => *generation == self.generation,
@@ -296,6 +302,9 @@ impl Known {
                     it.1.size = e.size;
                     it.1.mtime_ms = e.mtime_ms;
                 }
+            }
+            CatalogEvent::Done { generation, .. } if *generation == self.generation => {
+                self.complete = true;
             }
             CatalogEvent::Dims { generation, items } if *generation == self.generation => {
                 for d in items {
@@ -466,7 +475,7 @@ impl Sessions {
     /// `generation` 是当前会话时，取它的根、是否含子目录与全部条目；否则 `None`。
     pub fn known_of(&self, generation: u32) -> Option<KnownSnapshot> {
         let (root, recursive, _) = self.known_head(generation)?;
-        let items = self.lock_known().items_of(generation)?;
+        let items = self.lock_known().items_of(generation)?.items;
         Some((root, recursive, items))
     }
 
@@ -1187,10 +1196,12 @@ mod tests {
             ]
         );
         assert!(s.known_of(g + 1).is_none());
-        // 版本：本会话的事件让它变，别的不变。
+        // 扫描没完成（还没收到 Done）：快照只是一部分。
+        assert!(!sink.lock().unwrap().items_of(g).unwrap().complete);
+        // 版本：本会话的事件（含 Done）让它变，别的不变。
         let v = s.known_head(g).unwrap().2;
         sink.lock().unwrap().apply(&CatalogEvent::Done {
-            generation: g,
+            generation: g + 1,
             total: 0,
         });
         sink.lock().unwrap().apply(&CatalogEvent::Removed {
@@ -1198,11 +1209,18 @@ mod tests {
             ids: vec![1],
         });
         assert_eq!(s.known_head(g).unwrap().2, v);
+        assert!(!sink.lock().unwrap().items_of(g).unwrap().complete);
+        sink.lock().unwrap().apply(&CatalogEvent::Done {
+            generation: g,
+            total: 2,
+        });
+        assert!(sink.lock().unwrap().items_of(g).unwrap().complete);
+        assert_eq!(s.known_head(g).unwrap().2, v + 1, "扫描完成要重新核对");
         sink.lock().unwrap().apply(&CatalogEvent::Removed {
             generation: g,
             ids: vec![1],
         });
-        assert_eq!(s.known_head(g).unwrap().2, v + 1);
+        assert_eq!(s.known_head(g).unwrap().2, v + 2);
         assert_eq!(
             s.known_retain(g, vec![(FileId(1), 0), (FileId(3), 1), (FileId(8), 2)]),
             Some(vec![(FileId(3), 1)])
@@ -1214,6 +1232,10 @@ mod tests {
         let (tx, _rx) = std::sync::mpsc::channel();
         s.attach_scoped(g2, PathBuf::from("/q"), true, tx);
         assert_eq!(s.known_of(g2).unwrap().2.len(), 0);
+        assert!(
+            !sink.lock().unwrap().items_of(g2).unwrap().complete,
+            "新会话从头扫"
+        );
     }
 
     #[test]

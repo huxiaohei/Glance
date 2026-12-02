@@ -66,7 +66,7 @@ pub struct ResolvedScope {
 }
 
 /// 取目录会话的条目快照（绝对路径）；会话已换时 `None`。只在需要核对时才调用。
-pub type KnownFn = Box<dyn FnOnce() -> Option<Vec<(FileId, PathBuf, EntryMeta)>> + Send>;
+pub type KnownFn = Box<dyn FnOnce() -> Option<KnownItems> + Send>;
 
 /// 目录会话已知的一个条目的属性（懒建索引时直接填进记录）。
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -76,6 +76,13 @@ pub struct EntryMeta {
     pub w: u32,
     pub h: u32,
     pub shot_ms: Option<i64>,
+}
+
+/// 目录会话的条目快照（绝对路径）；`complete` 为假时扫描还没完成，只是已扫到的一部分。
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct KnownItems {
+    pub items: Vec<(FileId, PathBuf, EntryMeta)>,
+    pub complete: bool,
 }
 
 /// `similar`：相似查询的参照图（与 `query.similar` 要一致，见 `query::compile_with`）。
@@ -2470,13 +2477,19 @@ impl Indexer {
 
     /// 懒建索引按目录会话的条目核对：新的与变了的填成 `Listed` 入队，没变的不动，
     /// 范围里（不含子目录时只看根的直接下级）不在 `known` 里的与落进嵌套库里的删掉。
+    /// 扫描还没完成（`known.complete` 为假）时快照只是已扫到的一部分：只新增与更新、不删，
+    /// 等扫描完成后版本变了（`Done` 也算一条事件）再整份核对。
     fn reconcile_dir(
         &mut self,
         slot: usize,
         recursive: bool,
         excluded: &[String],
-        known: Vec<(FileId, PathBuf, EntryMeta)>,
+        known: KnownItems,
     ) {
+        let KnownItems {
+            items: known,
+            complete,
+        } = known;
         let out_dir = self.out_dir.clone();
         let Some(r) = self.root_mut(slot) else { return };
         let root = r.ix.root.clone();
@@ -2508,7 +2521,7 @@ impl Indexer {
                 .iter()
                 .filter(|x| {
                     let covered = recursive || !x.rel.contains('/');
-                    skipped(&x.rel) || (covered && !seen.contains(&x.rel))
+                    skipped(&x.rel) || (complete && covered && !seen.contains(&x.rel))
                 })
                 .map(|x| x.rel.clone())
                 .collect();
@@ -3509,7 +3522,12 @@ mod tests {
             root.to_path_buf(),
             recursive,
             v,
-            Box::new(move || Some(known)),
+            Box::new(move || {
+                Some(KnownItems {
+                    items: known,
+                    complete: true,
+                })
+            }),
         )
     }
 
@@ -3558,6 +3576,46 @@ mod tests {
         // 建好的索引写进了 dir-*.glix。
         h.flush(Duration::from_secs(5));
         assert_eq!(dir_files(&k).len(), 1);
+    }
+
+    #[test]
+    fn folder_scope_partial_snapshot_keeps_records_until_the_scan_is_done() {
+        let k = Kit::new();
+        two(&k);
+        let (h, ev) = k.start();
+        let root = k.lib.path();
+        let full = known_of(&k, root, true);
+        let ask = |v: u64, items: Vec<(FileId, PathBuf, EntryMeta)>, complete: bool| {
+            h.folder_scope(
+                1,
+                root.to_path_buf(),
+                true,
+                v,
+                Box::new(move || Some(KnownItems { items, complete })),
+            )
+        };
+        ask(1, full.clone(), true);
+        wait_built(&ev, 0, 2);
+        // 刷新后扫描还在进行：快照里只有 a_red，b_blue 还没扫到。
+        let partial: Vec<_> = full
+            .iter()
+            .filter(|x| x.1.ends_with("a_red.png"))
+            .cloned()
+            .collect();
+        let scope = ask(2, partial.clone(), false);
+        let r = h.query(scoped(json!({"text": "png"}), scope.clone()));
+        assert_eq!(names(&k, &r), vec!["a_red.png", "sub/b_blue.png"]);
+        let r = h.query(scoped(
+            json!({"colors": [{"target": {"preset": "blue"}, "closeness": 0.5, "minShare": 0.3}]}),
+            scope,
+        ));
+        assert_eq!(names(&k, &r), vec!["sub/b_blue.png"]);
+        assert_eq!(r.pending, 0, "已建好的特征还在：{r:?}");
+        assert_eq!(k.log().iter().filter(|l| l.starts_with("f:")).count(), 2);
+        // 扫描完成的快照里仍没有 b_blue：这时才删。
+        let scope = ask(3, partial, true);
+        let r = h.query(scoped(json!({"text": "png"}), scope));
+        assert_eq!(names(&k, &r), vec!["a_red.png"]);
     }
 
     #[test]
@@ -3709,7 +3767,10 @@ mod tests {
                 v,
                 Box::new(move || {
                     c.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                    Some(known)
+                    Some(KnownItems {
+                        items: known,
+                        complete: true,
+                    })
                 }),
             )
         };
