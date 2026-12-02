@@ -7,18 +7,18 @@ import { onSearchChanged, startInPlaceSync } from "./searchActions";
 export function startSearchSync(): () => void {
   let stopped = false;
   let unlisten: (() => void) | null = null;
-  // 许多测试只模拟了部分接口：订阅失败（含模拟返回空）一律静默
-  void Promise.resolve()
-    .then(() => onSearchEvent((e) => {
+  // onSearchEvent 不是函数（部分测试只模拟了一部分接口）时不订阅；真实的订阅失败要记录
+  const subscribe = typeof onSearchEvent === "function" ? onSearchEvent : null;
+  void subscribe?.((e) => {
     useSearch.getState().apply(e);
     useSmart.getState().apply(e);
     if (e.type === "changed") onSearchChanged();
-  }))
-    .then((fn) => {
-      if (stopped) fn?.();
-      else unlisten = fn ?? null;
+  })
+    ?.then((fn) => {
+      if (stopped) fn();
+      else unlisten = fn;
     })
-    .catch(() => {});
+    .catch((err) => console.error("search event subscription failed", err));
   void useSmart.getState().init().catch(() => {});
   const stopInPlace = startInPlaceSync();
   return () => {

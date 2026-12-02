@@ -76,7 +76,7 @@ describe("runSearch", () => {
     useCatalog.getState().begin(root(2));
     resolve(result([1]));
     await flush();
-    expect(useSearch.getState().inPlace).toBeNull();
+    expect(useSearch.getState().inPlace?.ids.size ?? 0).toBe(0);
   });
 
   it("较新的请求先返回、较旧的后到时不覆盖", async () => {
@@ -165,5 +165,61 @@ describe("清空", () => {
     actions.onSearchChanged();
     await vi.advanceTimersByTimeAsync(500);
     expect(searchQuery).not.toHaveBeenCalled();
+  });
+});
+
+describe("换根", () => {
+  it("换根后立即作废旧结果，重查不并入旧根的 id", async () => {
+    searchQuery.mockResolvedValue(result([1, 2]));
+    useSearch.getState().setQuery(q("a"));
+    actions.runSearch(q("a"));
+    await flush();
+    useCatalog.getState().begin(root(2));
+    setEntries([1, 2, 3]);
+    expect(useSearch.getState().inPlace!.ids.size).toBe(0);
+    searchQuery.mockResolvedValue(result([3]));
+    await vi.advanceTimersByTimeAsync(300);
+    expect([...useSearch.getState().inPlace!.ids]).toEqual([3]);
+    expect(searchQuery.mock.calls[searchQuery.mock.calls.length - 1][2]).toBe(2);
+  });
+});
+
+describe("查询失败", () => {
+  it("有上次结果时保留它", async () => {
+    searchQuery.mockResolvedValue(result([1, 2]));
+    useSearch.getState().setQuery(q("a"));
+    actions.runSearch(q("a"));
+    await flush();
+    searchQuery.mockRejectedValue("boom");
+    actions.refreshSearch();
+    await flush();
+    expect([...useSearch.getState().inPlace!.ids]).toEqual([1, 2]);
+  });
+
+  it("没有结果时落成明确的空结果，不留 null", async () => {
+    searchQuery.mockRejectedValue("boom");
+    useSearch.getState().setQuery(q("a"));
+    actions.runSearch(q("a"));
+    await flush();
+    const s = useSearch.getState();
+    expect(s.mode).toBe("inPlace");
+    expect(s.inPlace).not.toBeNull();
+    expect(s.inPlace!.ids.size).toBe(0);
+  });
+});
+
+describe("查询删空", () => {
+  it("setQuery 空查询：回到 idle、结果清掉、排序复原", async () => {
+    searchQuery.mockResolvedValue(result([1]));
+    useSearch.getState().setQuery(q("a"));
+    actions.runSearch(q("a"));
+    await flush();
+    useSearch.getState().setQuery(q(""));
+    const s = useSearch.getState();
+    expect(s.mode).toBe("idle");
+    expect(s.inPlace).toBeNull();
+    expect(useListView.getState().sort).toBe("name");
+    await vi.advanceTimersByTimeAsync(500);
+    expect(searchQuery).toHaveBeenCalledTimes(1);
   });
 });

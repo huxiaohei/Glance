@@ -13,6 +13,8 @@ let timer: ReturnType<typeof setTimeout> | null = null;
 /** 待发的重查里有用户改查询：整份重算，否则按粘住规则合并。 */
 let pendingFull = false;
 let lastQuery: SearchQuery | null = null;
+/** 当前 inPlace 结果属于哪个目录会话；粘住不跨会话（FileId 全进程通用，换根后同路径的 id 不变）。 */
+let resultGen: number | null = null;
 
 function cancelPending() {
   if (timer !== null) clearTimeout(timer);
@@ -25,6 +27,7 @@ function stopInPlace() {
   seq++;
   cancelPending();
   lastQuery = null;
+  resultGen = null;
   useListView.getState().setSearchSort(null);
 }
 
@@ -37,7 +40,7 @@ export function runSearch(q: SearchQuery, opts: { keep?: boolean } = {}): void {
   cancelPending();
   const generation = useCatalog.getState().root?.generation;
   if (generation === undefined) return;
-  const keep = !!opts.keep && lastQuery !== null && sameQuery(lastQuery, q);
+  const keep = !!opts.keep && lastQuery !== null && sameQuery(lastQuery, q) && resultGen === generation;
   lastQuery = q;
   const mine = ++seq;
 
@@ -67,9 +70,17 @@ export function runSearch(q: SearchQuery, opts: { keep?: boolean } = {}): void {
           }
         }
       }
+      resultGen = generation;
       useSearch.getState().setInPlace({ ids, score, pending: res.pending, offline: res.offline });
     })
-    .catch(() => {});
+    .catch(() => {
+      if (mine !== seq || useCatalog.getState().root?.generation !== generation) return;
+      // 失败：保留本会话里上一次的结果；没有就落成明确的空结果，inPlace 在原地过滤中不为 null
+      const st = useSearch.getState();
+      if (st.inPlace && resultGen === generation) return;
+      resultGen = generation;
+      st.setInPlace({ ids: new Set(), score: new Map(), pending: 0, offline: 0 });
+    });
 }
 
 /** Mod+R：按当前条件整份重算，粘住的图这时才离开（命令登记在后续任务）。 */
@@ -115,6 +126,15 @@ export function startInPlaceSync(): () => void {
     if (!sameQuery(prev.query, s.query)) schedule(true);
   });
   const offCatalog = useCatalog.subscribe((s, prev) => {
+    if (s.root?.generation !== prev.root?.generation) {
+      // 换根：旧结果立即作废（不留在新条目上闪现），整份重查
+      if (useSearch.getState().mode !== "inPlace") return;
+      seq++;
+      resultGen = null;
+      useSearch.getState().setInPlace({ ids: new Set(), score: new Map(), pending: 0, offline: 0 });
+      schedule(true);
+      return;
+    }
     if (s.listVersion !== prev.listVersion) onSearchChanged();
   });
   return () => {
@@ -129,4 +149,5 @@ export function resetSearchActions(): void {
   seq++;
   cancelPending();
   lastQuery = null;
+  resultGen = null;
 }
