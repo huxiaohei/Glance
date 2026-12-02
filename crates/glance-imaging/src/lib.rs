@@ -5,7 +5,9 @@ mod edit;
 mod encode;
 mod error;
 mod exifblob;
+mod features;
 pub mod heif;
+mod jpegsmall;
 pub mod psd;
 mod oklab;
 mod palette;
@@ -32,7 +34,9 @@ pub use oklab::{Lab, delta_e, oklab_to_srgb, pack_lab, srgb_to_oklab, unpack_lab
 pub use palette::{
     ColorTarget, Palette, Preset, Swatch, color_matches, color_score, dominant_colors,
 };
-pub use phash::{hamming, pair_distance, phash, phash_center};
+pub use features::{Features, NEAR_DUP_MAX, NEAR_DUP_RATIO, SIMILAR_MAX, features};
+pub use jpegsmall::jpeg_small;
+pub use phash::{hamming, is_flat, pair_distance, phash, phash_center};
 pub use quantize::quantize;
 pub use removebg::{RemoveBg, pick, remove_bg};
 pub use error::ImagingError;

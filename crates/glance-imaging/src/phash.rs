@@ -42,13 +42,12 @@ fn gray_at(data: &[u8], i: usize) -> f32 {
     v * a + 128.0 * (1.0 - a)
 }
 
-fn hash_rect(img: &RgbaView, rx: usize, ry: usize, rw: usize, rh: usize) -> u64 {
+/// 面积平均到 32×32 的灰度格；输入为空或长度不符时返回 None。
+fn gray_grid(img: &RgbaView, rx: usize, ry: usize, rw: usize, rh: usize) -> Option<[[f32; N]; N]> {
     let (w, h) = (img.width as usize, img.height as usize);
-    let Some(len) = w.checked_mul(h).and_then(|n| n.checked_mul(4)) else {
-        return 0;
-    };
+    let len = w.checked_mul(h)?.checked_mul(4)?;
     if rw == 0 || rh == 0 || img.data.len() != len {
-        return 0;
+        return None;
     }
     // 面积平均到 32×32（小图时每格至少取一个像素）
     let mut grid = [[0f32; N]; N];
@@ -67,6 +66,32 @@ fn hash_rect(img: &RgbaView, rx: usize, ry: usize, rw: usize, rh: usize) -> u64 
             *cell = sum / ((y1 - y0) * (x1 - x0)) as f32;
         }
     }
+    Some(grid)
+}
+
+/// 灰度标准差低于此值的图算“平的”（纯色、几乎没有结构）：它们的指纹是浮点噪声。
+const FLAT_STD: f32 = 2.0;
+
+/// 32×32 灰度的标准差 < 2.0（纯色或几乎没有结构）。空输入或长度不符也算平的。
+pub fn is_flat(img: RgbaView) -> bool {
+    let Some(grid) = gray_grid(&img, 0, 0, img.width as usize, img.height as usize) else {
+        return true;
+    };
+    let n = (N * N) as f32;
+    let mean = grid.iter().flatten().sum::<f32>() / n;
+    let var = grid
+        .iter()
+        .flatten()
+        .map(|v| (v - mean).powi(2))
+        .sum::<f32>()
+        / n;
+    var.sqrt() < FLAT_STD
+}
+
+fn hash_rect(img: &RgbaView, rx: usize, ry: usize, rw: usize, rh: usize) -> u64 {
+    let Some(grid) = gray_grid(img, rx, ry, rw, rh) else {
+        return 0;
+    };
     // 余弦表：cos[k][n] = cos((2n+1)kπ/64)，只要前 8 个频率
     let mut cos = [[0f32; N]; K];
     for (k, r) in cos.iter_mut().enumerate() {
@@ -208,6 +233,18 @@ mod tests {
             phash_center(view(&a, 200, 200)),
             phash_center(view(&b, 200, 200))
         );
+    }
+
+    #[test]
+    fn solid_colors_are_flat_textured_is_not() {
+        let solid = |c: [u8; 4]| c.repeat(64 * 48);
+        for c in [[255, 0, 0, 255], [10, 200, 30, 255], [0, 0, 0, 0]] {
+            let d = solid(c);
+            assert!(is_flat(view(&d, 64, 48)));
+        }
+        let t = blocks(5, 128, 96);
+        assert!(!is_flat(view(&t, 128, 96)));
+        assert!(is_flat(view(&[], 0, 0)));
     }
 
     #[test]

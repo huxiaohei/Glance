@@ -432,6 +432,146 @@ pub fn jpeg_with_exif(tiff: &[u8]) -> Vec<u8> {
     crate::encode::encode_jpeg(img, 80, [255, 255, 255], None, Some(tiff)).unwrap()
 }
 
+/// V1.2-C 相似图样张：20 张底图各配 5 个变体（JPG q80、缩一半、四边裁 5%、亮度 +8%、角上 10% 水印）
+/// 外加 300 张干扰图。名字为 `bNN_orig.png`、`bNN_jpg.jpg`、`bNN_half.png`、`bNN_crop.png`、
+/// `bNN_bright.png`、`bNN_mark.png` 与 `dNNN.png`；同一底图的名字以相同的 `bNN` 开头。
+/// 图是确定性的低频纹理（同种子同字节），不依赖外部随机数库。
+pub fn similar_set(seed: u64) -> Vec<(String, Vec<u8>)> {
+    const W: u32 = 256;
+    const H: u32 = 192;
+    let png = |w: u32, h: u32, d: &[u8]| {
+        crate::encode::encode_png_fast(crate::encode::RgbaView {
+            width: w,
+            height: h,
+            data: d,
+        })
+        .unwrap()
+    };
+    let mut out = Vec::new();
+    for i in 0..20u64 {
+        let base = texture(seed ^ (i + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15), W, H);
+        let name = |kind: &str| format!("b{i:02}_{kind}");
+        out.push((name("orig.png"), png(W, H, &base)));
+        let jpg = crate::encode::encode_jpeg(
+            crate::encode::RgbaView {
+                width: W,
+                height: H,
+                data: &base,
+            },
+            80,
+            [255, 255, 255],
+            None,
+            None,
+        )
+        .unwrap();
+        out.push((name("jpg.jpg"), jpg));
+        let (hw, hh) = (W / 2, H / 2);
+        let mut half = Vec::with_capacity((hw * hh * 4) as usize);
+        for y in 0..hh {
+            for x in 0..hw {
+                for c in 0..4 {
+                    let at = |dx: u32, dy: u32| {
+                        u32::from(base[(((2 * y + dy) * W + 2 * x + dx) * 4 + c) as usize])
+                    };
+                    half.push(((at(0, 0) + at(1, 0) + at(0, 1) + at(1, 1)) / 4) as u8);
+                }
+            }
+        }
+        out.push((name("half.png"), png(hw, hh, &half)));
+        let (mx, my) = (W * 5 / 100, H * 5 / 100);
+        let (cw, ch) = (W - 2 * mx, H - 2 * my);
+        let mut crop = Vec::with_capacity((cw * ch * 4) as usize);
+        for y in 0..ch {
+            let from = (((y + my) * W + mx) * 4) as usize;
+            crop.extend_from_slice(&base[from..from + (cw * 4) as usize]);
+        }
+        out.push((name("crop.png"), png(cw, ch, &crop)));
+        let mut bright = base.clone();
+        for p in bright.chunks_exact_mut(4) {
+            for c in &mut p[..3] {
+                *c = (f32::from(*c) * 1.08).round().min(255.0) as u8;
+            }
+        }
+        out.push((name("bright.png"), png(W, H, &bright)));
+        let mut mark = base.clone();
+        for y in (H - H / 10)..H {
+            for x in (W - W / 10)..W {
+                let v = if (x / 4 + y / 4) % 2 == 0 { 255 } else { 20 };
+                mark[((y * W + x) * 4) as usize..][..4].copy_from_slice(&[v, v, v, 255]);
+            }
+        }
+        out.push((name("mark.png"), png(W, H, &mark)));
+    }
+    for j in 0..300u64 {
+        let d = texture(seed ^ (j + 1000).wrapping_mul(0xD6E8_FEB8_6659_FD93), W, H);
+        out.push((format!("d{j:03}.png"), png(W, H, &d)));
+    }
+    out
+}
+
+/// 低频余弦叠加成的彩色纹理（`similar_set` 的底图与干扰图都是它）（每个通道各自一组随机系数），RGBA 不透明。
+pub fn texture(seed: u64, w: u32, h: u32) -> Vec<u8> {
+    let mut s = seed;
+    let mut rnd = move || {
+        s = s.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = s;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        ((z ^ (z >> 31)) >> 11) as f32 / (1u64 << 53) as f32
+    };
+    // 每通道 8×8 个低频项：幅度 ∈ [-1, 1]，相位固定为 0（纯余弦基），高频略衰减
+    let mut coef = [[[0f32; 8]; 8]; 3];
+    for ch in &mut coef {
+        for (v, row) in ch.iter_mut().enumerate() {
+            for (u, c) in row.iter_mut().enumerate() {
+                *c = (rnd() * 2.0 - 1.0) / (1.0 + 0.15 * (u + v) as f32);
+            }
+        }
+        ch[0][0] = 0.0;
+    }
+    // 可分离计算：先沿 x 把每行系数合成，再沿 y 合成，每像素只剩 8 次乘加
+    let pi = std::f32::consts::PI;
+    let cos_x: Vec<Vec<f32>> = (0..8)
+        .map(|i| {
+            (0..w)
+                .map(|x| (pi * i as f32 * (x as f32 + 0.5) / w as f32).cos())
+                .collect()
+        })
+        .collect();
+    let cos_y: Vec<Vec<f32>> = (0..8)
+        .map(|j| {
+            (0..h)
+                .map(|y| (pi * j as f32 * (y as f32 + 0.5) / h as f32).cos())
+                .collect()
+        })
+        .collect();
+    // rows[ch][j][x]
+    let rows: Vec<Vec<Vec<f32>>> = coef
+        .iter()
+        .map(|ch| {
+            (0..8)
+                .map(|j| {
+                    (0..w as usize)
+                        .map(|x| (0..8).map(|i| ch[j][i] * cos_x[i][x]).sum())
+                        .collect()
+                })
+                .collect()
+        })
+        .collect();
+    let mut d = Vec::with_capacity((w * h * 4) as usize);
+    for y in 0..h as usize {
+        let cy: Vec<f32> = cos_y.iter().map(|r| r[y]).collect();
+        for x in 0..w as usize {
+            for ch in &rows {
+                let v: f32 = ch.iter().zip(&cy).map(|(r, c)| r[x] * c).sum();
+                d.push((128.0 + v * 28.0).clamp(0.0, 255.0) as u8);
+            }
+            d.push(255);
+        }
+    }
+    d
+}
+
 #[cfg(test)]
 mod gps_tests {
     use super::*;

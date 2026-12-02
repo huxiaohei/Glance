@@ -584,6 +584,25 @@ mod tests {
     }
 
     #[test]
+    fn closeness_widens_preset_hue_band() {
+        // 蓝的色相区间从 225° 起；218° 的颜色（青蓝之间）接近程度 0 时不算蓝，1 时放宽 15° 后算
+        let h = 218f32.to_radians();
+        let lab = Lab {
+            l: 0.55,
+            a: 0.12 * h.cos(),
+            b: 0.12 * h.sin(),
+        };
+        assert!((lab.hue_deg() - 218.0).abs() < 0.01);
+        let p = Palette {
+            swatches: vec![Swatch { lab, share: 1.0 }],
+            alpha_share: 0.0,
+        };
+        let t = ColorTarget::Preset(Preset::Blue);
+        assert!(!color_matches(&p, &t, 0.0, 0.5));
+        assert!(color_matches(&p, &t, 1.0, 0.5));
+    }
+
+    #[test]
     fn near_identical_regions_collapse() {
         // ΔE < 0.04 的两块合成一个主色
         let p = pal(&[([128, 128, 128, 255], 0.5), ([131, 128, 128, 255], 0.5)]);

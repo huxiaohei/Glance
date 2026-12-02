@@ -33,6 +33,8 @@ pub enum Preset {
     Gps,
     /// V1.2-C 的颜色校准样张：按占比拼的色块图（玫红 40%、灰底 3% 红点、深蓝 / 藏青 / 深灰、半透明等）。
     Colors,
+    /// V1.2-C 的相似图样张：20 张底图各带 5 个变体（JPG、缩小、裁边、提亮、水印）加 300 张干扰图。
+    Similar,
 }
 
 #[derive(Parser)]
@@ -57,6 +59,7 @@ pub fn generate(preset: Preset, out: &Path, count: usize) -> Result<Vec<PathBuf>
         Preset::Shots => shots(out, count),
         Preset::Gps => gps(out),
         Preset::Colors => colors(out),
+        Preset::Similar => similar(out),
     }
 }
 
@@ -769,6 +772,16 @@ fn colors(out: &Path) -> Result<Vec<PathBuf>> {
     Ok(files)
 }
 
+fn similar(out: &Path) -> Result<Vec<PathBuf>> {
+    let mut files = Vec::new();
+    for (name, bytes) in glance_imaging::testkit::similar_set(7) {
+        let path = out.join(name);
+        fs::write(&path, bytes)?;
+        files.push(path);
+    }
+    Ok(files)
+}
+
 fn write_png_dims(path: &Path, rgb: &[u8], w: u32, h: u32) -> Result<()> {
     PngEncoder::new(BufWriter::new(File::create(path)?)).write_image(
         rgb,
@@ -836,6 +849,44 @@ mod tests {
         assert_eq!(files.len(), 9);
         for sub in ["蜀国", "魏国", "吴国 备选"] {
             assert_eq!(std::fs::read_dir(dir.path().join(sub)).unwrap().count(), 3);
+        }
+    }
+
+    #[test]
+    fn colors_preset_writes_all() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = generate(Preset::Colors, dir.path(), 0).unwrap();
+        assert_eq!(files.len(), 12);
+        for f in &files {
+            assert_eq!(
+                image::image_dimensions(f).unwrap(),
+                (200, 100),
+                "{}",
+                f.display()
+            );
+        }
+        let names: Vec<_> = files
+            .iter()
+            .map(|f| f.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert!(names.contains(&"rose40_gray60.png".to_string()));
+    }
+
+    #[test]
+    fn similar_preset_writes_all() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = generate(Preset::Similar, dir.path(), 0).unwrap();
+        // 20 张底图 × 6（原图加 5 个变体）+ 300 张干扰图
+        assert_eq!(files.len(), 20 * 6 + 300);
+        let on_disk = std::fs::read_dir(dir.path()).unwrap().count();
+        assert_eq!(on_disk, files.len());
+        for f in &files {
+            let bytes = std::fs::read(f).unwrap();
+            assert!(
+                glance_imaging::src_format_of(&bytes).is_some(),
+                "{}",
+                f.display()
+            );
         }
     }
 
