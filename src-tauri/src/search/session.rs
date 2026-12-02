@@ -9,6 +9,7 @@
 use crate::catalog::events::{CatalogEvent, Dim, Entry, OpenError, RenamedItem};
 use crate::catalog::registry::{FileId, Registry};
 use crate::library::LibraryRoot;
+use crate::library::model::LibraryId;
 use crate::search::events::SearchEvent;
 use crate::search::query::{Clock, Scope, SearchQuery};
 use crate::search::worker::{Handle, QueryReq, ResolvedScope, SessionReq, SessionRow};
@@ -175,6 +176,10 @@ pub struct SearchSession {
     /// 上一次求值时范围里有库还没进索引线程：之后任何根变了都重算。
     partial: bool,
     counts: SearchCounts,
+    /// 查重结果：一次快照，只跟上删除与改名，不随查询与索引重算。
+    fixed: bool,
+    /// 查重结果里各图的组号。
+    dup: HashMap<u32, u32>,
 }
 
 impl SearchSession {
@@ -199,42 +204,138 @@ impl SearchSession {
             slots: Vec::new(),
             partial: false,
             counts: SearchCounts::default(),
+            fixed: false,
+            dup: HashMap::new(),
         };
         let d = s.compute(true);
-        let generation = s.ctx.generation;
-        let total = s.items.len();
+        s.emit_opening(d);
+        let counts = s.counts;
+        Ok((s, counts))
+    }
+
+    /// 查重结果作为搜索会话打开：`rows` 是（记录，组号），已按组与组内顺序排好；分数按这个顺序
+    /// 从大到小给（按分数降序就是结果的顺序）。`lib` 是查重的素材库，`cursor` 是取快照时的改名游标。
+    /// 快照之后已删掉或改名的文件先跟上再发；之后只跟上删除与改名，不重算、不加新图。
+    pub fn open_fixed(
+        ctx: Ctx,
+        libs: Vec<LibraryRoot>,
+        lib: LibraryId,
+        rows: Vec<(SessionRow, u32)>,
+        cursor: u64,
+    ) -> Result<(SearchSession, SearchCounts), OpenError> {
+        if !libs.iter().any(|l| l.id == lib) {
+            return Err(OpenError::NotFound);
+        }
+        let names = display_names(&libs.iter().map(|l| l.root.clone()).collect::<Vec<_>>());
+        let query = SearchQuery {
+            text: String::new(),
+            scope: Scope::Lib { id: lib, dir: None },
+            tags: None,
+            colors: None,
+            formats: None,
+            size: None,
+            orient: None,
+            rating: None,
+            time: None,
+            more: None,
+            similar: None,
+        };
+        let mut s = SearchSession {
+            ctx,
+            libs,
+            names,
+            query,
+            clock: Clock {
+                now_ms: 0,
+                tz_offset_min: 0,
+            },
+            items: HashMap::new(),
+            cursor,
+            slots: Vec::new(),
+            partial: false,
+            counts: SearchCounts::default(),
+            fixed: true,
+            dup: HashMap::new(),
+        };
+        let n = rows.len() as u32;
+        let mut order = Vec::new();
+        for (pos, (row, group)) in rows.into_iter().enumerate() {
+            let id = s.ctx.registry.register(&row.path).0;
+            if s.items.contains_key(&id) {
+                continue;
+            }
+            s.dup.insert(id, group);
+            s.items.insert(id, (row, n - pos as u32));
+            order.push(id);
+        }
+        // 只为跟上快照之后的删除与改名；结果还没发出去，差不用发。
+        s.compute(false);
+        let mut d = Diff::default();
+        for id in order {
+            let Some((row, score)) = s.items.get(&id) else {
+                continue;
+            };
+            let Some(e) = s.entry(id, row, *score) else {
+                continue;
+            };
+            d.upserts.push(e);
+            d.dims.extend(Self::dim(id, row));
+            d.added.push((id, row.path.clone()));
+        }
+        s.emit_opening(d);
+        let counts = s.counts;
+        Ok((s, counts))
+    }
+
+    /// 同 [`open_fixed`](Self::open_fixed)，panic 兜成 `Unreadable`。
+    pub fn open_fixed_guarded(
+        ctx: Ctx,
+        libs: Vec<LibraryRoot>,
+        lib: LibraryId,
+        rows: Vec<(SessionRow, u32)>,
+        cursor: u64,
+    ) -> Result<(SearchSession, SearchCounts), OpenError> {
+        catch_unwind(AssertUnwindSafe(|| {
+            Self::open_fixed(ctx, libs, lib, rows, cursor)
+        }))
+        .unwrap_or(Err(OpenError::Unreadable))
+    }
+
+    /// 第一份结果：`batch` → `dims` → `metaProgress { finished }` → `done`，再交素材库线程发
+    /// `rootLibs` 与全量 `annots`。
+    fn emit_opening(&self, d: Diff) {
+        let generation = self.ctx.generation;
+        let total = self.items.len();
         for entries in d.upserts.chunks(CHUNK) {
-            s.send(CatalogEvent::Batch {
+            self.send(CatalogEvent::Batch {
                 generation,
                 entries: entries.to_vec(),
             });
         }
         for items in d.dims.chunks(CHUNK) {
-            s.send(CatalogEvent::Dims {
+            self.send(CatalogEvent::Dims {
                 generation,
                 items: items.to_vec(),
             });
         }
-        s.send(CatalogEvent::MetaProgress {
+        self.send(CatalogEvent::MetaProgress {
             generation,
             done: total,
             total,
             finished: true,
         });
-        s.send(CatalogEvent::Done { generation, total });
-        if !s.cancelled() {
-            let libs = s
+        self.send(CatalogEvent::Done { generation, total });
+        if !self.cancelled() {
+            let libs = self
                 .libs
                 .iter()
-                .zip(&s.names)
+                .zip(&self.names)
                 .map(|(l, n)| (l.id, n.clone()))
                 .collect();
-            s.ctx
+            self.ctx
                 .library
                 .session_opened_virtual(generation, libs, d.added);
         }
-        let counts = s.counts;
-        Ok((s, counts))
     }
 
     /// 同 [`open`](Self::open)，第一次求值里的 panic 兜成 `Unreadable`（此时原会话已取消，
@@ -290,8 +391,8 @@ impl SearchSession {
                         refresh,
                         reply,
                     }) => {
-                        // 不接“当前文件夹”与不认识的库：会话不变。
-                        if check_scope(&self.libs, &query).is_ok() {
+                        // 不接“当前文件夹”与不认识的库：会话不变。查重结果不换查询。
+                        if !self.fixed && check_scope(&self.libs, &query).is_ok() {
                             let full = refresh || *query != self.query;
                             self.query = *query;
                             self.clock = clock;
@@ -385,6 +486,7 @@ impl SearchSession {
             size: row.size,
             mtime_ms: row.mtime_ms,
             score: Some(score),
+            dup: self.dup.get(&id).copied(),
         })
     }
 
@@ -427,6 +529,7 @@ impl SearchSession {
             },
             keep,
             since: self.cursor,
+            fixed: self.fixed,
         });
         self.cursor = resp.cursor;
         self.counts = if similar {

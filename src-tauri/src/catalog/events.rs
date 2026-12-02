@@ -13,6 +13,9 @@ pub struct Entry {
     /// 搜索会话里的相关度（越大越相关）；目录会话没有。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub score: Option<u32>,
+    /// 查重结果里的组号（从 1 起）；别处没有。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dup: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -99,6 +102,7 @@ mod tests {
                 size: 12,
                 mtime_ms: 1700000000000,
                 score: None,
+                dup: None,
             }],
         };
         assert_eq!(
@@ -111,10 +115,11 @@ mod tests {
             size: 12,
             mtime_ms: 1,
             score: Some(8),
+            dup: Some(3),
         };
         assert_eq!(
             serde_json::to_string(&scored).unwrap(),
-            r#"{"id":7,"relPath":"参考图/赵云.png","size":12,"mtimeMs":1,"score":8}"#
+            r#"{"id":7,"relPath":"参考图/赵云.png","size":12,"mtimeMs":1,"score":8,"dup":3}"#
         );
         assert_eq!(
             serde_json::to_string(&CatalogEvent::Done { generation: 3, total: 1 }).unwrap(),

@@ -576,6 +576,7 @@ mod tests {
                     size: 1,
                     mtime_ms: 1,
                     score: None,
+                    dup: None,
                 },
                 Entry {
                     id: 4,
@@ -583,6 +584,7 @@ mod tests {
                     size: 1,
                     mtime_ms: 1,
                     score: None,
+                    dup: None,
                 },
             ],
             upsert_paths: vec![(3, img), (4, broken)],

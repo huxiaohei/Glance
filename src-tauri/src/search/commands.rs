@@ -1,5 +1,6 @@
 //! 搜索的前端命令（设计 9.1 原地过滤、9.2 搜索会话）。
 
+use super::dup::{self, DupMode, DupState};
 use super::events::SmartCount;
 use super::query::{Clock, SearchQuery};
 use super::session;
@@ -8,9 +9,10 @@ use super::worker::{Handle, KnownFn, QueryReq};
 use crate::catalog::events::{CatalogEvent, OpenError, RootInfo, RootKind};
 use crate::catalog::registry::Registry;
 use crate::catalog::session::Sessions;
+use crate::library::model::LibraryId;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::ipc::Channel;
 use tauri::{Emitter, Manager};
 
@@ -150,10 +152,27 @@ fn open_session(
     seq: u64,
     on_event: Channel<CatalogEvent>,
 ) -> Result<SearchOpened, OpenError> {
+    let libs = app.state::<crate::library::Handle>().session_libs();
+    session::check_scope(&libs, &query)?;
+    start_virtual(app, libs, name, seq, on_event, |ctx, libs| {
+        session::SearchSession::open_guarded(ctx, libs, query, clock)
+    })
+}
+
+/// 取消原目录会话、开一个虚拟根的搜索会话（`open` 求第一份结果并发出事件）并起会话线程。
+fn start_virtual(
+    app: &tauri::AppHandle,
+    libs: Vec<crate::library::LibraryRoot>,
+    name: String,
+    seq: u64,
+    on_event: Channel<CatalogEvent>,
+    open: impl FnOnce(
+        session::Ctx,
+        Vec<crate::library::LibraryRoot>,
+    ) -> Result<(session::SearchSession, session::SearchCounts), OpenError>,
+) -> Result<SearchOpened, OpenError> {
     let sessions = app.state::<Sessions>();
     let library = app.state::<crate::library::Handle>().inner().clone();
-    let libs = library.session_libs();
-    session::check_scope(&libs, &query)?;
     let (generation, cancel) = sessions.begin(seq).ok_or(OpenError::Superseded)?;
     // 上一个目录会话已被取代：素材库线程不再把它的根当作正在看的目录。
     library.session_closed(generation);
@@ -185,7 +204,7 @@ fn open_session(
         }),
         delay: session::DEBOUNCE,
     };
-    let (s, counts) = session::SearchSession::open_guarded(ctx, libs, query, clock)?;
+    let (s, counts) = open(ctx, libs)?;
     std::thread::Builder::new()
         .name("glance-search".into())
         .spawn(move || s.run(rx))
@@ -202,6 +221,76 @@ fn open_session(
         pending: counts.pending,
         offline: counts.offline,
     })
+}
+
+/// 查找一个素材库里的重复图片（设计 10.6）：在后台线程上算（进度经 `search` 事件 `dupProgress`，
+/// [`search_dup_cancel`] 或新的查重可取消），算完把结果作为搜索会话打开（同 [`search_open`]：
+/// 取消原目录会话，事件经 `on_event` 推送）。条目带组号 `dup`，分数按结果顺序从大到小；
+/// 会话是一次快照，不随索引重算，文件被删照常 `removed`。不认识的库、库不在索引里或离线 →
+/// `NotFound`；被取消或被更新的打开请求取代 → `Superseded`（不开会话）。
+#[tauri::command]
+pub async fn search_dup(
+    lib: LibraryId,
+    mode: DupMode,
+    name: String,
+    seq: u64,
+    on_event: Channel<CatalogEvent>,
+    app: tauri::AppHandle,
+) -> Result<RootInfo, OpenError> {
+    app.state::<Sessions>().note(seq);
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<DupState>();
+        let cancel = state.begin();
+        let r = run_dup(&app, lib, mode, name, seq, on_event, &cancel);
+        state.end(&cancel);
+        r
+    })
+    .await
+    .map_err(|_| OpenError::Unreadable)?
+}
+
+fn run_dup(
+    app: &tauri::AppHandle,
+    lib: LibraryId,
+    mode: DupMode,
+    name: String,
+    seq: u64,
+    on_event: Channel<CatalogEvent>,
+    cancel: &AtomicBool,
+) -> Result<RootInfo, OpenError> {
+    let libs = app.state::<crate::library::Handle>().session_libs();
+    let uid = libs
+        .iter()
+        .find(|l| l.id == lib)
+        .map(|l| l.uid.clone())
+        .ok_or(OpenError::NotFound)?;
+    let index = app.state::<Handle>().inner().clone();
+    let emitter = app.clone();
+    let progress = move |done: u32, total: u32| {
+        let _ = emitter.emit(
+            super::events::EVENT,
+            super::events::SearchEvent::DupProgress { done, total },
+        );
+    };
+    let job = dup::Job {
+        index: &index,
+        uid: &uid,
+        mode,
+        cancel,
+        progress: &progress,
+    };
+    let opened = dup::run(job, |found| {
+        start_virtual(app, libs, name, seq, on_event, |ctx, libs| {
+            session::SearchSession::open_fixed_guarded(ctx, libs, lib, found.rows, found.cursor)
+        })
+    })?;
+    Ok(opened.root)
+}
+
+/// 取消正在算的查重（没有时什么都不做）；被取消的那一次不开会话。
+#[tauri::command]
+pub async fn search_dup_cancel(app: tauri::AppHandle) {
+    app.state::<DupState>().cancel();
 }
 
 /// 同一搜索会话换查询（查询变了或 `refresh` 时整份重算，否则按粘住规则）。
@@ -517,6 +606,7 @@ mod tests {
                     size: 1,
                     mtime_ms: 1,
                     score: None,
+                    dup: None,
                 }
             })
             .collect();

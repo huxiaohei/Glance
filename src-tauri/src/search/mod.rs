@@ -3,6 +3,7 @@
 
 pub mod build;
 pub mod commands;
+pub mod dup;
 pub mod events;
 pub mod mirror;
 pub mod model;

@@ -101,6 +101,15 @@ pub struct SessionReq {
     pub query: QueryReq,
     pub keep: Vec<(String, String)>,
     pub since: u64,
+    /// 只核对 `keep`、不求命中（查重结果是一次快照，不随索引重算）。
+    pub fixed: bool,
+}
+
+/// 查重用的一个素材库的记录快照：库根、全部记录与此刻的改名游标（作搜索会话的第一个 `since`）。
+pub struct DupSnapshot {
+    pub root: PathBuf,
+    pub recs: Vec<Rec>,
+    pub cursor: u64,
 }
 
 /// 一条索引记录在搜索会话里要用的样子。
@@ -175,6 +184,9 @@ enum Msg {
     Query(Box<QueryReq>, Sender<QueryResp>),
     Session(Box<SessionReq>, Sender<SessionResp>),
     Status(Sender<IndexStatus>),
+    DupSnapshot(String, Sender<Option<DupSnapshot>>),
+    /// 查重算出的内容哈希：（相对路径，大小，修改时间，哈希）。
+    SetBlakes(String, Vec<(String, u64, i64, [u8; 16])>),
     LibScope(Option<Vec<String>>, Sender<ResolvedScope>),
     FolderScope {
         generation: u32,
@@ -529,6 +541,18 @@ impl Handle {
         self.ask(Msg::Status, IndexStatus::default())
     }
 
+    /// 查重用：某个在线素材库的全部记录（复制一份）；库不在索引里或离线时 `None`。
+    pub fn dup_snapshot(&self, uid: &str) -> Option<DupSnapshot> {
+        self.ask(|r| Msg::DupSnapshot(uid.to_string(), r), None)
+    }
+
+    /// 查重算出的内容哈希写回索引（记录的大小或修改时间已变的不写）。不等回信。
+    pub fn set_blakes(&self, uid: &str, items: Vec<(String, u64, i64, [u8; 16])>) {
+        if !items.is_empty() {
+            self.send(Msg::SetBlakes(uid.to_string(), items));
+        }
+    }
+
     /// “当前文件夹”的查询范围。`known` 是目录会话已有的条目（绝对路径）。
     ///
     /// 根在某个素材库里：该库加目录前缀。否则用这个文件夹的懒建 `Dir` 索引（内存里只留当前这一份，
@@ -705,7 +729,7 @@ fn run_job(runner: &Runner, job: Job) -> (bool, JobOut) {
 }
 
 /// `/` 分隔的相对路径接到根上。
-fn join_rel(root: &Path, rel: &str) -> PathBuf {
+pub(super) fn join_rel(root: &Path, rel: &str) -> PathBuf {
     let mut p = root.to_path_buf();
     p.extend(rel.split('/'));
     p
@@ -1118,6 +1142,19 @@ impl Indexer {
             Msg::Status(r) => {
                 let _ = r.send(self.status());
             }
+            Msg::DupSnapshot(uid, r) => {
+                let snap = self
+                    .lib_slot(&uid)
+                    .and_then(|s| self.root(s))
+                    .filter(|r| r.online)
+                    .map(|r| DupSnapshot {
+                        root: r.ix.root.clone(),
+                        recs: r.ix.recs.clone(),
+                        cursor: self.rename_seq,
+                    });
+                let _ = r.send(snap);
+            }
+            Msg::SetBlakes(uid, items) => self.on_set_blakes(&uid, items),
             Msg::LibScope(uids, r) => {
                 let _ = r.send(self.lib_scope(uids));
             }
@@ -1208,6 +1245,19 @@ impl Indexer {
         self.changed.insert(slot as u32);
         self.changed_at
             .get_or_insert_with(|| Instant::now() + CHANGED_DELAY);
+    }
+
+    fn on_set_blakes(&mut self, uid: &str, items: Vec<(String, u64, i64, [u8; 16])>) {
+        let Some(slot) = self.lib_slot(uid) else {
+            return;
+        };
+        let Some(r) = self.roots.get_mut(slot).and_then(Option::as_mut) else {
+            return;
+        };
+        // 写了的记录标脏，由写盘防抖（`tick`）写出。
+        for (rel, size, mtime_ms, blake) in items {
+            r.ix.set_blake(&rel, size, mtime_ms, blake);
+        }
     }
 
     fn lib_slot(&self, uid: &str) -> Option<usize> {
@@ -2121,10 +2171,19 @@ impl Indexer {
     }
 
     fn session_query(&self, req: SessionReq) -> SessionResp {
-        let SessionReq { query, keep, since } = req;
+        let SessionReq {
+            query,
+            keep,
+            since,
+            fixed,
+        } = req;
         let scope = query.scope.clone();
         let mut counts = QueryResp::default();
-        let merged = self.ranked(query, &mut counts);
+        let merged = if fixed {
+            Vec::new()
+        } else {
+            self.ranked(query, &mut counts)
+        };
         let hits = merged
             .into_iter()
             .filter_map(|(slot, h)| Some((self.session_row(slot, h.rel_idx as usize)?, h.score)))

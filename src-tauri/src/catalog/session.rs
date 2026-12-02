@@ -135,6 +135,7 @@ pub fn run(
                     size: item.size,
                     mtime_ms: item.mtime_ms,
                     score: None,
+                    dup: None,
                 }
             })
             .collect();
@@ -1126,6 +1127,7 @@ mod tests {
             size: 10,
             mtime_ms: 20,
             score: None,
+            dup: None,
         };
         {
             let mut k = sink.lock().unwrap();

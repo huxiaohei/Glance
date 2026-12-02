@@ -105,6 +105,7 @@ pub fn run() {
             let search_live = Arc::new(search::session::Live::default());
             let live_for_index = search_live.clone();
             app.manage(search_live);
+            app.manage(search::dup::DupState::default());
             let search = search::Handle::start(
                 app.path().app_cache_dir()?,
                 registry.clone(),
@@ -241,6 +242,8 @@ pub fn run() {
         search::commands::search_query,
         search::commands::search_open,
         search::commands::search_update,
+        search::commands::search_dup,
+        search::commands::search_dup_cancel,
         search::commands::search_clock,
         search::commands::smart_counts,
         search::commands::smart_list,
@@ -327,6 +330,8 @@ pub fn run() {
         search::commands::search_query,
         search::commands::search_open,
         search::commands::search_update,
+        search::commands::search_dup,
+        search::commands::search_dup_cancel,
         search::commands::search_clock,
         search::commands::smart_counts,
         search::commands::smart_list,

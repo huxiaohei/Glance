@@ -227,6 +227,23 @@ impl Index {
         self.refold(rel);
     }
 
+    /// 查重算出的内容哈希写回记录：只在记录的大小与修改时间仍是算哈希时的样子才写（期间文件变了，
+    /// 记录已被换掉，哈希作废）。写了返回真。
+    pub fn set_blake(&mut self, rel: &str, size: u64, mtime_ms: i64, blake: [u8; 16]) -> bool {
+        let Some(&i) = self.by_rel.get(rel) else {
+            return false;
+        };
+        let rec = &mut self.recs[i as usize];
+        if rec.size != size || rec.mtime_ms != mtime_ms {
+            return false;
+        }
+        if rec.blake != Some(blake) {
+            rec.blake = Some(blake);
+            self.dirty = true;
+        }
+        true
+    }
+
     /// 删记录与它的提示词；标注镜像由标注事件管，不动。
     pub fn remove(&mut self, rel: &str) {
         let Some(i) = self.by_rel.remove(rel) else {
@@ -283,6 +300,20 @@ mod tests {
         x.upsert(Rec::listed("a.png", 2, 2));
         assert_eq!(x.recs.len(), 1);
         assert_eq!(x.recs[0].size, 2);
+    }
+
+    #[test]
+    fn set_blake_only_when_size_and_mtime_still_match() {
+        let mut x = ix();
+        x.upsert(Rec::listed("a.png", 5, 7));
+        x.dirty = false;
+        assert!(!x.set_blake("a.png", 5, 8, [1; 16]));
+        assert!(!x.set_blake("nope.png", 5, 7, [1; 16]));
+        assert_eq!(x.recs[0].blake, None);
+        assert!(!x.dirty);
+        assert!(x.set_blake("a.png", 5, 7, [1; 16]));
+        assert_eq!(x.recs[0].blake, Some([1; 16]));
+        assert!(x.dirty);
     }
 
     #[test]

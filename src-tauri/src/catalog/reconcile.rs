@@ -156,6 +156,7 @@ impl Batch {
                     size: stamp.size,
                     mtime_ms: stamp.mtime_ms,
                     score: None,
+                    dup: None,
                 });
                 changes.upsert_paths.push((id, path.clone()));
             }
