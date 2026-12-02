@@ -28,7 +28,9 @@ pub use edit::{
 };
 pub use crop::{CropRect, crop_rgba, orient, oriented_dims};
 pub use oklab::{Lab, delta_e, oklab_to_srgb, pack_lab, srgb_to_oklab, unpack_lab};
-pub use palette::{Palette, Swatch, dominant_colors};
+pub use palette::{
+    ColorTarget, Palette, Preset, Swatch, color_matches, color_score, dominant_colors,
+};
 pub use quantize::quantize;
 pub use removebg::{RemoveBg, pick, remove_bg};
 pub use error::ImagingError;

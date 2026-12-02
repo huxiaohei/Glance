@@ -15,6 +15,50 @@ const MIN_SHARE: f32 = 0.01;
 /// 透明度低于它算透明。
 const ALPHA_CUT: u8 = 128;
 
+// ---- 颜色条件的阈值（设计 7.2；起点值，用 `colors` 校准样张定型）----
+/// 精确色：色差上限 `T = BASE + SLOPE·c`。
+const EXACT_DE_BASE: f32 = 0.05;
+const EXACT_DE_SLOPE: f32 = 0.13;
+/// 目标彩度达到它才加色相护栏。
+const EXACT_CHROMATIC_MIN: f32 = 0.05;
+/// 色相护栏：`|Δh| ≤ BASE + SLOPE·c`（度）。
+const EXACT_HUE_BASE: f32 = 15.0;
+const EXACT_HUE_SLOPE: f32 = 35.0;
+/// 彩度护栏：`Cp ≥ (BASE − SLOPE·c)·Cq`。
+const EXACT_CHROMA_BASE: f32 = 0.7;
+const EXACT_CHROMA_SLOPE: f32 = 0.3;
+/// 预设色系：彩色八格共用的彩度下限与亮度范围。
+const HUE_C_MIN: f32 = 0.06;
+const HUE_L_MIN: f32 = 0.3;
+const HUE_L_MAX: f32 = 0.95;
+/// 接近程度把色相区间两端各放宽 `HUE_WIDEN·c` 度。
+const HUE_WIDEN: f32 = 15.0;
+/// 彩色八格的色相区间 [起, 止)（度），顺序同 `Preset` 的前八项；玫红跨 0°。
+const HUE_BANDS: [(f32, f32); 8] = [
+    (10.0, 40.0),
+    (40.0, 70.0),
+    (70.0, 110.0),
+    (110.0, 170.0),
+    (170.0, 225.0),
+    (225.0, 280.0),
+    (280.0, 330.0),
+    (330.0, 10.0),
+];
+const BROWN_HUE: (f32, f32) = (30.0, 80.0);
+const BROWN_C: (f32, f32) = (0.04, 0.14);
+const BROWN_L: (f32, f32) = (0.25, 0.6);
+const BEIGE_HUE: (f32, f32) = (60.0, 110.0);
+const BEIGE_C: (f32, f32) = (0.02, 0.08);
+const BEIGE_L_MIN: f32 = 0.85;
+const BLACK_L_MAX: f32 = 0.22;
+const WHITE_L_MIN: f32 = 0.93;
+const NEUTRAL_C_MAX: f32 = 0.03;
+/// 低饱和：按占比加权的平均彩度低于它。
+const LOW_SAT_MEAN_C: f32 = 0.04;
+/// 鲜艳：彩度不低于 `VIVID_C` 的主色占比之和不低于 `VIVID_SHARE`。
+const VIVID_C: f32 = 0.15;
+const VIVID_SHARE: f32 = 0.30;
+
 #[derive(Clone, Copy, Debug)]
 pub struct Swatch {
     pub lab: Lab,
@@ -163,10 +207,137 @@ pub fn dominant_colors(img: RgbaView) -> Palette {
     }
 }
 
+/// 16 格预设，serde 名与草图顺序一致。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Preset {
+    Red,
+    Orange,
+    Yellow,
+    Green,
+    Cyan,
+    Blue,
+    Purple,
+    Rose,
+    Brown,
+    Beige,
+    White,
+    Gray,
+    Black,
+    LowSat,
+    Vivid,
+    Alpha,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum ColorTarget {
+    Exact(Lab),
+    Preset(Preset),
+}
+
+/// 色相 h 是否落在 [lo, hi)（可跨 0°），两端各放宽 `widen` 度。
+fn in_hue_band(h: f32, (lo, hi): (f32, f32), widen: f32) -> bool {
+    let span = (hi - lo).rem_euclid(360.0) + 2.0 * widen;
+    span >= 360.0 || (h - (lo - widen)).rem_euclid(360.0) < span
+}
+
+fn hue_diff(a: f32, b: f32) -> f32 {
+    let d = (a - b).rem_euclid(360.0);
+    d.min(360.0 - d)
+}
+
+fn exact_close(p: Lab, q: Lab, c: f32) -> bool {
+    if delta_e(p, q) > EXACT_DE_BASE + EXACT_DE_SLOPE * c {
+        return false;
+    }
+    let cq = q.chroma();
+    if cq < EXACT_CHROMATIC_MIN {
+        return true;
+    }
+    hue_diff(p.hue_deg(), q.hue_deg()) <= EXACT_HUE_BASE + EXACT_HUE_SLOPE * c
+        && p.chroma() >= (EXACT_CHROMA_BASE - EXACT_CHROMA_SLOPE * c) * cq
+}
+
+/// 单个主色是否属于某个色系格（只用于八个彩色格、棕、米、黑、白、灰）。
+fn in_preset(p: Lab, preset: Preset, c: f32) -> bool {
+    let (l, ch, h) = (p.l, p.chroma(), p.hue_deg());
+    let widen = HUE_WIDEN * c;
+    let idx = preset as usize;
+    match preset {
+        Preset::Red
+        | Preset::Orange
+        | Preset::Yellow
+        | Preset::Green
+        | Preset::Cyan
+        | Preset::Blue
+        | Preset::Purple
+        | Preset::Rose => {
+            ch >= HUE_C_MIN
+                && (HUE_L_MIN..=HUE_L_MAX).contains(&l)
+                && in_hue_band(h, HUE_BANDS[idx], widen)
+        }
+        Preset::Brown => {
+            (BROWN_C.0..BROWN_C.1).contains(&ch)
+                && (BROWN_L.0..BROWN_L.1).contains(&l)
+                && in_hue_band(h, BROWN_HUE, widen)
+        }
+        Preset::Beige => {
+            (BEIGE_C.0..BEIGE_C.1).contains(&ch)
+                && l >= BEIGE_L_MIN
+                && in_hue_band(h, BEIGE_HUE, widen)
+        }
+        Preset::Black => l < BLACK_L_MAX,
+        Preset::White => l >= WHITE_L_MIN && ch < NEUTRAL_C_MAX,
+        Preset::Gray => ch < NEUTRAL_C_MAX && (BLACK_L_MAX..WHITE_L_MIN).contains(&l),
+        Preset::LowSat | Preset::Vivid | Preset::Alpha => false,
+    }
+}
+
+fn low_sat(p: &Palette) -> bool {
+    let total: f32 = p.swatches.iter().map(|s| s.share).sum();
+    total > 0.0
+        && p.swatches
+            .iter()
+            .map(|s| s.lab.chroma() * s.share)
+            .sum::<f32>()
+            / total
+            < LOW_SAT_MEAN_C
+}
+
+/// 命中的占比之和；低饱和是整图属性，命中记 1，不中记 0。
+pub fn color_score(p: &Palette, t: &ColorTarget, closeness: f32) -> f32 {
+    let c = closeness.clamp(0.0, 1.0);
+    let sum = |f: &dyn Fn(Lab) -> bool| -> f32 {
+        p.swatches
+            .iter()
+            .filter(|s| f(s.lab))
+            .map(|s| s.share)
+            .sum()
+    };
+    match t {
+        ColorTarget::Exact(q) => sum(&|l| exact_close(l, *q, c)),
+        ColorTarget::Preset(Preset::Alpha) => p.alpha_share,
+        ColorTarget::Preset(Preset::LowSat) => f32::from(u8::from(low_sat(p))),
+        ColorTarget::Preset(Preset::Vivid) => sum(&|l| l.chroma() >= VIVID_C),
+        ColorTarget::Preset(pr) => sum(&|l| in_preset(l, *pr, c)),
+    }
+}
+
+/// 是否满足一个颜色条件；低饱和与鲜艳是整图属性，不看 `min_share`（鲜艳用固定的 30%）。
+pub fn color_matches(p: &Palette, t: &ColorTarget, closeness: f32, min_share: f32) -> bool {
+    let score = color_score(p, t, closeness);
+    match t {
+        ColorTarget::Preset(Preset::LowSat) => score > 0.5,
+        ColorTarget::Preset(Preset::Vivid) => score >= VIVID_SHARE,
+        _ => score > 0.0 && score >= min_share,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::oklab::*;
+    use crate::testkit::color_blocks_rgba;
 
     fn flat(w: u32, h: u32, f: impl Fn(u32, u32) -> [u8; 4]) -> Vec<u8> {
         let mut v = Vec::new();
@@ -244,7 +415,7 @@ mod tests {
             height: 4,
             data: &d,
         });
-        assert!(!p.swatches.is_empty() && p.swatches.len() <= 6);
+        assert!((3..=6).contains(&p.swatches.len()));
         for i in 0..p.swatches.len() {
             for j in i + 1..p.swatches.len() {
                 assert!(delta_e(p.swatches[i].lab, p.swatches[j].lab) >= 0.04);
@@ -315,5 +486,129 @@ mod tests {
             let l = srgb_to_oklab(c);
             assert!(delta_e(l, unpack_lab(pack_lab(l))) < 0.01);
         }
+    }
+
+    const ROSE: [u8; 4] = [0xE0, 0x45, 0x7B, 255];
+    const GRAY: [u8; 4] = [128, 128, 128, 255];
+    const RED: [u8; 4] = [220, 40, 30, 255];
+    const PURE_RED: [u8; 4] = [255, 0, 0, 255];
+    const NAVY: [u8; 4] = [25, 45, 110, 255];
+    const DARK_GRAY: [u8; 4] = [60, 60, 60, 255];
+
+    fn pal(blocks: &[([u8; 4], f32)]) -> Palette {
+        let d = color_blocks_rgba(200, 10, blocks);
+        dominant_colors(RgbaView {
+            width: 200,
+            height: 10,
+            data: &d,
+        })
+    }
+
+    fn hit(blocks: &[([u8; 4], f32)], p: Preset, c: f32, s: f32) -> bool {
+        color_matches(&pal(blocks), &ColorTarget::Preset(p), c, s)
+    }
+
+    #[test]
+    fn rose_40_matches_rose_preset() {
+        assert!(hit(&[(ROSE, 0.4), (GRAY, 0.6)], Preset::Rose, 0.5, 0.10));
+    }
+
+    #[test]
+    fn gray_with_3pct_red_does_not_match_red() {
+        assert!(!hit(&[(GRAY, 0.97), (RED, 0.03)], Preset::Red, 0.5, 0.10));
+    }
+
+    #[test]
+    fn navy_near_deep_blue_not_dark_gray() {
+        let q = ColorTarget::Exact(srgb_to_oklab([30, 60, 160]));
+        assert!(color_matches(&pal(&[(NAVY, 1.0)]), &q, 0.5, 0.10));
+        assert!(!color_matches(&pal(&[(DARK_GRAY, 1.0)]), &q, 1.0, 0.10));
+    }
+
+    #[test]
+    fn low_sat_and_vivid_are_whole_image() {
+        assert!(hit(&[(GRAY, 1.0)], Preset::LowSat, 0.5, 0.8));
+        assert!(!hit(&[(ROSE, 1.0)], Preset::LowSat, 0.5, 0.01));
+        assert!(hit(
+            &[(PURE_RED, 0.35), (GRAY, 0.65)],
+            Preset::Vivid,
+            0.5,
+            0.8
+        ));
+        assert!(!hit(
+            &[(PURE_RED, 0.2), (GRAY, 0.8)],
+            Preset::Vivid,
+            0.5,
+            0.01
+        ));
+    }
+
+    #[test]
+    fn alpha_uses_min_share() {
+        let p = pal(&[([0, 0, 0, 0], 0.2), (GRAY, 0.8)]);
+        let t = ColorTarget::Preset(Preset::Alpha);
+        assert!(color_matches(&p, &t, 0.5, 0.1));
+        assert!(!color_matches(&p, &t, 0.5, 0.3));
+    }
+
+    #[test]
+    fn black_white_gray_bands() {
+        let c = |v: u8| [v, v, v, 255];
+        // 亮度边界：L(15)≈0.2 黑，L(40)≈0.33 不是黑；L(245)≈0.97 白，L(225)≈0.91 灰
+        assert!(hit(&[(c(15), 1.0)], Preset::Black, 0.5, 0.5));
+        assert!(!hit(&[(c(40), 1.0)], Preset::Black, 0.5, 0.5));
+        assert!(hit(&[(c(40), 1.0)], Preset::Gray, 0.5, 0.5));
+        assert!(!hit(&[(c(15), 1.0)], Preset::Gray, 0.5, 0.5));
+        assert!(hit(&[(c(245), 1.0)], Preset::White, 0.5, 0.5));
+        assert!(!hit(&[(c(225), 1.0)], Preset::White, 0.5, 0.5));
+        assert!(hit(&[(c(225), 1.0)], Preset::Gray, 0.5, 0.5));
+        // 彩度边界：略带红的灰（C 超过 0.03）不算灰
+        assert!(!hit(&[([150, 120, 120, 255], 1.0)], Preset::Gray, 0.5, 0.5));
+    }
+
+    #[test]
+    fn closeness_widens_hue() {
+        // 目标蓝，图里是偏紫约 40° 的蓝
+        let q = ColorTarget::Exact(srgb_to_oklab([30, 60, 200]));
+        let shifted = srgb_to_oklab([30, 60, 200]);
+        let h0 = shifted.hue_deg().to_radians() + 40f32.to_radians();
+        let c = shifted.chroma();
+        let rgb = oklab_to_srgb(Lab {
+            l: shifted.l,
+            a: c * h0.cos(),
+            b: c * h0.sin(),
+        });
+        let p = pal(&[([rgb[0], rgb[1], rgb[2], 255], 1.0)]);
+        assert!(!color_matches(&p, &q, 0.0, 0.5));
+        assert!(color_matches(&p, &q, 1.0, 0.5));
+    }
+
+    #[test]
+    fn near_identical_regions_collapse() {
+        // ΔE < 0.04 的两块合成一个主色
+        let p = pal(&[([128, 128, 128, 255], 0.5), ([131, 128, 128, 255], 0.5)]);
+        assert_eq!(p.swatches.len(), 1);
+    }
+
+    #[test]
+    fn half_percent_speck_dropped() {
+        let p = pal(&[(GRAY, 0.5), (NAVY, 0.495), (RED, 0.005)]);
+        assert_eq!(p.swatches.len(), 2);
+    }
+
+    #[test]
+    fn alpha_127_transparent_128_opaque() {
+        let a = pal(&[([200, 30, 30, 127], 1.0)]);
+        assert!(a.swatches.is_empty() && (a.alpha_share - 1.0).abs() < 1e-6);
+        let b = pal(&[([200, 30, 30, 128], 1.0)]);
+        assert_eq!(b.swatches.len(), 1);
+        assert!(b.alpha_share < 1e-6);
+    }
+
+    #[test]
+    fn swatches_descending_share() {
+        let p = pal(&[(GRAY, 0.2), (NAVY, 0.5), (RED, 0.3)]);
+        assert_eq!(p.swatches.len(), 3);
+        assert!(p.swatches.windows(2).all(|w| w[0].share >= w[1].share));
     }
 }

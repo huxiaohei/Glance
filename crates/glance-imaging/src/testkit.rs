@@ -387,6 +387,40 @@ pub fn gps_exif(spec: &GpsSpec) -> Vec<u8> {
     out
 }
 
+/// 按占比横向拼色块的 RGBA 像素（每块宽度四舍五入取累计边界，最后一块补满）。
+pub fn color_blocks_rgba(w: u32, h: u32, blocks: &[([u8; 4], f32)]) -> Vec<u8> {
+    let total: f32 = blocks.iter().map(|b| b.1).sum();
+    let mut bounds = Vec::new();
+    let mut acc = 0.0f32;
+    for (_, s) in blocks {
+        acc += s;
+        bounds.push(((acc / total) * w as f32).round() as u32);
+    }
+    if let Some(last) = bounds.last_mut() {
+        *last = w;
+    }
+    let mut row = Vec::with_capacity(w as usize * 4);
+    for x in 0..w {
+        let i = bounds
+            .iter()
+            .position(|b| x < *b)
+            .unwrap_or(blocks.len() - 1);
+        row.extend_from_slice(&blocks[i].0);
+    }
+    row.repeat(h as usize)
+}
+
+/// 按占比横向拼色块的 PNG 字节（校准样张用）。
+pub fn color_blocks(w: u32, h: u32, blocks: &[([u8; 4], f32)]) -> Vec<u8> {
+    let data = color_blocks_rgba(w, h, blocks);
+    crate::encode::encode_png_fast(crate::encode::RgbaView {
+        width: w,
+        height: h,
+        data: &data,
+    })
+    .unwrap()
+}
+
 /// 一张 8×8 的 JPEG，带紧跟 SOI 的 APP1 Exif 段。`tiff` 是 EXIF 的 TIFF 结构。
 pub fn jpeg_with_exif(tiff: &[u8]) -> Vec<u8> {
     let px = vec![128u8; 8 * 8 * 4];

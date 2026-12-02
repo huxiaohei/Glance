@@ -31,6 +31,8 @@ pub enum Preset {
     Shots,
     /// V1.1-D 的拍摄位置样张：六个带不同 GPS 的 JPEG（北东、南西、有海拔、海平面以下、0,0、残缺）。
     Gps,
+    /// V1.2-C 的颜色校准样张：按占比拼的色块图（玫红 40%、灰底 3% 红点、深蓝 / 藏青 / 深灰、半透明等）。
+    Colors,
 }
 
 #[derive(Parser)]
@@ -54,6 +56,7 @@ pub fn generate(preset: Preset, out: &Path, count: usize) -> Result<Vec<PathBuf>
         Preset::Formats => formats(out),
         Preset::Shots => shots(out, count),
         Preset::Gps => gps(out),
+        Preset::Colors => colors(out),
     }
 }
 
@@ -271,7 +274,7 @@ fn tga_samples() -> Vec<(String, Vec<u8>)> {
 
 fn tiff_with(compression: tiff::encoder::Compression, kind: &str, rgba: &[u8]) -> Vec<u8> {
     use std::io::Cursor;
-    use tiff::encoder::{colortype, TiffEncoder};
+    use tiff::encoder::{TiffEncoder, colortype};
     let mut out = Cursor::new(Vec::new());
     let mut enc = TiffEncoder::new(&mut out)
         .unwrap()
@@ -367,7 +370,7 @@ fn svg_samples() -> Vec<(String, Vec<u8>)> {
 
 fn psd_samples() -> Vec<(String, Vec<u8>)> {
     use glance_imaging::psd::PsdMode;
-    use glance_imaging::testkit::{psd, PsdSpec};
+    use glance_imaging::testkit::{PsdSpec, psd};
     let (w, h) = (FMT_W, FMT_H);
     let n = (w * h) as usize;
     let rgba = gradient_rgba(w, h);
@@ -720,11 +723,47 @@ fn shots(out: &Path, count: usize) -> Result<Vec<PathBuf>> {
 }
 
 fn gps(out: &Path) -> Result<Vec<PathBuf>> {
-    use glance_imaging::testkit::{gps_exif, jpeg_with_exif, GPS_SAMPLES};
+    use glance_imaging::testkit::{GPS_SAMPLES, gps_exif, jpeg_with_exif};
     let mut files = Vec::new();
     for (name, spec) in GPS_SAMPLES.iter() {
         let path = out.join(format!("{name}.jpg"));
         fs::write(&path, jpeg_with_exif(&gps_exif(spec)))?;
+        files.push(path);
+    }
+    Ok(files)
+}
+
+fn colors(out: &Path) -> Result<Vec<PathBuf>> {
+    use glance_imaging::testkit::color_blocks;
+    const ROSE: [u8; 4] = [0xE0, 0x45, 0x7B, 255];
+    const GRAY: [u8; 4] = [128, 128, 128, 255];
+    const RED: [u8; 4] = [220, 40, 30, 255];
+    const PURE_RED: [u8; 4] = [255, 0, 0, 255];
+    const NAVY: [u8; 4] = [25, 45, 110, 255];
+    const DEEP_BLUE: [u8; 4] = [30, 60, 160, 255];
+    const DARK_GRAY: [u8; 4] = [60, 60, 60, 255];
+    const WHITE: [u8; 4] = [255, 255, 255, 255];
+    const BLACK: [u8; 4] = [0, 0, 0, 255];
+    const CLEAR: [u8; 4] = [0, 0, 0, 0];
+    type Blocks<'a> = &'a [([u8; 4], f32)];
+    let samples: [(&str, Blocks); 12] = [
+        ("rose40_gray60", &[(ROSE, 0.4), (GRAY, 0.6)]),
+        ("gray97_red3", &[(GRAY, 0.97), (RED, 0.03)]),
+        ("navy", &[(NAVY, 1.0)]),
+        ("deepblue", &[(DEEP_BLUE, 1.0)]),
+        ("darkgray", &[(DARK_GRAY, 1.0)]),
+        ("gray", &[(GRAY, 1.0)]),
+        ("purered35_gray65", &[(PURE_RED, 0.35), (GRAY, 0.65)]),
+        ("white", &[(WHITE, 1.0)]),
+        ("black", &[(BLACK, 1.0)]),
+        ("clear20_gray80", &[(CLEAR, 0.2), (GRAY, 0.8)]),
+        ("red50_navy50", &[(RED, 0.5), (NAVY, 0.5)]),
+        ("white70_black30", &[(WHITE, 0.7), (BLACK, 0.3)]),
+    ];
+    let mut files = Vec::new();
+    for (name, blocks) in samples {
+        let path = out.join(format!("{name}.png"));
+        fs::write(&path, color_blocks(200, 100, blocks))?;
         files.push(path);
     }
     Ok(files)
@@ -802,7 +841,7 @@ mod tests {
 
     #[test]
     fn formats_preset_writes_all() {
-        use glance_imaging::{decode_rgba, src_format_of, SrcFormat};
+        use glance_imaging::{SrcFormat, decode_rgba, src_format_of};
         let dir = tempfile::tempdir().unwrap();
         generate(Preset::Formats, dir.path(), 0).unwrap();
         let list = |sub: &str| -> Vec<PathBuf> {
