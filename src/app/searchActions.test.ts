@@ -5,12 +5,30 @@ import { emptyQuery } from "../lib/searchQuery";
 import { toImageEntry } from "../lib/deriveList";
 
 const searchQuery = vi.fn();
-vi.mock("../ipc/api", () => ({ searchQuery: (...a: unknown[]) => searchQuery(...a) }));
+const searchOpen = vi.fn();
+const searchUpdate = vi.fn();
+const openPath = vi.fn();
+vi.mock("../ipc/api", () => ({
+  searchQuery: (...a: unknown[]) => searchQuery(...a),
+  searchOpen: (...a: unknown[]) => searchOpen(...a),
+  searchUpdate: (...a: unknown[]) => searchUpdate(...a),
+  openPath: (...a: unknown[]) => openPath(...a),
+  recentsList: () => Promise.resolve([]),
+  recentsNote: () => Promise.resolve(),
+  thumbsSubscribe: () => Promise.resolve(),
+}));
+vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
+vi.mock("./recentsSync", () => ({ flushRecents: () => Promise.resolve() }));
 
 const actions = await import("./searchActions");
 const { useSearch } = await import("../stores/search");
 const { useCatalog } = await import("../stores/catalog");
 const { useListView } = await import("../stores/listView");
+const { useSelection } = await import("../stores/selection");
+const { useNav } = await import("../stores/nav");
+const { useGridCtx, takePendingScroll } = await import("../stores/gridCtx");
+const { openFolder, refreshFolder } = await import("./openFolder");
+const { t } = await import("../i18n");
 
 const root = (generation: number): RootInfo =>
   ({ generation, kind: "folder", path: "/r", name: "r", recursive: false, focus: null }) as RootInfo;
@@ -31,6 +49,9 @@ let stop: () => void;
 beforeEach(() => {
   vi.useFakeTimers();
   searchQuery.mockReset();
+  searchOpen.mockReset();
+  searchUpdate.mockReset();
+  openPath.mockReset();
   useSearch.getState().reset();
   useCatalog.getState().reset();
   useCatalog.getState().begin(root(1));
@@ -63,10 +84,12 @@ describe("runSearch", () => {
     expect(useListView.getState().sort).toBe("name");
   });
 
-  it("非文件夹范围不走原地", async () => {
+  it("非文件夹范围不走原地，改走搜索会话", async () => {
+    searchOpen.mockReturnValue(new Promise(() => {}));
     actions.runSearch({ text: "a", scope: { kind: "all" } });
     await flush();
     expect(searchQuery).not.toHaveBeenCalled();
+    expect(searchOpen).toHaveBeenCalledTimes(1);
   });
 
   it("过期 generation 的返回被丢弃", async () => {
@@ -221,5 +244,243 @@ describe("查询删空", () => {
     expect(useListView.getState().sort).toBe("name");
     await vi.advanceTimersByTimeAsync(500);
     expect(searchQuery).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("搜索会话：进入与恢复", () => {
+  type Ev = (e: unknown) => void;
+
+  const FOLDER: RootInfo = { generation: 1, kind: "folder", path: "/r", name: "r", recursive: false, focus: null };
+  const wire = (id: number, relPath: string) => ({ id, relPath, size: id, mtimeMs: id });
+  const FILES = [wire(1, "a/1.png"), wire(2, "a/2.png"), wire(3, "b/3.png"), wire(4, "4.png")];
+  const sq = (text: string): SearchQuery => ({ text, scope: { kind: "all" } });
+  const searchRoot = (generation: number, name = "搜索结果"): RootInfo =>
+    ({ generation, kind: "search", path: "", name, recursive: true, focus: null });
+
+  /** searchOpen：返回搜索根，并经 Channel 灌入结果；搜索会话里 metaProgress 先于 done。 */
+  function openWith(generation: number, ids: number[]) {
+    searchOpen.mockImplementationOnce(async (_q, _c, name: string, _seq, onEvent: Ev) => {
+      onEvent({ type: "batch", generation, entries: ids.map((id) => wire(id, `库/${id}.png`)) });
+      onEvent({ type: "metaProgress", generation, done: ids.length, total: ids.length, finished: true });
+      onEvent({ type: "done", generation, total: ids.length });
+      return { root: searchRoot(generation, name), pending: 2, offline: 1 };
+    });
+  }
+  /** openPath：重新打开暂存的文件夹，扫描照常送来全部文件。focus 模拟后端带回的焦点。 */
+  function reopenWith(generation: number, focus: number | null = null) {
+    openPath.mockImplementationOnce(async (path: string, recursive: boolean, _seq, _restore, onEvent: Ev) => {
+      onEvent({ type: "batch", generation, entries: FILES });
+      onEvent({ type: "done", generation, total: FILES.length });
+      return { generation, kind: "folder", path, name: "r", recursive, focus };
+    });
+  }
+
+  beforeEach(() => {
+    useNav.getState().reset();
+    const c = useCatalog.getState();
+    c.reset();
+    c.begin(FOLDER);
+    c.apply({ type: "batch", generation: 1, entries: FILES });
+    c.apply({ type: "done", generation: 1, total: 4 });
+    useListView.setState({
+      sort: "size", groupBy: "day", fallbackSort: "size", sortBeforeSearch: null, dirFilter: "a",
+      collapsed: new Set(["2026-01-01"]), collapsedFor: "day", includeSubdirs: false, treeVisible: false,
+    });
+    useSelection.getState().set({ ids: new Set([2, 3]), focus: 3, anchor: 2 });
+    useGridCtx.setState({ scrollTop: () => 420 });
+  });
+
+  const listSnapshot = () => {
+    const l = useListView.getState();
+    return {
+      sort: l.sort, groupBy: l.groupBy, fallbackSort: l.fallbackSort, dirFilter: l.dirFilter,
+      collapsed: [...l.collapsed], collapsedFor: l.collapsedFor, includeSubdirs: l.includeSubdirs, treeVisible: l.treeVisible,
+    };
+  };
+
+  it("进入：根换成搜索根、条目是结果，暂存记下原文件夹，计数按代号记下", async () => {
+    openWith(5, [10, 11]);
+    const before = listSnapshot();
+    await actions.enterSession(sq("cat"), "搜索结果");
+    const c = useCatalog.getState();
+    expect(c.root?.kind).toBe("search");
+    expect([...c.entries.keys()].sort()).toEqual([10, 11]);
+    // metaProgress 先于 done 也照收
+    expect(c.metaReady).toBe(true);
+    expect(c.scanning).toBe(false);
+    const s = useSearch.getState();
+    expect(s.mode).toBe("session");
+    expect(s.session).toEqual({ pending: 2, offline: 1 });
+    expect(s.sessionGen).toBe(5);
+    expect(s.stash?.root.path).toBe("/r");
+    expect(s.stash?.entries.size).toBe(4);
+    expect(s.stash?.scrollTop).toBe(420);
+    expect(s.stash?.selection).toEqual({ ids: [2, 3], focus: 3, anchor: 2 });
+    expect(s.stash?.list).toMatchObject({ sort: before.sort, groupBy: before.groupBy, dirFilter: "a", includeSubdirs: false });
+    expect(useListView.getState().sort).toBe("relevance");
+    expect(useListView.getState().dirFilter).toBeNull();
+    expect(useListView.getState().groupBy).toBe("dir");
+    expect(useSelection.getState().ids.size).toBe(0);
+    expect(useNav.getState().stack).toEqual([{ kind: "grid" }]);
+    const [, , name, seq] = searchOpen.mock.calls[0];
+    expect(name).toBe("搜索结果");
+    expect(typeof seq).toBe("number");
+  });
+
+  it("clearSearch：一切回到进入前（根、条目、列表选项、选中与焦点、滚动位置），不进入单张视图", async () => {
+    openWith(5, [10]);
+    const before = listSnapshot();
+    useSearch.getState().setQuery(sq("cat"));
+    await actions.enterSession(sq("cat"), "搜索结果");
+    reopenWith(6, 3);
+    await actions.clearSearch();
+    const c = useCatalog.getState();
+    expect(c.root).toMatchObject({ kind: "folder", path: "/r", recursive: false, generation: 6 });
+    expect(c.entries.size).toBe(4);
+    expect(c.scanning).toBe(false);
+    expect(listSnapshot()).toEqual(before);
+    const sel = useSelection.getState();
+    expect([...sel.ids].sort()).toEqual([2, 3]);
+    expect(sel.focus).toBe(3);
+    expect(sel.anchor).toBe(2);
+    expect(takePendingScroll(6)).toBe(420);
+    expect(useNav.getState().stack).toEqual([{ kind: "grid" }]);
+    const s = useSearch.getState();
+    expect(s.stash).toBeNull();
+    expect(s.mode).toBe("idle");
+    expect(s.session).toBeNull();
+    expect(s.barOpen).toBe(false);
+    expect(s.query.text).toBe("");
+    // 重开暂存的文件夹不按最近目录恢复
+    expect(openPath.mock.calls[0].slice(0, 2)).toEqual(["/r", false]);
+    expect(openPath.mock.calls[0][3]).toBe(false);
+  });
+
+  it("恢复时条目先放回：begin 那一刻网格就有原来的条目，扫描少了的文件在 done 时移除", async () => {
+    openWith(5, [10]);
+    await actions.enterSession(sq("cat"), "搜索结果");
+    const sizes: number[] = [];
+    const off = useCatalog.subscribe((s, p) => { if (s.root !== p.root && s.root?.kind === "folder") sizes.push(s.entries.size); });
+    openPath.mockImplementationOnce(async (path: string, recursive: boolean, _seq, _restore, onEvent: Ev) => {
+      onEvent({ type: "batch", generation: 6, entries: FILES.slice(0, 3) });
+      onEvent({ type: "done", generation: 6, total: 3 });
+      return { generation: 6, kind: "folder", path, name: "r", recursive, focus: null };
+    });
+    await actions.clearSearch();
+    off();
+    expect(sizes).toEqual([4]);
+    expect([...useCatalog.getState().entries.keys()].sort()).toEqual([1, 2, 3]);
+  });
+
+  it("会话中再搜：走 searchUpdate，不重开会话，计数更新", async () => {
+    openWith(5, [10]);
+    await actions.enterSession(sq("cat"), "搜索结果");
+    searchUpdate.mockResolvedValue({ pending: 0, offline: 0 });
+    await actions.enterSession(sq("dog"), "搜索结果");
+    expect(searchOpen).toHaveBeenCalledTimes(1);
+    expect(searchUpdate).toHaveBeenCalledWith(5, sq("dog"), expect.anything(), false);
+    expect(useSearch.getState().session).toEqual({ pending: 0, offline: 0 });
+    expect(useSearch.getState().stash?.root.path).toBe("/r");
+  });
+
+  it("会话中 searchUpdate 失败：保留上次的计数与结果", async () => {
+    openWith(5, [10]);
+    await actions.enterSession(sq("cat"), "搜索结果");
+    searchUpdate.mockRejectedValue({ code: "superseded" });
+    await actions.enterSession(sq("dog"), "搜索结果");
+    expect(useSearch.getState().session).toEqual({ pending: 2, offline: 1 });
+    expect(useCatalog.getState().entries.has(10)).toBe(true);
+  });
+
+  it("查询改成素材库范围：防抖后经同一条订阅进入会话", async () => {
+    openWith(5, [10]);
+    useSearch.getState().setQuery(sq("cat"));
+    await vi.advanceTimersByTimeAsync(299);
+    expect(searchOpen).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(searchOpen).toHaveBeenCalledTimes(1);
+    expect(searchOpen.mock.calls[0][2]).toBe(t("search.sessionName"));
+    expect(useSearch.getState().mode).toBe("session");
+  });
+
+  it("会话中删光查询：回到原文件夹", async () => {
+    openWith(5, [10]);
+    useSearch.getState().setQuery(sq("cat"));
+    await actions.enterSession(sq("cat"), "搜索结果");
+    reopenWith(6);
+    useSearch.getState().setQuery(sq(""));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(useCatalog.getState().root?.path).toBe("/r");
+    expect(useSearch.getState().stash).toBeNull();
+  });
+
+  it("refreshFolder 在会话中重算当前查询：searchUpdate(refresh = true)，不打开路径", async () => {
+    openWith(5, [10]);
+    useSearch.getState().setQuery(sq("cat"));
+    await actions.enterSession(sq("cat"), "搜索结果");
+    searchUpdate.mockResolvedValue({ pending: 1, offline: 0 });
+    await refreshFolder();
+    expect(searchUpdate).toHaveBeenCalledWith(5, sq("cat"), expect.anything(), true);
+    expect(openPath).not.toHaveBeenCalled();
+    expect(useSearch.getState().session).toEqual({ pending: 1, offline: 0 });
+  });
+
+  it("会话中打开别的文件夹：丢弃暂存与搜索，照常打开", async () => {
+    openWith(5, [10]);
+    useSearch.getState().setQuery(sq("cat"));
+    await actions.enterSession(sq("cat"), "搜索结果");
+    openPath.mockImplementationOnce(async (path: string, recursive: boolean, _seq, _restore, onEvent: Ev) => {
+      onEvent({ type: "done", generation: 6, total: 0 });
+      return { generation: 6, kind: "folder", path, name: "q", recursive, focus: null };
+    });
+    await openFolder("/q", true);
+    const s = useSearch.getState();
+    expect(s.stash).toBeNull();
+    expect(s.mode).toBe("idle");
+    expect(s.query.text).toBe("");
+    expect(useCatalog.getState().root?.path).toBe("/q");
+    // 换目录照常复位列表选项，不是暂存里的
+    expect(useListView.getState().dirFilter).toBeNull();
+    expect(useListView.getState().sort).toBe("size");
+  });
+
+  it("恢复被更新的打开取代：不写回暂存，也不留在一半", async () => {
+    openWith(5, [10]);
+    await actions.enterSession(sq("cat"), "搜索结果");
+    let release!: () => void;
+    openPath.mockImplementationOnce(() => new Promise((_r, rej) => { release = () => rej({ code: "superseded" }); }));
+    const clearing = actions.clearSearch();
+    await flush();
+    openPath.mockImplementationOnce(async (path: string, recursive: boolean, _seq, _restore, onEvent: Ev) => {
+      onEvent({ type: "done", generation: 7, total: 0 });
+      return { generation: 7, kind: "folder", path, name: "q", recursive, focus: null };
+    });
+    await openFolder("/q", true);
+    release();
+    await clearing;
+    expect(useCatalog.getState().root?.path).toBe("/q");
+    expect(useSearch.getState().stash).toBeNull();
+    expect(useSelection.getState().ids.size).toBe(0);
+  });
+
+  it("从原地过滤进入会话：暂存的是原排序，不是相关度", async () => {
+    searchQuery.mockResolvedValue(result([1]));
+    useSearch.getState().setQuery(q("a"));
+    actions.runSearch(q("a"));
+    await flush();
+    expect(useListView.getState().sort).toBe("relevance");
+    openWith(5, [10]);
+    await actions.enterSession(sq("a"), "搜索结果");
+    expect(useSearch.getState().stash?.list.sort).toBe("size");
+    expect(useSearch.getState().inPlace).toBeNull();
+  });
+
+  it("暂存的文件夹打不开了：回到启动页，不停在没有搜索的搜索根上", async () => {
+    openWith(5, [10]);
+    await actions.enterSession(sq("cat"), "搜索结果");
+    openPath.mockRejectedValueOnce({ code: "notFound" });
+    await actions.clearSearch();
+    expect(useCatalog.getState().root).toBeNull();
+    expect(useSearch.getState().stash).toBeNull();
   });
 });

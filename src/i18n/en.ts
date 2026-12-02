@@ -599,6 +599,7 @@ export const en: Record<MessageKey, string> = {
   "settings.collector.edge": "Edge Add-ons",
   "settings.collector.soon": "Coming soon",
   "settings.collector.repair": "Repair Connection",
+  "search.sessionName": "Search results",
   "search.chip.sep": ", ",
   "search.chip.tags": "Tags: {v}",
   "search.chip.tagsAny": "Tags (any): {v}",

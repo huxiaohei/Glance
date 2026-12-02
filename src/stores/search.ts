@@ -1,9 +1,30 @@
 import { create } from "zustand";
-import type { FileId, SearchEvent, SearchQuery } from "../ipc/types";
+import type { FileId, RootInfo, SearchEvent, SearchQuery } from "../ipc/types";
+import type { ImageEntry, ListGroupBy, SortKey } from "../lib/deriveList";
 import { emptyQuery, isEmpty } from "../lib/searchQuery";
 
-/** 进入搜索会话前的网格现场，由 searchActions 保存与恢复（Task 27 定义形状）。 */
-export type Stash = unknown;
+/**
+ * 进入搜索会话前的网格现场（设计 9.2），由 app/searchStash 保存、清空搜索时恢复。
+ * list.sort 不会是相关度 / 相似度（搜索专用的排序在暂存时换回原排序）。
+ * metaReady：拍摄时间当时是否已读完，恢复时沿用，免得按拍摄时间排序的列表先按文件名显示再重排。
+ */
+export interface Stash {
+  root: RootInfo;
+  entries: Map<FileId, ImageEntry>;
+  list: {
+    sort: SortKey;
+    groupBy: ListGroupBy;
+    dirFilter: string | null;
+    collapsed: Set<string>;
+    collapsedFor: ListGroupBy;
+    includeSubdirs: boolean;
+    fallbackSort: Exclude<SortKey, "shotTime">;
+  };
+  selection: { ids: FileId[]; focus: FileId | null; anchor: FileId | null };
+  scrollTop: number;
+  treeVisible: boolean;
+  metaReady: boolean;
+}
 
 export interface InPlace { ids: Set<FileId>; score: Map<FileId, number>; pending: number; offline: number }
 export interface Counts { pending: number; offline: number }
@@ -35,7 +56,7 @@ export interface SearchState {
   clear(): void;
   setMode(m: SearchMode): void;
   setInPlace(r: InPlace | null): void;
-  setSession(c: Counts | null, generation?: number | null): void;
+  setSession(c: Counts | null, generation: number | null): void;
   setStash(s: Stash | null): void;
   setEditingSmart(id: number | null): void;
   setProgress(p: Progress | null): void;
@@ -77,7 +98,7 @@ export const useSearch = create<SearchState>((set) => ({
   })),
   setMode: (mode) => set({ mode }),
   setInPlace: (inPlace) => set({ inPlace }),
-  setSession: (session, generation = null) => set({ session, sessionGen: session ? generation : null }),
+  setSession: (session, generation) => set({ session, sessionGen: session ? generation : null }),
   setStash: (stash) => set({ stash }),
   setEditingSmart: (editingSmart) => set({ editingSmart }),
   setProgress: (progress) => set({ progress }),

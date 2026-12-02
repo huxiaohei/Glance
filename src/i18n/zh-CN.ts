@@ -597,6 +597,7 @@ export const zhCN = {
   "settings.collector.edge": "Edge 加载项",
   "settings.collector.soon": "即将上架",
   "settings.collector.repair": "修复连接",
+  "search.sessionName": "搜索结果",
   "search.chip.sep": "、",
   "search.chip.tags": "标签：{v}",
   "search.chip.tagsAny": "标签（任一）：{v}",

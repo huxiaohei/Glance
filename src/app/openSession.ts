@@ -29,6 +29,9 @@ function errorCode(err: unknown): OpenErrorCode {
   return typeof code === "string" && CODES.includes(code) ? (code as OpenErrorCode) : "unreadable";
 }
 
+/** 发起一次打开：带上序号与事件回调，返回新会话的根。打开目录与搜索会话共用同一序号（后端同一个 Sessions）。 */
+export type OpenCall = (seq: number, onEvent: (e: CatalogEvent) => void) => Promise<RootInfo>;
+
 /**
  * 后端事件可能先于 openPath 的结果到达，而 catalog 在 begin 之前会丢弃事件：
  * 这里先暂存，begin 之后按顺序回放。
@@ -39,8 +42,7 @@ export function createOpener<T = undefined>(deps: OpenerDeps<T>) {
   // 最近一次发起的调用；序号即调用顺序，同时发给后端
   let latest = deps.seed ?? Date.now();
   let current = 0;  // 最近一次真正 begin 的调用
-  // restore：打开目录时恢复最近目录里记下的上次看到的图片（后端把它作为 focus）
-  return async function open(path: string, recursive: boolean, tag?: T, restore = false): Promise<OpenResult> {
+  async function run(call: OpenCall, tag?: T): Promise<OpenResult> {
     const mine = ++latest;
     let buffer: CatalogEvent[] | null = [];
     const onEvent = (e: CatalogEvent) => {
@@ -52,7 +54,7 @@ export function createOpener<T = undefined>(deps: OpenerDeps<T>) {
     };
     let info: RootInfo;
     try {
-      info = await deps.openPath(path, recursive, mine, restore, onEvent);
+      info = await call(mine, onEvent);
     } catch (err) {
       if (isSuperseded(err)) return { superseded: true, error: null };
       return mine === latest ? { superseded: false, error: errorCode(err) } : { superseded: true, error: null };
@@ -64,5 +66,10 @@ export function createOpener<T = undefined>(deps: OpenerDeps<T>) {
     buffer = null;
     for (const e of pending) deps.apply(e);
     return { superseded: false, error: null };
-  };
+  }
+  // restore：打开目录时恢复最近目录里记下的上次看到的图片（后端把它作为 focus）
+  const open = (path: string, recursive: boolean, tag?: T, restore = false): Promise<OpenResult> =>
+    run((seq, onEvent) => deps.openPath(path, recursive, seq, restore, onEvent), tag);
+  /** run：用别的打开命令（搜索会话）走同一套序号、取代与事件缓冲。 */
+  return Object.assign(open, { run });
 }

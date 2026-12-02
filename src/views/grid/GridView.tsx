@@ -12,7 +12,7 @@ import { accumulateWheel } from "../../lib/wheelZoom";
 import { pickTier } from "../../lib/pickTier";
 import type { RootInfo } from "../../ipc/types";
 import { useCatalog } from "../../stores/catalog";
-import { EMPTY_GRID_CTX, useGridCtx } from "../../stores/gridCtx";
+import { EMPTY_GRID_CTX, takePendingScroll, useGridCtx } from "../../stores/gridCtx";
 import { useListView } from "../../stores/listView";
 import { useNav } from "../../stores/nav";
 import { useSelection } from "../../stores/selection";
@@ -109,8 +109,9 @@ export default function GridView({ hidden = false }: { hidden?: boolean }) {
         const i = rowIndexOf(layout, id);
         if (i >= 0) virtualizer.scrollToIndex(i, { align: "auto" });
       },
+      scrollTop: () => scroller?.scrollTop ?? 0,
     });
-  }, [list, layout, virtualizer]);
+  }, [list, layout, virtualizer, scroller]);
   useLayoutEffect(() => () => useGridCtx.setState(EMPTY_GRID_CTX), []);
   // 拍摄时间读完后列表自动重排（只此一次）：焦点图可能被排到视口外，布局生效后把它滚回可见。
   // 只在 metaReady 由假变真且列表对象因此换了时触发；用户切排序 / 分组、条目增删、折叠都不走这里。
@@ -173,6 +174,13 @@ export default function GridView({ hidden = false }: { hidden?: boolean }) {
   useLayoutEffect(() => {
     if (scroller) scroller.scrollTop = 0;
   }, [scroller, rootPath]);
+  // 清空搜索恢复暂存的文件夹（见 app/searchStash）：该会话第一次有布局时写回进入搜索前的滚动位置。
+  // 排在上面的“换根回到顶部”之后；条目在 begin 时已放回，第一次布局就是完整的列表
+  useLayoutEffect(() => {
+    if (!scroller || !root || size.height === 0 || layout.rows.length === 0) return;
+    const top = takePendingScroll(root.generation);
+    if (top !== null) scroller.scrollTop = top;
+  }, [scroller, root, layout, size.height]);
   const scrollTop = virtualizer.scrollOffset ?? 0;
   useVisibleThumbs(layout, scrollTop, size.height, tier);
   // 空白处的指针处理（单击清空、框选）都在这里

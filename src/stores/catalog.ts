@@ -21,8 +21,9 @@ export interface CatalogState {
   /**
    * 进入扫描中。keep 为真（刷新）时保留现有条目，扫描结束时移除没有再出现的。
    * restored：本次打开是从最近目录恢复的；刷新（keep）不算恢复。
+   * entries、metaReady（只与 keep 同用）：清空搜索时放回暂存的条目与“拍摄时间已读完”，再按 keep 核对扫描结果。
    */
-  begin(root: RootInfo, opts?: { keep?: boolean; restored?: boolean }): void;
+  begin(root: RootInfo, opts?: { keep?: boolean; restored?: boolean; entries?: Map<FileId, ImageEntry>; metaReady?: boolean }): void;
   apply(e: CatalogEvent): void;         // generation 与 root 不符的事件直接丢弃
   reset(): void;
 }
@@ -59,11 +60,15 @@ export const useCatalog = create<CatalogState>((set) => ({
     useLibrary.getState().begin(root.generation, opts?.keep);
     set((s) => {
       if (opts?.keep) {
-        stale = new Set(s.entries.keys());
+        const entries = opts.entries ?? s.entries;
+        const metaReady = opts.metaReady ?? s.metaReady;
+        stale = new Set(entries.keys());
         // 读取未完时进度从头开始，免得旧数字先显示再倒退；已读完则两者都保留
         return {
           root, scanning: true, watchFailed: false, rootGone: false, restored: false, version: s.version + 1,
-          ...(s.metaReady ? {} : { metaProgress: null }),
+          metaReady,
+          ...(metaReady ? {} : { metaProgress: null }),
+          ...(opts.entries ? { entries, listVersion: s.listVersion + 1 } : {}),
         };
       }
       stale = new Set();

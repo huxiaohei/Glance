@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { openFolder } from "../../app/openFolder";
+import { openFolder, openRecent } from "../../app/openFolder";
 import { popup } from "../../app/nativeMenu";
 import { useRecents } from "../../stores/recents";
 import { libraryAdd, recentsList } from "../../ipc/api";
@@ -17,7 +17,7 @@ import { registerCommands } from "../../app/commands";
 import { useGridCtx } from "../../stores/gridCtx";
 import { useSelection } from "../../stores/selection";
 import { useBatch } from "../../stores/batch";
-import { useSearch } from "../../stores/search";
+import { useSearch, type Stash } from "../../stores/search";
 
 vi.mock("../../app/openFolder", () => ({
   openFolder: vi.fn(),
@@ -290,25 +290,43 @@ describe("GridToolbar 在搜索会话里", () => {
     expect(screen.queryByRole("checkbox")).toBeNull();
   });
 
+  const stashOf = (path: string, name: string): Stash => ({
+    root: { generation: 1, kind: "folder", path, name, recursive: false, focus: null },
+    entries: new Map(),
+    list: {
+      sort: "name", groupBy: "dir", dirFilter: null, collapsed: new Set(), collapsedFor: "dir", includeSubdirs: false, fallbackSort: "name",
+    },
+    selection: { ids: [], focus: null, anchor: null },
+    scrollTop: 0,
+    treeVisible: true,
+    metaReady: true,
+  });
+
   it("根按钮显示暂存的文件夹名", () => {
-    useSearch.setState({ stash: { root: { generation: 1, kind: "folder", path: "/p", name: "原文件夹", recursive: false, focus: null } } });
+    useSearch.setState({ stash: stashOf("/p", "原文件夹") });
     render(<GridToolbar />);
     expect(screen.getByRole("button", { name: "原文件夹" }).className).toContain("grid-root");
   });
 
-  it("菜单里没有“设为素材库”，选菜单项先清空搜索再打开", async () => {
-    const other = { path: "/q", name: "q", count: null, thumbs: [], pinned: false, exists: true, sort: null, includeSubdirs: null, groupBy: null };
-    useRecents.setState({ list: [other] });
+  it("菜单里没有“设为素材库”与暂存的文件夹；选菜单项直接打开（打开时丢弃暂存），不先清空恢复", async () => {
+    const recent = (path: string, name: string) =>
+      ({ path, name, count: null, thumbs: [], pinned: false, exists: true, sort: null, includeSubdirs: null, groupBy: null });
+    const other = recent("/q", "q");
+    useRecents.setState({ list: [recent("/p", "原文件夹"), other] });
+    useSearch.setState({ stash: stashOf("/p", "原文件夹") });
     const clear = vi.spyOn(useSearch.getState(), "clear");
     useSearch.setState({ clear });
+    vi.mocked(openRecent).mockClear();
     render(<GridToolbar />);
-    fireEvent.click(screen.getByRole("button", { name: "搜索结果" }));
+    fireEvent.click(screen.getByRole("button", { name: "原文件夹" }));
     await waitFor(() => expect(popup).toHaveBeenCalled());
     const nodes = vi.mocked(popup).mock.calls[0][0];
     const labels = nodes.map((n) => (n.kind === "item" ? n.label : "|"));
     expect(labels).not.toContain(t("annot.makeLibrary"));
+    expect(labels.some((l) => l.includes("— /p"))).toBe(false);
     const first = nodes[0] as { run(): void };
     first.run();
-    expect(clear).toHaveBeenCalledTimes(1);
+    expect(openRecent).toHaveBeenCalledWith(other);
+    expect(clear).not.toHaveBeenCalled();
   });
 });

@@ -11,6 +11,9 @@ import { selectOnly } from "../../lib/selection";
 import { useGridCtx } from "../../stores/gridCtx";
 import { useListView } from "../../stores/listView";
 import { useSelection } from "../../stores/selection";
+import { useNav } from "../../stores/nav";
+import { useSearch } from "../../stores/search";
+import { beginRestore, beginSearch } from "../../app/searchStash";
 import { useThumbs } from "../../stores/thumbs";
 import GridView from "./GridView";
 
@@ -314,5 +317,72 @@ describe("GridView 空白处右键菜单", () => {
     const ok = fireEvent.contextMenu(container.querySelector(".grid-empty")!);
     expect(ok).toBe(false);
     expect(showBlankMenu).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("GridView 搜索会话的进入与恢复", () => {
+  let restore: (() => void)[] = [];
+  const stubSize = (prop: "clientWidth" | "clientHeight", value: number) => {
+    const desc = Object.getOwnPropertyDescriptor(Element.prototype, prop)!;
+    Object.defineProperty(Element.prototype, prop, { configurable: true, get: () => value });
+    restore.push(() => Object.defineProperty(Element.prototype, prop, desc));
+  };
+  afterEach(() => {
+    for (const r of restore) r();
+    restore = [];
+    useSearch.getState().reset();
+    useNav.getState().reset();
+  });
+  const entry = (id: number, dir = "") => ({ id, relPath: `${dir}${id}.jpg`, size: 1, mtimeMs: 1 });
+
+  it("清空搜索后滚动位置、选中与焦点回到进入前，不对恢复的焦点进入单张视图", () => {
+    stubSize("clientWidth", 600);
+    stubSize("clientHeight", 400);
+    useListView.setState({ sort: "name", fallbackSort: "name", groupBy: "dir" });
+    const c = useCatalog.getState();
+    c.begin({ generation: 1, kind: "folder", path: "/p", name: "p", recursive: true, focus: null });
+    c.apply({ type: "batch", generation: 1, entries: Array.from({ length: 30 }, (_, i) => entry(i + 1)) });
+    c.apply({ type: "done", generation: 1, total: 30 });
+    const { container } = render(<GridView />);
+    const scroller = container.querySelector(".grid-scroll") as HTMLElement;
+    let top = 0;
+    Object.defineProperty(scroller, "scrollTop", { configurable: true, get: () => top, set: (v: number) => { top = v; } });
+    act(() => {
+      scroller.scrollTop = 420;
+      useSelection.getState().set({ ids: new Set([20, 21]), focus: 21, anchor: 20 });
+    });
+
+    act(() => {
+      beginSearch(
+        { generation: 2, kind: "search", path: "", name: "搜索结果", recursive: true, focus: null },
+        { text: "x", scope: { kind: "all" } },
+        { pending: 0, offline: 0 },
+      );
+      useCatalog.getState().apply({ type: "batch", generation: 2, entries: [entry(50, "库/"), entry(51, "库/")] });
+      useCatalog.getState().apply({ type: "done", generation: 2, total: 2 });
+    });
+    expect(top).toBe(0);
+    expect(container.querySelector(".grid-scroll")).toBe(scroller);
+    const stash = useSearch.getState().stash!;
+    expect(stash.scrollTop).toBe(420);
+
+    useSearch.getState().clear();
+    act(() => {
+      // 后端带回了焦点（例如原先是打开图片进来的）：恢复时也不跟随它
+      beginRestore({ generation: 3, kind: "folder", path: "/p", name: "p", recursive: true, focus: 21 }, stash);
+    });
+    expect(top).toBe(420);
+    expect([...useSelection.getState().ids].sort()).toEqual([20, 21]);
+    expect(useSelection.getState().focus).toBe(21);
+    expect(useNav.getState().stack).toEqual([{ kind: "grid" }]);
+    expect(useSearch.getState().stash).toBeNull();
+
+    // 恢复之后扫描送来同样的条目：滚动位置不再变
+    act(() => {
+      useCatalog.getState().apply({ type: "batch", generation: 3, entries: Array.from({ length: 30 }, (_, i) => entry(i + 1)) });
+      useCatalog.getState().apply({ type: "done", generation: 3, total: 30 });
+    });
+    expect(top).toBe(420);
+    expect(useNav.getState().stack).toEqual([{ kind: "grid" }]);
   });
 });
