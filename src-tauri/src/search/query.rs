@@ -1,4 +1,4 @@
-//! 查询条件模型与求值（属性、标注、文字；颜色与相似在后续任务）。
+//! 查询条件模型与求值（属性、标注、文字、颜色、相似）与排序。
 
 use super::model::{F_AI, F_ALPHA, F_ANIMATED, F_GPS, Fmt, Folded, Index, Rec, RootKind, Stage};
 use super::text::{Haystack, Terms, fold, parse, score};
@@ -293,7 +293,7 @@ fn time_bounds(t: &TimeCond, clock: Clock) -> TimeBounds {
 /// `#rgb` 或 `#rrggbb`（`#` 可省）。
 fn parse_hex(s: &str) -> Option<[u8; 3]> {
     let h = s.trim().trim_start_matches('#');
-    if !h.is_ascii() {
+    if !h.bytes().all(|b| b.is_ascii_hexdigit()) {
         return None;
     }
     let v = |i: usize, n: usize| u8::from_str_radix(&h[i..i + n], 16).ok();
@@ -504,26 +504,35 @@ fn meta_ok(c: &Compiled, ix: &Index, rec: &Rec, cam_ids: &[u16]) -> bool {
     true
 }
 
-fn palette_of(rec: &Rec) -> gi::Palette {
-    gi::Palette {
-        swatches: rec
-            .colors
-            .iter()
-            .map(|&(lab, share)| gi::Swatch {
-                lab: gi::unpack_lab(lab),
-                share: f32::from(share) / 255.0,
-            })
-            .collect(),
-        alpha_share: f32::from(rec.alpha_share) / 255.0,
-    }
+/// 把记录的主色填进复用的 `Palette`（不新分配）。
+fn fill_palette(p: &mut gi::Palette, rec: &Rec) {
+    p.swatches.clear();
+    p.swatches
+        .extend(rec.colors.iter().map(|&(lab, share)| gi::Swatch {
+            lab: gi::unpack_lab(lab),
+            share: f32::from(share) / 255.0,
+        }));
+    p.alpha_share = f32::from(rec.alpha_share) / 255.0;
 }
 
-fn colors_ok(c: &Compiled, rec: &Rec) -> bool {
-    let p = palette_of(rec);
+fn palette_of(rec: &Rec) -> gi::Palette {
+    let mut p = gi::Palette {
+        swatches: Vec::new(),
+        alpha_share: 0.0,
+    };
+    fill_palette(&mut p, rec);
+    p
+}
+
+fn colors_ok(c: &Compiled, p: &mut gi::Palette, rec: &Rec) -> bool {
+    if c.colors.is_empty() {
+        return true;
+    }
+    fill_palette(p, rec);
     c.colors.iter().all(|g| {
         g.target
             .as_ref()
-            .is_some_and(|t| gi::color_matches(&p, t, g.closeness, g.min_share))
+            .is_some_and(|t| gi::color_matches(p, t, g.closeness, g.min_share))
     })
 }
 
@@ -590,6 +599,10 @@ pub fn eval_index(ix: &Index, c: &Compiled, dir_prefix: Option<&str>, exclude: &
             .collect()
     };
     let cam_cond = !c.cameras.is_empty();
+    let mut pal = gi::Palette {
+        swatches: Vec::with_capacity(8),
+        alpha_share: 0.0,
+    };
     for (i, rec) in ix.recs.iter().enumerate() {
         if dir_prefix.is_some_and(|p| !under(&rec.rel, p)) {
             continue;
@@ -645,9 +658,6 @@ pub fn eval_index(ix: &Index, c: &Compiled, dir_prefix: Option<&str>, exclude: &
                 }
                 Stage::Featured => {}
             }
-            if !colors_ok(c, rec) {
-                continue;
-            }
             if let Some(s) = &c.similar {
                 // 平的图没有指纹，不算相似。
                 let Some(h) = rec.hash else { continue };
@@ -656,6 +666,9 @@ pub fn eval_index(ix: &Index, c: &Compiled, dir_prefix: Option<&str>, exclude: &
                     continue;
                 }
                 sc = SIMILAR_BASE - d;
+            }
+            if !colors_ok(c, &mut pal, rec) {
+                continue;
             }
         }
         out.hits.push(Hit {
@@ -666,9 +679,8 @@ pub fn eval_index(ix: &Index, c: &Compiled, dir_prefix: Option<&str>, exclude: &
     out
 }
 
-/// 自然序比较：数字段按数值，其余按规范化后的文字。
+/// 自然序比较：数字段按数值，其余按字节；入参应已规范化（`fold`），这里不分配。
 fn natural_cmp(a: &str, b: &str) -> Ordering {
-    let (a, b) = (fold(a), fold(b));
     let (mut x, mut y) = (a.as_bytes(), b.as_bytes());
     while let (Some(&p), Some(&q)) = (x.first(), y.first()) {
         if p.is_ascii_digit() && q.is_ascii_digit() {
@@ -694,19 +706,14 @@ fn natural_cmp(a: &str, b: &str) -> Ordering {
     x.len().cmp(&y.len())
 }
 
-fn file_name(rel: &str) -> &str {
-    rel.rsplit('/').next().unwrap_or(rel)
-}
-
 /// 排序：相似时按距离升序（`score` 降序）→ 宽高比之差 → 主色加权色差，至多 `SIMILAR_LIMIT` 张；
 /// 否则按相关度降序，同分按文件名自然序（再按相对路径）。`hits` 来自同一个 `ix`。
 pub fn rank(ix: &Index, c: &Compiled, hits: &mut Vec<Hit>) {
+    // 文件名取索引里已规范化的那份，比较时不分配。
     let name_cmp = |a: &Hit, b: &Hit| {
-        let (ra, rb) = (
-            &ix.recs[a.rel_idx as usize].rel,
-            &ix.recs[b.rel_idx as usize].rel,
-        );
-        natural_cmp(file_name(ra), file_name(rb)).then_with(|| ra.cmp(rb))
+        let (ia, ib) = (a.rel_idx as usize, b.rel_idx as usize);
+        natural_cmp(&ix.folded[ia].name, &ix.folded[ib].name)
+            .then_with(|| ix.recs[ia].rel.cmp(&ix.recs[ib].rel))
     };
     let Some(s) = &c.similar else {
         hits.sort_by(|a, b| b.score.cmp(&a.score).then_with(|| name_cmp(a, b)));
@@ -1371,6 +1378,22 @@ mod tests {
             color_q("#808080", 0.5),
         ]);
         assert!(run(&ix, &qq).hits.is_empty());
+    }
+
+    #[test]
+    fn camel_case_presets_and_strict_hex() {
+        for (name, ok) in [("lowSat", true), ("vivid", true), ("low_sat", false)] {
+            let j = format!(
+                r#"{{"text":"","scope":{{"kind":"all"}},"colors":[{{"target":{{"preset":"{name}"}},"closeness":0.5,"minShare":0.1}}]}}"#
+            );
+            let v: SearchQuery = serde_json::from_str(&j).unwrap();
+            let Some(cs) = v.colors else { panic!() };
+            assert_eq!(color_gate(&cs[0]).target.is_some(), ok, "{name}");
+        }
+        assert_eq!(parse_hex("#+1+2+3"), None);
+        assert_eq!(parse_hex("#+12345"), None);
+        assert_eq!(parse_hex("#e61E64"), Some([230, 30, 100]));
+        assert_eq!(parse_hex("fff"), Some([255, 255, 255]));
     }
 
     #[test]
