@@ -19,6 +19,7 @@ import { useCatalog } from "./stores/catalog";
 import { useNav } from "./stores/nav";
 import { loadRecents } from "./stores/recents";
 import { useSettings } from "./stores/settings";
+import ConfirmPrompt from "./views/common/ConfirmPrompt";
 import NamePrompt from "./views/common/NamePrompt";
 import TagEditorHost from "./views/common/TagEditorHost";
 import TagManager from "./views/library/TagManager";
@@ -105,6 +106,7 @@ export default function App() {
         <SettingsDialog />
         <TipDialog />
         <NamePrompt />
+        <ConfirmPrompt />
         <TagEditorHost />
         <TagManager />
         <Toast />

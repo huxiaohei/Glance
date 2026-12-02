@@ -40,3 +40,4 @@
 }
 .prompt-actions button:hover:not(:disabled) { border-color: var(--accent); }
 .prompt-actions button:disabled { color: var(--text-dim); opacity: 0.5; }
+.prompt-body { margin: 0; font-size: 13px; line-height: 1.5; color: var(--text-dim); }

@@ -3,6 +3,7 @@ import { create } from "zustand";
 import { activeView, findCommand, type Command } from "./commands";
 import { useSettings } from "../stores/settings";
 import { useTip } from "../stores/tip";
+import { isConfirmPromptOpen } from "../views/common/ConfirmPrompt";
 import { isPromptOpen } from "../views/common/NamePrompt";
 import { closeConfirmOverwrite, isConfirmOverwriteOpen } from "../stores/confirmOverwrite";
 import { IS_MAC } from "./keys";
@@ -47,7 +48,7 @@ export function handleKeyDown(e: KeyboardEvent): void {
   // 按住型命令期间按了别的键：当作组合键的一部分，先结束按住
   if (held && e.key !== held.key) releaseHeld();
   // 名称输入框打开时不执行任何命令，也不拦默认行为（输入框里照常打字、复制粘贴）
-  if (isPromptOpen()) return;
+  if (isPromptOpen() || isConfirmPromptOpen()) return;
   // 覆盖确认打开时只响应 Esc（关闭它）；回车、空格留给聚焦的按钮，Tab 留给焦点陷阱，其余拦下
   if (isConfirmOverwriteOpen()) {
     if (e.key === "Escape") closeConfirmOverwrite();

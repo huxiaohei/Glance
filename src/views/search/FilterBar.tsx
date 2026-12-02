@@ -18,6 +18,9 @@ import SizePopover from "./popovers/SizePopover";
 import TagsPopover from "./popovers/TagsPopover";
 import TimePopover from "./popovers/TimePopover";
 import { useHasLibrary } from "./popovers/cond";
+import { canSaveSmart } from "../../lib/smartScope";
+import { useCatalog } from "../../stores/catalog";
+import { useLibrary } from "../../stores/library";
 import "./filter.css";
 
 const POPOVERS: Record<PopKey, ComponentType> = {
@@ -44,7 +47,7 @@ function popOf(key: ChipKey): PopKey | null {
 }
 
 interface Props {
-  /** 保存为智能文件夹（Task 32 接名字对话框）。 */
+  /** 保存为智能文件夹（名字对话框在 app/smartActions）。 */
   onSaveSmart?(): void;
   /** 正在编辑智能文件夹时的“更新”。 */
   onUpdateSmart?(): void;
@@ -59,6 +62,9 @@ export default function FilterBar({ onSaveSmart, onUpdateSmart }: Props) {
   const barOpen = useSearch((s) => s.barOpen);
   const editingSmart = useSearch((s) => s.editingSmart);
   const hasLib = useHasLibrary();
+  const root = useCatalog((s) => s.root);
+  const rootLibs = useLibrary((s) => s.rootLibs);
+  const canSave = canSaveSmart(query.scope, root, rootLibs);
   const open = useFilterUi((s) => s.open);
   const picking = useEyedropper((s) => s.active);
   const visible = barOpen || !isEmpty(query);
@@ -129,8 +135,8 @@ export default function FilterBar({ onSaveSmart, onUpdateSmart }: Props) {
         <button
           type="button"
           className="filter-link"
-          disabled={!hasLib}
-          title={hasLib ? undefined : t("filter.saveSmartOutside")}
+          disabled={!canSave}
+          title={canSave ? undefined : t("filter.saveSmartOutside")}
           onClick={onSaveSmart}
         >
           {t("filter.saveSmart")}

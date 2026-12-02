@@ -27,7 +27,7 @@ beforeEach(() => {
   useLibrary.setState({ libraries: [], rootLibs: [] });
   useCollector.setState({ inbox: 0 });
   vi.mocked(libraryOpenInbox).mockResolvedValue(true);
-  useListView.setState({ treeVisible: true, sidebarCollapsed: { libraries: false, tree: false } });
+  useListView.setState({ treeVisible: true, sidebarCollapsed: { libraries: false, smart: false, tags: false, tree: false } });
 });
 afterEach(() => useLibrary.setState({ libraries: [], rootLibs: [] }));
 
@@ -123,11 +123,11 @@ describe("Sidebar", () => {
     const [libHead, treeHead] = [...container.querySelectorAll<HTMLButtonElement>(".sidebar-title")];
     expect(libHead.getAttribute("aria-expanded")).toBe("true");
     act(() => void fireEvent.click(libHead));
-    expect(useListView.getState().sidebarCollapsed).toEqual({ libraries: true, tree: false });
+    expect(useListView.getState().sidebarCollapsed).toEqual({ libraries: true, smart: false, tags: false, tree: false });
     expect(container.querySelector(".lib-item")).toBeNull();
     expect(libHead.getAttribute("aria-expanded")).toBe("false");
     act(() => void fireEvent.click(treeHead));
-    expect(useListView.getState().sidebarCollapsed).toEqual({ libraries: true, tree: true });
+    expect(useListView.getState().sidebarCollapsed).toEqual({ libraries: true, smart: false, tags: false, tree: true });
     expect(container.querySelector(".dir-tree-list")).toBeNull();
   });
 

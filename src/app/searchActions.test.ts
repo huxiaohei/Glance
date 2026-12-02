@@ -293,6 +293,30 @@ describe("搜索会话：进入与恢复", () => {
     };
   };
 
+  it("打开智能文件夹：以它的名字进入会话，查询进仓库、记为正在编辑，不重复发请求", async () => {
+    openWith(5, [10]);
+    await actions.openSmartFolder({ id: 4, name: "封面候选", query: sq("cat") });
+    expect(searchOpen).toHaveBeenCalledTimes(1);
+    expect(searchOpen.mock.calls[0][2]).toBe("封面候选");
+    const s = useSearch.getState();
+    expect(s.query.text).toBe("cat");
+    expect(s.editingSmart).toBe(4);
+    expect(s.barOpen).toBe(true);
+    expect(useCatalog.getState().root?.name).toBe("封面候选");
+  });
+
+  it("已在会话里点另一个智能文件夹：重新以新名字打开，暂存沿用，editingSmart 换成新的", async () => {
+    openWith(5, [10]);
+    await actions.openSmartFolder({ id: 4, name: "甲", query: sq("cat") });
+    openWith(6, [11]);
+    await actions.openSmartFolder({ id: 5, name: "乙", query: sq("dog") });
+    expect(searchOpen).toHaveBeenCalledTimes(2);
+    expect(useCatalog.getState().root?.name).toBe("乙");
+    expect(useSearch.getState().editingSmart).toBe(5);
+    expect(useSearch.getState().stash?.root.path).toBe("/r");
+    expect(searchUpdate).not.toHaveBeenCalled();
+  });
+
   it("进入：根换成搜索根、条目是结果，暂存记下原文件夹，计数按代号记下", async () => {
     openWith(5, [10, 11]);
     const before = listSnapshot();

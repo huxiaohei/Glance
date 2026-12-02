@@ -118,6 +118,19 @@ describe("FilterBar 显示与胶囊", () => {
   });
 });
 
+describe("保存为智能文件夹的可用性", () => {
+  it("范围是文件夹且根不在库里：置灰并有提示；根在库里可点", () => {
+    act(() => useLibrary.setState({ rootLibs: [{ id: 1, rel: "角色" }] }));
+    render(<FilterBar />);
+    setQ({ text: "猫", rating: { min: 1 }, scope: { kind: "folder" } });
+    const btn = screen.getByRole("button", { name: t("filter.saveSmart") }) as HTMLButtonElement;
+    expect(btn.disabled).toBe(true);
+    expect(btn.title).toBe(t("filter.saveSmartOutside"));
+    act(() => useLibrary.setState({ rootLibs: [{ id: 1, rel: "" }] }));
+    expect(btn.disabled).toBe(false);
+  });
+});
+
 describe("弹层行为", () => {
   it("点外面关闭；Esc 只关弹层", () => {
     act(() => useSearch.getState().openBar());

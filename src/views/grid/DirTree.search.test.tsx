@@ -16,7 +16,7 @@ const setRoot = (kind: "folder" | "search") =>
 
 beforeEach(() => {
   vi.mocked(popup).mockClear();
-  useListView.setState({ dirFilter: null, sidebarCollapsed: { libraries: false, tree: false } });
+  useListView.setState({ dirFilter: null, sidebarCollapsed: { libraries: false, smart: false, tags: false, tree: false } });
 });
 
 describe("DirTree 在搜索会话里", () => {

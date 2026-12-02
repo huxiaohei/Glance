@@ -6,6 +6,8 @@ import "./prompt.css";
 interface PromptState {
   title: string;
   confirm: string;
+  /** 输入框的初始内容（改名时是原名） */
+  initial: string;
   resolve: (name: string | null) => void;
   /** 打开之前拥有焦点的元素，关闭后还给它 */
   restore: Element | null;
@@ -31,20 +33,23 @@ export function isPromptOpen(): boolean {
 }
 
 /** 弹出名称输入框；确定返回输入的名字，取消返回 null。同一时间只有一个：再次调用会以 null 结束上一个并取而代之。 */
-export function askName(opts: { title: string; confirm: string }): Promise<string | null> {
+export function askName(opts: { title: string; confirm: string; initial?: string }): Promise<string | null> {
   const prev = usePrompt.getState().current;
   // 上一个被顶替：它的焦点还原目标沿用，不让焦点落到已消失的输入框上
   const restore = prev ? prev.restore : document.activeElement;
   if (prev) prev.resolve(null);
   return new Promise((resolve) => {
-    usePrompt.setState({ current: { ...opts, resolve, restore, seq: ++seq } });
+    usePrompt.setState({ current: { title: opts.title, confirm: opts.confirm, initial: opts.initial ?? "", resolve, restore, seq: ++seq } });
   });
 }
 
-function PromptBody({ title, confirm }: { title: string; confirm: string }) {
-  const [value, setValue] = useState("");
+function PromptBody({ title, confirm, initial }: { title: string; confirm: string; initial: string }) {
+  const [value, setValue] = useState(initial);
   const ref = useRef<HTMLInputElement>(null);
-  useEffect(() => ref.current?.focus(), []);
+  useEffect(() => {
+    ref.current?.focus();
+    ref.current?.select();
+  }, []);
   const ok = value.trim() !== "";
 
   const panel = useRef<HTMLDivElement>(null);
@@ -110,5 +115,5 @@ function PromptBody({ title, confirm }: { title: string; confirm: string }) {
 
 export default function NamePrompt() {
   const cur = usePrompt((s) => s.current);
-  return cur ? <PromptBody key={cur.seq} title={cur.title} confirm={cur.confirm} /> : null;
+  return cur ? <PromptBody key={cur.seq} title={cur.title} confirm={cur.confirm} initial={cur.initial} /> : null;
 }

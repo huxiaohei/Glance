@@ -16,7 +16,8 @@ import { popup } from "./nativeMenu";
 import { canPaste } from "./paste";
 import { addLibrary, removeLibrary, setDefaultLibrary } from "./libraryActions";
 import { useLibrary } from "../stores/library";
-import type { LibraryInfo } from "../ipc/types";
+import type { LibraryInfo, SmartFolder } from "../ipc/types";
+import { deleteSmart, editSmart, renameSmart } from "./smartActions";
 import { singleSource } from "./singleSource";
 import { batchTargets } from "../views/grid/gridCommands";
 
@@ -231,4 +232,17 @@ export function rootLibraryItem(): MenuNode {
   const lib = whole ? libraries.find((l) => l.id === whole.id) : undefined;
   if (lib) return { kind: "item", label: t("menu.libraryOf", { name: lib.name }), enabled: false, run: () => {} };
   return { kind: "item", label: t("annot.makeLibrary"), enabled: true, run: () => void addLibrary({ kind: "root" }) };
+}
+
+/** 侧栏智能文件夹一行的右键菜单：改名、编辑条件、删除。 */
+export function buildSmartMenu(f: SmartFolder): MenuNode[] {
+  return [
+    { kind: "item", label: t("smart.rename"), enabled: true, run: () => void renameSmart(f) },
+    { kind: "item", label: t("smart.editCond"), enabled: true, run: () => void editSmart(f) },
+    { kind: "item", label: t("smart.delete"), enabled: true, run: () => void deleteSmart(f) },
+  ];
+}
+
+export function showSmartMenu(f: SmartFolder): void {
+  popupQuietly(buildSmartMenu(f));
 }

@@ -15,7 +15,7 @@ export interface ListViewState {
   cell: number;
   treeVisible: boolean;
   /** 侧栏两段（素材库、目录树）各自是否收起 */
-  sidebarCollapsed: { libraries: boolean; tree: boolean };
+  sidebarCollapsed: { libraries: boolean; smart: boolean; tags: boolean; tree: boolean };
   setSort(s: ListSortKey): void;
   /** 搜索会话里切到相关度 / 相似度（首次记下原排序）；null 恢复原排序。 */
   setSearchSort(kind: "relevance" | "similarity" | null): void;
@@ -24,7 +24,7 @@ export interface ListViewState {
   setDirFilter(dir: string | null): void;
   toggleCollapsed(key: string, groupBy: ListGroupBy): void;
   toggleTree(): void;
-  toggleSidebarSection(key: "libraries" | "tree"): void;
+  toggleSidebarSection(key: "libraries" | "smart" | "tags" | "tree"): void;
   setCell(px: number): void;       // 取整并夹到 [CELL_MIN, CELL_MAX]
   resetForNewRoot(includeSubdirs: boolean, sort?: ListSortKey): void;   // 清空筛选、折叠与分组方式，保留格子大小；sort 给出时一并设为新排序（最近目录恢复），省略则保留当前排序
 }
@@ -40,7 +40,7 @@ export const useListView = create<ListViewState>((set) => ({
   collapsedFor: "dir",
   cell: CELL_DEFAULT,
   treeVisible: true,
-  sidebarCollapsed: { libraries: false, tree: false },
+  sidebarCollapsed: { libraries: false, smart: false, tags: false, tree: false },
 
   // 用户自己选了排序，就不再有“搜索前的排序”可恢复
   setSort: (sort) => set(

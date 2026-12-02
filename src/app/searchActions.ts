@@ -1,7 +1,7 @@
 import { t } from "../i18n";
 import { showToast } from "../stores/toast";
 import { searchQuery, searchUpdate } from "../ipc/api";
-import type { FileId, OpenErrorCode, ProbeError, ProbeOk, RootInfo, SearchQuery, SearchScope, SimilarCond } from "../ipc/types";
+import type { FileId, OpenErrorCode, ProbeError, ProbeOk, RootInfo, SearchQuery, SearchScope, SimilarCond, SmartFolder } from "../ipc/types";
 import { isSearchRoot } from "../lib/rootKind";
 import { clockNow, defaultScope, hasText, isEmpty, sameQuery, setCond } from "../lib/searchQuery";
 import { useCatalog } from "../stores/catalog";
@@ -153,8 +153,9 @@ function resetSearch(opts: { keepQuery?: boolean; keepBar?: boolean } = {}): voi
  * 素材库范围的搜索（设计 9.2）：不在会话中时打开搜索会话（begin 时暂存当前文件夹的现场）；
  * 已在会话中则 searchUpdate，网格不闪。name 是搜索根的显示名（智能文件夹名等）。
  */
-export async function enterSession(q: SearchQuery, name: string): Promise<void> {
-  if (inSession()) return updateSession(q, false);
+export async function enterSession(q: SearchQuery, name: string, opts: { reopen?: boolean } = {}): Promise<void> {
+  // reopen：会话中也重新打开（换搜索根的名字），暂存沿用
+  if (inSession() && !opts.reopen) return updateSession(q, false);
   // 原地过滤的在途与待发请求作废；结果与排序在会话 begin 时清掉
   seq++;
   cancelPending();
@@ -165,6 +166,22 @@ export async function enterSession(q: SearchQuery, name: string): Promise<void> 
   } finally {
     if (entering === p) entering = null;
   }
+}
+
+/**
+ * 打开智能文件夹（侧栏点击、“编辑条件”）：以它的名字进入搜索会话，查询放进仓库、记为正在编辑。
+ * 查询订阅在这期间不作反应（这里自己进入，免得重复请求）；已在会话里也重新打开，搜索根的名字才跟着换。
+ */
+export async function openSmartFolder(f: SmartFolder): Promise<void> {
+  resetting = true;
+  try {
+    const s = useSearch.getState();
+    s.setQuery(f.query);
+    s.setEditingSmart(f.id);
+  } finally {
+    resetting = false;
+  }
+  await enterSession(f.query, f.name, { reopen: true });
 }
 
 async function openAndSettle(q: SearchQuery, name: string): Promise<void> {

@@ -246,6 +246,8 @@
 .sidebar-section { flex: none; display: flex; flex-direction: column; min-height: 0; }
 .sidebar-grow { flex: 1; }
 .sidebar-libs { max-height: 40%; }
+.sidebar-smart, .sidebar-tags { max-height: 25%; }
+.tag-all .dir-name { color: var(--text-dim); }
 .sidebar-title {
   flex: none;
   width: 100%;
