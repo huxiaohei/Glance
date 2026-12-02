@@ -239,6 +239,8 @@ pub struct Known {
     recursive: bool,
     /// FileId → （相对根的 `/` 分隔路径，大小、修改时间、尺寸、拍摄时间）。
     items: HashMap<u32, (String, EntryMeta)>,
+    /// 每换一次会话或收一条本会话的条目事件加一：没变就不必重新核对。
+    version: u64,
 }
 
 impl Known {
@@ -248,11 +250,36 @@ impl Known {
             root,
             recursive,
             items: HashMap::new(),
+            version: self.version + 1,
         };
+    }
+
+    /// `generation` 是这份快照的会话时，取全部条目（绝对路径）。
+    pub fn items_of(&self, generation: u32) -> Option<Vec<(FileId, PathBuf, EntryMeta)>> {
+        (self.generation == generation).then(|| {
+            self.items
+                .iter()
+                .map(|(&id, (rel, m))| {
+                    let mut p = self.root.clone();
+                    p.extend(rel.split('/'));
+                    (FileId(id), p, *m)
+                })
+                .collect()
+        })
     }
 
     /// 按会话推给前端的事件更新；别的会话的事件不管。
     pub fn apply(&mut self, ev: &CatalogEvent) {
+        let mine = match ev {
+            CatalogEvent::Batch { generation, .. }
+            | CatalogEvent::Dims { generation, .. }
+            | CatalogEvent::Removed { generation, .. }
+            | CatalogEvent::Renamed { generation, .. } => *generation == self.generation,
+            _ => false,
+        };
+        if mine {
+            self.version += 1;
+        }
         match ev {
             CatalogEvent::Batch {
                 generation,
@@ -403,23 +430,40 @@ impl Sessions {
 
     /// `generation` 是当前会话时，取它的根、是否含子目录与全部条目；否则 `None`。
     pub fn known_of(&self, generation: u32) -> Option<KnownSnapshot> {
+        let (root, recursive, _) = self.known_head(generation)?;
+        let items = self.lock_known().items_of(generation)?;
+        Some((root, recursive, items))
+    }
+
+    fn lock_known(&self) -> std::sync::MutexGuard<'_, Known> {
+        self.known.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// `generation` 是当前会话时，取它的根、是否含子目录与快照版本（不复制条目）。
+    pub fn known_head(&self, generation: u32) -> Option<(PathBuf, bool, u64)> {
         if self.current().map(|c| c.0) != Some(generation) {
             return None;
         }
-        let k = self.known.lock().unwrap_or_else(|e| e.into_inner());
-        if k.generation != generation {
+        let k = self.lock_known();
+        (k.generation == generation).then(|| (k.root.clone(), k.recursive, k.version))
+    }
+
+    /// 只留当前会话（`generation`）里有的文件，次序不变；会话已换时 `None`。
+    pub fn known_retain<T>(
+        &self,
+        generation: u32,
+        items: Vec<(FileId, T)>,
+    ) -> Option<Vec<(FileId, T)>> {
+        if self.current().map(|c| c.0) != Some(generation) {
             return None;
         }
-        let items = k
-            .items
-            .iter()
-            .map(|(&id, (rel, m))| {
-                let mut p = k.root.clone();
-                p.extend(rel.split('/'));
-                (FileId(id), p, *m)
-            })
-            .collect();
-        Some((k.root.clone(), k.recursive, items))
+        let k = self.lock_known();
+        (k.generation == generation).then(|| {
+            items
+                .into_iter()
+                .filter(|(id, _)| k.items.contains_key(&id.0))
+                .collect()
+        })
     }
 
     /// 测试用：含子目录的 [`attach_scoped`](Self::attach_scoped)。
@@ -1100,6 +1144,26 @@ mod tests {
             ]
         );
         assert!(s.known_of(g + 1).is_none());
+        // 版本：本会话的事件让它变，别的不变。
+        let v = s.known_head(g).unwrap().2;
+        sink.lock().unwrap().apply(&CatalogEvent::Done {
+            generation: g,
+            total: 0,
+        });
+        sink.lock().unwrap().apply(&CatalogEvent::Removed {
+            generation: g + 1,
+            ids: vec![1],
+        });
+        assert_eq!(s.known_head(g).unwrap().2, v);
+        sink.lock().unwrap().apply(&CatalogEvent::Removed {
+            generation: g,
+            ids: vec![1],
+        });
+        assert_eq!(s.known_head(g).unwrap().2, v + 1);
+        assert_eq!(
+            s.known_retain(g, vec![(FileId(1), 0), (FileId(3), 1), (FileId(8), 2)]),
+            Some(vec![(FileId(3), 1)])
+        );
         // 下一次打开清掉快照。
         s.note(2);
         let (g2, _) = s.begin(2).unwrap();

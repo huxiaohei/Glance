@@ -1,11 +1,9 @@
 //! 搜索的前端命令（设计 9.1）。
 
 use super::query::{Clock, SearchQuery};
-use super::worker::{Handle, QueryReq};
-use crate::catalog::registry::FileId;
+use super::worker::{Handle, KnownFn, QueryReq};
 use crate::catalog::session::Sessions;
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
 use tauri::Manager;
 
 /// 前端的时钟：`tzOffsetMin` 是当地比 UTC 快的分钟数。
@@ -75,26 +73,30 @@ pub(crate) fn run_query(
     if query.similar.is_some() {
         return SearchQueryResult::default();
     }
-    let Some((root, recursive, known)) = sessions.known_of(generation) else {
+    let Some((root, recursive, version)) = sessions.known_head(generation) else {
         return SearchQueryResult::default();
     };
-    let ids: HashSet<FileId> = known.iter().map(|k| k.0).collect();
-    let scope = index.folder_scope(generation, root, recursive, known);
+    // 快照只在索引线程要核对时才复制（版本变了、根不在素材库里）。
+    let sink = sessions.known_sink();
+    let known: KnownFn = Box::new(move || {
+        sink.lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .items_of(generation)
+    });
+    let scope = index.folder_scope(generation, root, recursive, version, known);
     let resp = index.query(QueryReq {
         query,
         clock,
         scope,
         similar: None,
     });
-    // 求值期间换了会话：这份结果已没人要。
-    if sessions.current().map(|c| c.0) != Some(generation) {
+    // 只留当前会话里的文件；求值期间换了会话，这份结果已没人要。
+    let Some(hits) = sessions.known_retain(generation, resp.hits) else {
         return SearchQueryResult::default();
-    }
+    };
     SearchQueryResult {
-        items: resp
-            .hits
+        items: hits
             .into_iter()
-            .filter(|(id, _)| ids.contains(id))
             .map(|(id, score)| ScoredId { id: id.0, score })
             .collect(),
         pending: resp.pending,
@@ -287,5 +289,94 @@ mod tests {
         );
         let c: ClockArg = serde_json::from_str(r#"{"nowMs":5,"tzOffsetMin":480}"#).unwrap();
         assert_eq!((c.now_ms, c.tz_offset_min), (5, 480));
+    }
+
+    /// 5 万条已知条目、快照不变时反复查文件名：取中位数，目标 ≤ 200 ms。
+    /// `cargo test --release -p glance search_query_timing_50k -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn search_query_timing_50k() {
+        use crate::catalog::events::{CatalogEvent, Entry};
+        use crate::search::build::{Gone, MetaOut};
+        use crate::search::model::{Rec, Stage};
+        let dir = tempfile::tempdir().unwrap();
+        let base = std::fs::canonicalize(dir.path()).unwrap();
+        let root = base.join("plain");
+        std::fs::create_dir_all(&root).unwrap();
+        let registry = Arc::new(Registry::default());
+        // 不碰磁盘：元数据一律“读不出”（大小、修改时间与条目一致），不派特征任务。
+        let runner = Runner {
+            meta: Box::new(|_| {
+                let mut rec = Rec::listed("", 1, 1);
+                rec.stage = Stage::Unreadable;
+                Ok(MetaOut {
+                    rec,
+                    prompt: None,
+                    camera: None,
+                })
+            }),
+            features: Box::new(|_| Err(Gone)),
+            gate: Decoder::SYSTEM.gate,
+        };
+        let index = Handle::start_with(
+            base.join("cache"),
+            registry.clone(),
+            runner,
+            2,
+            Duration::from_secs(5),
+            Box::new(|_| {}),
+        );
+        let sessions = Sessions::default();
+        sessions.note(1);
+        let (g, _) = sessions.begin(1).unwrap();
+        let (tx, _rx) = std::sync::mpsc::channel();
+        sessions.attach_scoped(g, root.clone(), true, tx);
+        let entries: Vec<Entry> = (0..50_000u32)
+            .map(|i| {
+                let rel = format!("第{}组/图片_{:05}.png", i / 500, i);
+                let id = registry.register(&root.join(&rel)).0;
+                Entry {
+                    id,
+                    rel_path: rel,
+                    size: 1,
+                    mtime_ms: 1,
+                }
+            })
+            .collect();
+        sessions
+            .known_sink()
+            .lock()
+            .unwrap()
+            .apply(&CatalogEvent::Batch {
+                generation: g,
+                entries,
+            });
+        let q = || {
+            serde_json::from_value::<SearchQuery>(
+                json!({"text": "图片_1234", "scope": {"kind": "folder"}}),
+            )
+            .unwrap()
+        };
+        let clock = Clock {
+            now_ms: 0,
+            tz_offset_min: 0,
+        };
+        let t0 = std::time::Instant::now();
+        let first = run_query(&sessions, &index, q(), clock, g);
+        let first_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        assert!(!first.items.is_empty());
+        let mut runs = Vec::new();
+        for _ in 0..15 {
+            let t0 = std::time::Instant::now();
+            let r = run_query(&sessions, &index, q(), clock, g);
+            runs.push(t0.elapsed().as_secs_f64() * 1000.0);
+            assert_eq!(r.items.len(), first.items.len());
+        }
+        runs.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        let median = runs[runs.len() / 2];
+        println!(
+            "search_query_timing_50k: 首次（含核对）{first_ms:.1} ms；之后中位数 {median:.1} ms {runs:?}"
+        );
+        assert!(median <= 200.0, "中位数 {median:.1} ms");
     }
 }

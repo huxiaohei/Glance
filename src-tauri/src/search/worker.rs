@@ -61,6 +61,9 @@ pub struct ResolvedScope {
     pub direct: bool,
 }
 
+/// 取目录会话的条目快照（绝对路径）；会话已换时 `None`。只在需要核对时才调用。
+pub type KnownFn = Box<dyn FnOnce() -> Option<Vec<(FileId, PathBuf, EntryMeta)>> + Send>;
+
 /// 目录会话已知的一个条目的属性（懒建索引时直接填进记录）。
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EntryMeta {
@@ -127,7 +130,8 @@ enum Msg {
         generation: u32,
         root: PathBuf,
         recursive: bool,
-        known: Vec<(FileId, PathBuf, EntryMeta)>,
+        version: u64,
+        known: KnownFn,
         reply: Sender<ResolvedScope>,
     },
     /// 列目录的结果：（相对路径，大小，修改时间）；根目录不在时为 `None`。
@@ -454,20 +458,23 @@ impl Handle {
     /// 根在某个素材库里：该库加目录前缀。否则用这个文件夹的懒建 `Dir` 索引（内存里只留当前这一份，
     /// 用 `known` 核对：新的与大小或修改时间变了的填成 `Listed`（带上已知的尺寸与拍摄时间）再走两段队列，
     /// 不在 `known` 里的删掉）；根下嵌着的素材库从 `Dir` 索引里排除，各用库索引。
-    /// 每个目录会话第一次用到时写一次索引文件，只留最近用过的 [`DIR_KEEP`] 份。
+    /// `version` 是快照的版本：同一会话、同一版本已核对过就不再调 `known`；根在素材库里也不调。
+    /// 每个目录会话第一次用到时标脏，由写盘防抖写出索引文件，只留最近用过的 [`DIR_KEEP`] 份。
     /// `recursive == false` 时只取根的直接下级。
     pub fn folder_scope(
         &self,
         generation: u32,
         root: PathBuf,
         recursive: bool,
-        known: Vec<(FileId, PathBuf, EntryMeta)>,
+        version: u64,
+        known: KnownFn,
     ) -> ResolvedScope {
         self.ask(
             |reply| Msg::FolderScope {
                 generation,
                 root,
                 recursive,
+                version,
                 known,
                 reply,
             },
@@ -895,6 +902,8 @@ struct Indexer {
     changed_at: Option<Instant>,
     /// 上一次写盘记“最近用过”的（目录会话代号，懒建索引的根）。
     dir_used: Option<(u32, PathBuf)>,
+    /// 懒建索引最近一次按哪份快照核对过：（会话代号，根，快照版本）。
+    reconciled: Option<(u32, PathBuf, u64)>,
 }
 
 impl Indexer {
@@ -935,6 +944,7 @@ impl Indexer {
             changed: BTreeSet::new(),
             changed_at: None,
             dir_used: None,
+            reconciled: None,
         }
     }
 
@@ -995,10 +1005,12 @@ impl Indexer {
                 generation,
                 root,
                 recursive,
+                version,
                 known,
                 reply,
             } => {
-                let _ = reply.send(self.folder_scope(generation, root, recursive, known));
+                let scope = self.folder_scope(generation, root, recursive, version, known);
+                let _ = reply.send(scope);
             }
             Msg::Listed {
                 slot,
@@ -1044,6 +1056,10 @@ impl Indexer {
     }
 
     fn on_libraries(&mut self, libs: Vec<LibRoot>) {
+        // 库变了：嵌套库的排除范围可能跟着变，下一次查询重新核对；落进库里的懒建索引放掉。
+        self.reconciled = None;
+        let lib_roots: Vec<PathBuf> = libs.iter().map(|l| l.root.clone()).collect();
+        self.drop_dirs_inside(&lib_roots);
         self.pending
             .retain(|uid, _| libs.iter().any(|l| &l.uid == uid));
         for slot in 0..self.roots.len() {
@@ -1177,17 +1193,20 @@ impl Indexer {
     }
 
     /// 包含 `p` 的在线根的序号。素材库互不嵌套，但懒建的 `Dir` 索引下可能嵌着库：取最深的那个。
+    ///
+    /// 有素材库包含 `p` 就一定是它（库互不嵌套）：库自己的监听提示不会被懒建索引截走。
     fn slot_of(&self, p: &Path) -> Option<usize> {
         self.roots
             .iter()
             .enumerate()
             .filter_map(|(i, r)| {
                 let r = r.as_ref().filter(|r| r.online)?;
+                let lib = matches!(r.ix.kind, RootKind::Lib { .. });
                 p.starts_with(&r.ix.root)
-                    .then(|| (r.ix.root.components().count(), i))
+                    .then(|| (lib, r.ix.root.components().count(), i))
             })
             .max()
-            .map(|x| x.1)
+            .map(|x| x.2)
     }
 
     /// 这个文件该不该进索引：图片扩展名、不在跳过的目录里、不在批量输出目录里。
@@ -1823,10 +1842,15 @@ impl Indexer {
         if !self.dir.parent().is_some_and(Path::is_dir) {
             return;
         }
+        let mut dirs = false;
         for r in self.roots.iter_mut().flatten() {
             if r.ix.dirty && store::save(&self.dir, &r.ix).is_ok() {
                 r.ix.dirty = false;
+                dirs |= matches!(r.ix.kind, RootKind::Dir);
             }
+        }
+        if dirs {
+            store::prune_dirs(&self.dir, DIR_KEEP);
         }
     }
 
@@ -1842,6 +1866,7 @@ impl Indexer {
             }
         }
         self.dir_used = None;
+        self.reconciled = None;
         for slot in 0..self.roots.len() {
             if self
                 .root(slot)
@@ -1974,7 +1999,8 @@ impl Indexer {
         generation: u32,
         root: PathBuf,
         recursive: bool,
-        known: Vec<(FileId, PathBuf, EntryMeta)>,
+        version: u64,
+        known: KnownFn,
     ) -> ResolvedScope {
         let direct = !recursive;
         let libs: Vec<(usize, PathBuf)> = self
@@ -1986,8 +2012,9 @@ impl Indexer {
                 matches!(r.ix.kind, RootKind::Lib { .. }).then(|| (i, r.ix.root.clone()))
             })
             .collect();
-        // 根在某个素材库里（含就是库根）：该库加目录前缀。
+        // 根在某个素材库里（含就是库根）：该库加目录前缀；用不着快照。
         if let Some((slot, lib_root)) = libs.iter().find(|(_, l)| paths::contains(l, &root)) {
+            self.drop_dirs_inside(std::slice::from_ref(lib_root));
             let prefix = rel_after(lib_root, &root);
             if prefix.is_none() && root.components().count() != lib_root.components().count() {
                 return ResolvedScope::default();
@@ -2005,18 +2032,19 @@ impl Indexer {
             .collect();
         let excluded: Vec<String> = nested.iter().map(|n| n.1.clone()).collect();
         let slot = self.dir_root(&root);
-        self.reconcile_dir(slot, recursive, &excluded, known);
+        let stamp = (generation, root.clone(), version);
+        if self.reconciled.as_ref() != Some(&stamp)
+            && let Some(known) = known()
+        {
+            self.reconcile_dir(slot, recursive, &excluded, known);
+            self.reconciled = Some(stamp);
+        }
         if self.dir_used.as_ref() != Some(&(generation, root.clone())) {
-            // 这个目录会话第一次用到：写一次，文件的修改时间就是最后使用时间。
+            // 这个目录会话第一次用到：标脏，写盘防抖写出时文件的修改时间就是最后使用时间。
             self.dir_used = Some((generation, root));
-            let dir = self.dir.clone();
-            if dir.parent().is_some_and(Path::is_dir)
-                && let Some(r) = self.root_mut(slot)
-                && store::save(&dir, &r.ix).is_ok()
-            {
-                r.ix.dirty = false;
+            if let Some(r) = self.root_mut(slot) {
+                r.ix.dirty = true;
             }
-            store::prune_dirs(&self.dir, DIR_KEEP);
         }
         let mut roots = vec![(slot, None, excluded)];
         if recursive {
@@ -2037,20 +2065,42 @@ impl Indexer {
                 found = Some(slot);
                 continue;
             }
-            if r.ix.dirty && self.dir.parent().is_some_and(Path::is_dir) {
-                let _ = store::save(&self.dir, &r.ix);
-            }
-            self.roots[slot] = None;
-            self.mark_changed(slot);
-            self.progress_due = true;
+            self.drop_dir(slot);
         }
         if let Some(slot) = found {
             return slot;
         }
+        self.reconciled = None;
         let ix = store::load(&self.dir, &RootKind::Dir, root)
             .unwrap_or_else(|| Index::new(root.to_path_buf(), RootKind::Dir));
         self.roots.push(Some(Root::new(ix, true)));
         self.roots.len() - 1
+    }
+
+    /// 放掉一个懒建索引（脏了先写盘）。
+    fn drop_dir(&mut self, slot: usize) {
+        let Some(r) = self.root(slot) else { return };
+        if r.ix.dirty && self.dir.parent().is_some_and(Path::is_dir) {
+            let _ = store::save(&self.dir, &r.ix);
+            store::prune_dirs(&self.dir, DIR_KEEP);
+        }
+        self.roots[slot] = None;
+        self.reconciled = None;
+        self.mark_changed(slot);
+        self.progress_due = true;
+    }
+
+    /// 根落在这些素材库里的懒建索引都放掉：那里归库索引管。
+    fn drop_dirs_inside(&mut self, lib_roots: &[PathBuf]) {
+        for slot in 0..self.roots.len() {
+            let inside = self.root(slot).is_some_and(|r| {
+                matches!(r.ix.kind, RootKind::Dir)
+                    && lib_roots.iter().any(|l| paths::contains(l, &r.ix.root))
+            });
+            if inside {
+                self.drop_dir(slot);
+            }
+        }
     }
 
     /// 懒建索引按目录会话的条目核对：新的与变了的填成 `Listed` 入队，没变的不动，
@@ -3082,12 +3132,17 @@ mod tests {
         }
     }
 
+    /// 每次都当快照变了（版本号递增），照旧核对。
     fn folder(h: &Handle, k: &Kit, root: &Path, recursive: bool) -> ResolvedScope {
+        static VERSION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let v = VERSION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let known = known_of(k, root, recursive);
         h.folder_scope(
             1,
             root.to_path_buf(),
             recursive,
-            known_of(k, root, recursive),
+            v,
+            Box::new(move || Some(known)),
         )
     }
 
@@ -3205,7 +3260,8 @@ mod tests {
 
     #[test]
     fn folder_scope_keeps_only_the_eight_most_recent_dir_indexes() {
-        let k = Kit::new();
+        let mut k = Kit::new();
+        k.save_delay = Duration::from_millis(50);
         let (h, _ev) = k.start();
         let mut roots = Vec::new();
         for i in 0..9 {
@@ -3216,12 +3272,13 @@ mod tests {
             roots.push(root);
             std::thread::sleep(Duration::from_millis(20));
         }
+        let newest = store::file_name(&RootKind::Dir, &roots[8]);
+        // 第一次用到时不在索引线程上同步写，交给写盘防抖。
+        wait("第 9 份写出", || dir_files(&k).contains(&newest));
         let files = dir_files(&k);
         assert_eq!(files.len(), 8, "{files:?}");
         let oldest = store::file_name(&RootKind::Dir, &roots[0]);
         assert!(!files.contains(&oldest));
-        let newest = store::file_name(&RootKind::Dir, &roots[8]);
-        assert!(files.contains(&newest));
     }
 
     #[test]
@@ -3238,5 +3295,66 @@ mod tests {
         assert_eq!(names(&k, &r), vec!["a_crimson.png"]);
         assert_eq!(r.pending, 0, "改名沿用特征");
         assert_eq!(k.log().iter().filter(|l| l.starts_with("f:")).count(), 2);
+    }
+
+    #[test]
+    fn folder_scope_library_registered_over_a_dir_index_gets_its_hints() {
+        let k = Kit::new();
+        two(&k);
+        let (h, ev) = k.start();
+        // 先在普通文件夹 sub 里搜索过：内存里留下 sub 的懒建索引。
+        folder(&h, &k, &k.lib.path().join("sub"), true);
+        wait_built(&ev, 0, 1);
+        // 之后把上级登记成素材库。
+        let from = ev.lock().unwrap().len();
+        h.libraries(k.libs(true));
+        wait_built(&ev, from, 2);
+        let (old, new) = (
+            lib_path(&k, "sub/b_blue.png"),
+            lib_path(&k, "sub/b_navy.png"),
+        );
+        std::fs::rename(&old, &new).unwrap();
+        h.hints(vec![FsHint::Renamed { from: old, to: new }]);
+        assert_eq!(hit_names(&h, &k, "navy"), vec!["b_navy.png"]);
+        assert!(hit_names(&h, &k, "b_blue").is_empty());
+    }
+
+    #[test]
+    fn folder_scope_skips_the_snapshot_when_it_is_unchanged_or_unneeded() {
+        let k = Kit::new();
+        two(&k);
+        let (h, _ev) = k.start();
+        let root = k.lib.path().to_path_buf();
+        let calls = Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let ask = |g: u32, v: u64, root: &Path| {
+            let (c, known) = (calls.clone(), known_of(&k, root, true));
+            h.folder_scope(
+                g,
+                root.to_path_buf(),
+                true,
+                v,
+                Box::new(move || {
+                    c.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    Some(known)
+                }),
+            )
+        };
+        let n = || calls.load(std::sync::atomic::Ordering::SeqCst);
+        let s1 = ask(1, 1, &root);
+        assert_eq!(n(), 1);
+        // 同一会话、快照版本没变：不取快照、不核对，范围照旧。
+        assert_eq!(ask(1, 1, &root), s1);
+        assert_eq!(n(), 1);
+        assert_eq!(ask(1, 2, &root), s1);
+        assert_eq!(n(), 2);
+        assert_eq!(ask(2, 2, &root), s1);
+        assert_eq!(n(), 3);
+        // 根在素材库里：用不着快照。
+        h.libraries(k.libs(true));
+        ask(2, 3, &root.join("sub"));
+        assert_eq!(n(), 3);
+        // 快照取不到（会话已换）：照样回范围，不核对。
+        let s = h.folder_scope(3, root.join("sub"), true, 9, Box::new(|| None));
+        assert_eq!(s.roots.len(), 1);
     }
 }
