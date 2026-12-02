@@ -10,6 +10,7 @@ import { useDefaultAppStatus } from "../../app/useDefaultAppStatus";
 import { makeDefault, useDefaultApp } from "../../stores/defaultApp";
 import CollectorSettings from "./CollectorSettings";
 import LibrarySettings from "./LibrarySettings";
+import IndexSettings from "./IndexSettings";
 import "./settings.css";
 
 const close = () => useSettings.setState({ open: false });
@@ -237,6 +238,7 @@ export default function SettingsDialog() {
           <BatchDirInput />
         </section>
         <LibrarySettings />
+        <IndexSettings />
         <CollectorSettings />
         <DefaultAppGroup />
         <section className="settings-group">

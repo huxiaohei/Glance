@@ -9,6 +9,9 @@ vi.mock("../../ipc/api", () => ({
   defaultAppStatus: vi.fn(() => Promise.resolve(dapi.status)),
   defaultAppSet: vi.fn(() => Promise.resolve("done")),
   libraryInbox: vi.fn(() => Promise.resolve("收集箱")),
+  indexStatus: vi.fn(() => Promise.resolve({ indexed: 0, total: 0, bytes: 0, unwatched: 0 })),
+  indexRebuild: vi.fn(() => Promise.resolve()),
+  onSearchEvent: vi.fn(() => Promise.resolve(() => {})),
 }));
 // 素材库一组 → libraryActions 会连带载入这两个模块，它们在载入时就要用到上面没模拟的接口
 vi.mock("../../app/fileOps", () => ({ errorText: vi.fn(), pickDirectory: vi.fn(), undoLast: vi.fn() }));
