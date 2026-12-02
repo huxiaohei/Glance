@@ -48,6 +48,42 @@ pub struct ImageDetails {
     pub exif: Vec<ExifItem>,
     /// 拍摄位置；没有或读不出为 None。
     pub gps: Option<GpsInfo>,
+    /// AI 生图信息（提示词等）；没有或读不出为 None（序列化时省略）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ai: Option<glance_imaging::AiInfo>,
+}
+
+/// AI 生图信息只在 PNG / JPEG / WebP 里找；文件不超过这个大小才整个读进内存。
+const AI_MAX_FILE: u64 = 64 << 20;
+
+/// 打开文件读详情：PNG / JPEG / WebP 且不大时一次读进内存，文件头与 AI 信息共用这份字节；
+/// 其余按流读文件头，不读 AI 信息。
+fn read_head_and_ai(path: &Path) -> (Head, Option<glance_imaging::AiInfo>) {
+    let Ok(mut file) = File::open(path) else {
+        return (Head::default(), None);
+    };
+    let len = file.metadata().map(|m| m.len()).unwrap_or(u64::MAX);
+    let mut sig = [0u8; 12];
+    let n = file.read(&mut sig).unwrap_or(0);
+    let ai_format = sig[..n].starts_with(b"\x89PNG\r\n\x1a\n")
+        || sig[..n].starts_with(&[0xFF, 0xD8])
+        || (n == 12 && &sig[..4] == b"RIFF" && &sig[8..12] == b"WEBP");
+    if file.seek(std::io::SeekFrom::Start(0)).is_err() {
+        return (Head::default(), None);
+    }
+    if ai_format && len <= AI_MAX_FILE {
+        let mut bytes = Vec::with_capacity(len as usize);
+        if file.read_to_end(&mut bytes).is_ok() {
+            let head = read_head(&mut BufReader::new(std::io::Cursor::new(&bytes)));
+            // aiinfo::read 自带 catch_unwind；这里再包一层，与别处一致。
+            let ai = catch_unwind(AssertUnwindSafe(|| glance_imaging::aiinfo::read(&bytes)))
+                .ok()
+                .flatten();
+            return (head, ai);
+        }
+        return (Head::default(), None);
+    }
+    (read_head(&mut BufReader::new(file)), None)
 }
 
 /// 详情里显示的拍摄位置（已格式化）。
@@ -433,10 +469,7 @@ pub(crate) fn head_flags(bytes: &[u8]) -> HeadFlags {
 /// 文件不存在（或读不出元数据）返回 None；格式认不出时各项为 None。
 pub fn image_details(path: &Path) -> Option<ImageDetails> {
     let stamp = stamp_of(path)?;
-    let head = match File::open(path) {
-        Ok(file) => read_head(&mut BufReader::new(file)),
-        Err(_) => Head::default(),
-    };
+    let (head, ai) = read_head_and_ai(path);
     let exif = head.exif.as_deref().and_then(parse_exif);
     let dpi = head.dpi.or_else(|| exif.as_ref().and_then(exif_dpi));
     // gps::read 万一 panic，当作没有位置
@@ -463,6 +496,7 @@ pub fn image_details(path: &Path) -> Option<ImageDetails> {
         multi_page: head.multi_page,
         exif: exif.as_ref().map(exif_items).unwrap_or_default(),
         gps,
+        ai,
     })
 }
 
@@ -1549,6 +1583,25 @@ mod tests {
             &png_with_chunk(2, 2, b"pHYs", &[&phys[..], &[1]].concat()),
         );
         assert_eq!(image_details(&p).unwrap().dpi, Some((127.0, 254.0)));
+    }
+
+    #[test]
+    fn details_reads_ai_info() {
+        let tmp = tempfile::tempdir().unwrap();
+        let text =
+            b"parameters\0a cat, masterpiece\nNegative prompt: blurry\nSteps: 20, Sampler: Euler";
+        let p = write(tmp.path(), "ai.png", &png_with_chunk(2, 2, b"tEXt", text));
+        let d = image_details(&p).unwrap();
+        let ai = d.ai.as_ref().expect("ai");
+        assert_eq!(ai.tool, glance_imaging::AiTool::WebUi);
+        assert_eq!(ai.prompt, "a cat, masterpiece");
+        let plain = write(tmp.path(), "plain.png", &png(2, 2));
+        let d = image_details(&plain).unwrap();
+        assert!(d.ai.is_none());
+        let v = serde_json::to_value(&d).unwrap();
+        assert!(v.get("ai").is_none());
+        let v = serde_json::to_value(image_details(&p).unwrap()).unwrap();
+        assert_eq!(v["ai"]["tool"], "webui");
     }
 
     #[test]

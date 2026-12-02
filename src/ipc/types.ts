@@ -73,6 +73,8 @@ export interface ImageDetails {
   exif: ExifItem[];
   /** 拍摄位置；没有或无效为 null。 */
   gps: GpsInfo | null;
+  /** AI 生图信息；没有时缺省。 */
+  ai?: { tool: "webui" | "comfyui"; prompt: string; negative?: string | null };
 }
 
 export type FsErrorCode = "notFound" | "exists" | "invalidName" | "readOnly" | "diskFull" | "denied"
