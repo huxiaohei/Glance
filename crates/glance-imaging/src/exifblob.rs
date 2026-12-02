@@ -244,6 +244,36 @@ pub fn normalize_exif(tiff: &[u8], width: u32, height: u32) -> Option<Vec<u8>> {
     Some(out)
 }
 
+/// 读 Exif 子目录里的 UserComment（0x9286）原始字节与 TIFF 字节序（`true` 为大端）。
+/// 结构有问题、没有该标签或超过 `MAX_EXIF` 都返回 `None`；只读，不改字节。
+pub(crate) fn user_comment(tiff: &[u8]) -> Option<(&[u8], bool)> {
+    if tiff.len() > MAX_EXIF {
+        return None;
+    }
+    let big = match tiff.get(..2)? {
+        b"MM" => true,
+        b"II" => false,
+        _ => return None,
+    };
+    let r = Reader { buf: tiff, big };
+    if r.u16(2)? != 42 {
+        return None;
+    }
+    let mut visited = HashSet::new();
+    let mut refs = Vec::new();
+    let (ifd0, _) = scan_ifd(r, r.u32(4)? as usize, &mut visited, &mut refs)?;
+    let exif_off = sub_ifd(r, &ifd0, TAG_EXIF_IFD)??;
+    let (exif, _) = scan_ifd(r, exif_off, &mut visited, &mut refs)?;
+    let e = find(&exif, 0x9286)?;
+    let len = (e.count as usize).checked_mul(type_size(e.typ))?;
+    // 类型必须是 UNDEFINED（7）；ASCII（2）的写法也见过，一并接受。
+    if !matches!(e.typ, 2 | 7) || len == 0 {
+        return None;
+    }
+    let start = if len <= 4 { e.value_pos } else { r.u32(e.value_pos)? as usize };
+    Some((tiff.get(start..start.checked_add(len)?)?, big))
+}
+
 #[cfg(test)]
 /// 测试用的 EXIF 构造与读取，供本 crate 其他模块的测试共用。
 #[cfg(test)]

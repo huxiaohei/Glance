@@ -1,5 +1,6 @@
 //! Glance 图像解码与处理核心库（纯 Rust 接口，不依赖 Tauri）。
 
+pub mod aiinfo;
 mod crop;
 mod edit;
 mod encode;
@@ -29,6 +30,7 @@ pub use encode::{
 pub use edit::{
     EditParams, Encoded, OutFormat, PngMode, SrcFormat, apply, downscale, out_dims, src_format_of,
 };
+pub use aiinfo::{AiInfo, AiTool};
 pub use crop::{CropRect, crop_rgba, orient, oriented_dims};
 pub use oklab::{Lab, delta_e, oklab_to_srgb, pack_lab, srgb_to_oklab, unpack_lab};
 pub use palette::{

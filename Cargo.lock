@@ -1818,6 +1818,7 @@ dependencies = [
  "mozjpeg",
  "mozjpeg-sys",
  "oxipng",
+ "png",
  "resvg",
  "serde",
  "serde_json",
