@@ -4,7 +4,9 @@ use super::model::{F_AI, F_ALPHA, F_ANIMATED, F_GPS, Fmt, Folded, Index, Rec, Ro
 use super::text::{Haystack, Terms, fold, parse, score};
 use crate::catalog::registry::FileId;
 use crate::library::model::LibraryId;
+use glance_imaging as gi;
 use serde::{Deserialize, Serialize};
+use std::cmp::Ordering;
 
 #[derive(Deserialize, Serialize, Clone, Debug, PartialEq)]
 #[serde(tag = "kind", rename_all = "camelCase")]
@@ -193,8 +195,33 @@ struct TimeBounds {
     hi: Option<i64>,
 }
 
+/// 相似查询的参照图，由调用方（按 `SimilarCond` 取到特征后）填好。
+/// `exclude_rel`：参照图自己在被查索引里的相对路径（索引里只有路径，没有 `FileId`，
+/// 调用方用注册表换算），不出现在结果里。
+#[derive(Clone, Debug)]
+pub struct SimilarTarget {
+    pub hash: (u64, u64),
+    pub aspect: f32,
+    pub palette: gi::Palette,
+    pub exclude_rel: Option<String>,
+}
+
+/// 相似结果至多这么多张。
+pub const SIMILAR_LIMIT: usize = 500;
+/// 相似时 `Hit.score = SIMILAR_BASE - d`。
+const SIMILAR_BASE: u32 = 1000;
+
+/// 一个换算好的颜色条件；目标写错（无法解析的色值或预设名）时 `target` 为 `None`，永不命中。
+struct ColorGate {
+    target: Option<gi::ColorTarget>,
+    closeness: f32,
+    min_share: f32,
+}
+
 pub struct Compiled {
     q: SearchQuery,
+    colors: Vec<ColorGate>,
+    similar: Option<SimilarTarget>,
     terms: Terms,
     time: Option<TimeBounds>,
     tag_names: Vec<String>,
@@ -263,7 +290,45 @@ fn time_bounds(t: &TimeCond, clock: Clock) -> TimeBounds {
     }
 }
 
+/// `#rgb` 或 `#rrggbb`（`#` 可省）。
+fn parse_hex(s: &str) -> Option<[u8; 3]> {
+    let h = s.trim().trim_start_matches('#');
+    if !h.is_ascii() {
+        return None;
+    }
+    let v = |i: usize, n: usize| u8::from_str_radix(&h[i..i + n], 16).ok();
+    match h.len() {
+        3 => Some([v(0, 1)? * 17, v(1, 1)? * 17, v(2, 1)? * 17]),
+        6 => Some([v(0, 2)?, v(2, 2)?, v(4, 2)?]),
+        _ => None,
+    }
+}
+
+fn color_gate(c: &ColorCond) -> ColorGate {
+    let target = match &c.target {
+        ColorTarget::Hex { hex } => {
+            parse_hex(hex).map(|rgb| gi::ColorTarget::Exact(gi::srgb_to_oklab(rgb)))
+        }
+        ColorTarget::Preset { preset } => {
+            serde_json::from_value::<gi::Preset>(serde_json::Value::String(preset.clone()))
+                .ok()
+                .map(gi::ColorTarget::Preset)
+        }
+    };
+    ColorGate {
+        target,
+        closeness: c.closeness.clamp(0.0, 1.0) as f32,
+        min_share: c.min_share.clamp(0.0, 1.0) as f32,
+    }
+}
+
 pub fn compile(q: &SearchQuery, clock: Clock) -> Compiled {
+    compile_with(q, clock, None)
+}
+
+/// 同 `compile`，另带相似参照图。`q.similar` 与 `similar` 要一致：有一个就都得有，
+/// 参照图取不到时调用方自己处理（不要只传 `q.similar`）。
+pub fn compile_with(q: &SearchQuery, clock: Clock, similar: Option<SimilarTarget>) -> Compiled {
     let time = q.time.as_ref().map(|t| time_bounds(t, clock));
     let more = q.more.clone().unwrap_or_default();
     let needs_meta = q.formats.is_some()
@@ -285,6 +350,8 @@ pub fn compile(q: &SearchQuery, clock: Clock) -> Compiled {
         _ => Vec::new(),
     };
     Compiled {
+        colors: q.colors.iter().flatten().take(3).map(color_gate).collect(),
+        similar,
         terms: parse(&q.text),
         time,
         tag_names,
@@ -437,6 +504,55 @@ fn meta_ok(c: &Compiled, ix: &Index, rec: &Rec, cam_ids: &[u16]) -> bool {
     true
 }
 
+fn palette_of(rec: &Rec) -> gi::Palette {
+    gi::Palette {
+        swatches: rec
+            .colors
+            .iter()
+            .map(|&(lab, share)| gi::Swatch {
+                lab: gi::unpack_lab(lab),
+                share: f32::from(share) / 255.0,
+            })
+            .collect(),
+        alpha_share: f32::from(rec.alpha_share) / 255.0,
+    }
+}
+
+fn colors_ok(c: &Compiled, rec: &Rec) -> bool {
+    let p = palette_of(rec);
+    c.colors.iter().all(|g| {
+        g.target
+            .as_ref()
+            .is_some_and(|t| gi::color_matches(&p, t, g.closeness, g.min_share))
+    })
+}
+
+fn aspect_of(rec: &Rec) -> f32 {
+    if rec.h == 0 {
+        0.0
+    } else {
+        rec.w as f32 / rec.h as f32
+    }
+}
+
+/// 两张图主色板的距离：本图每个主色按占比加权，取到对方最近主色的色差。
+fn palette_gap(a: &gi::Palette, b: &gi::Palette) -> f32 {
+    if b.swatches.is_empty() {
+        return 0.0;
+    }
+    a.swatches
+        .iter()
+        .map(|s| {
+            let near = b
+                .swatches
+                .iter()
+                .map(|t| gi::delta_e(s.lab, t.lab))
+                .fold(f32::MAX, f32::min);
+            s.share * near
+        })
+        .sum()
+}
+
 fn text_score(c: &Compiled, f: &Folded) -> Option<u32> {
     if c.terms.must.is_empty() && c.terms.not.is_empty() {
         return Some(0);
@@ -481,6 +597,9 @@ pub fn eval_index(ix: &Index, c: &Compiled, dir_prefix: Option<&str>, exclude: &
         if exclude.iter().any(|p| under(&rec.rel, p)) {
             continue;
         }
+        if c.similar.as_ref().and_then(|s| s.exclude_rel.as_deref()) == Some(rec.rel.as_str()) {
+            continue;
+        }
         if c.q
             .more
             .as_ref()
@@ -502,17 +621,41 @@ pub fn eval_index(ix: &Index, c: &Compiled, dir_prefix: Option<&str>, exclude: &
         let Some(sc) = text_score(c, f) else {
             continue;
         };
+        let feat = !c.colors.is_empty() || c.similar.is_some();
+        if (c.needs_meta || feat) && rec.stage == Stage::Listed {
+            out.pending += 1;
+            continue;
+        }
         if c.needs_meta {
-            // 读不出特征的图元数据照常判；颜色与相似条件由后续任务处理。
-            if rec.stage == Stage::Listed {
-                out.pending += 1;
-                continue;
-            }
+            // 读不出特征的图元数据照常判。
             if cam_cond && cam_ids.is_empty() {
                 continue;
             }
             if !meta_ok(c, ix, rec, &cam_ids) {
                 continue;
+            }
+        }
+        let mut sc = sc;
+        if feat {
+            match rec.stage {
+                // 特征还没建（或读不出）：不命中，计入“尚未建好”。
+                Stage::Listed | Stage::Meta | Stage::Unreadable => {
+                    out.pending += 1;
+                    continue;
+                }
+                Stage::Featured => {}
+            }
+            if !colors_ok(c, rec) {
+                continue;
+            }
+            if let Some(s) = &c.similar {
+                // 平的图没有指纹，不算相似。
+                let Some(h) = rec.hash else { continue };
+                let d = gi::pair_distance(s.hash, h);
+                if d > gi::SIMILAR_MAX {
+                    continue;
+                }
+                sc = SIMILAR_BASE - d;
             }
         }
         out.hits.push(Hit {
@@ -521,6 +664,74 @@ pub fn eval_index(ix: &Index, c: &Compiled, dir_prefix: Option<&str>, exclude: &
         });
     }
     out
+}
+
+/// 自然序比较：数字段按数值，其余按规范化后的文字。
+fn natural_cmp(a: &str, b: &str) -> Ordering {
+    let (a, b) = (fold(a), fold(b));
+    let (mut x, mut y) = (a.as_bytes(), b.as_bytes());
+    while let (Some(&p), Some(&q)) = (x.first(), y.first()) {
+        if p.is_ascii_digit() && q.is_ascii_digit() {
+            let n = |s: &[u8]| s.iter().take_while(|c| c.is_ascii_digit()).count();
+            let (i, j) = (n(x), n(y));
+            let (dx, dy) = (&x[..i], &y[..j]);
+            let (tx, ty) = (
+                &dx[dx.iter().take_while(|&&c| c == b'0').count()..],
+                &dy[dy.iter().take_while(|&&c| c == b'0').count()..],
+            );
+            let o = tx.len().cmp(&ty.len()).then_with(|| tx.cmp(ty));
+            if o != Ordering::Equal {
+                return o;
+            }
+            (x, y) = (&x[i..], &y[j..]);
+        } else {
+            if p != q {
+                return p.cmp(&q);
+            }
+            (x, y) = (&x[1..], &y[1..]);
+        }
+    }
+    x.len().cmp(&y.len())
+}
+
+fn file_name(rel: &str) -> &str {
+    rel.rsplit('/').next().unwrap_or(rel)
+}
+
+/// 排序：相似时按距离升序（`score` 降序）→ 宽高比之差 → 主色加权色差，至多 `SIMILAR_LIMIT` 张；
+/// 否则按相关度降序，同分按文件名自然序（再按相对路径）。`hits` 来自同一个 `ix`。
+pub fn rank(ix: &Index, c: &Compiled, hits: &mut Vec<Hit>) {
+    let name_cmp = |a: &Hit, b: &Hit| {
+        let (ra, rb) = (
+            &ix.recs[a.rel_idx as usize].rel,
+            &ix.recs[b.rel_idx as usize].rel,
+        );
+        natural_cmp(file_name(ra), file_name(rb)).then_with(|| ra.cmp(rb))
+    };
+    let Some(s) = &c.similar else {
+        hits.sort_by(|a, b| b.score.cmp(&a.score).then_with(|| name_cmp(a, b)));
+        return;
+    };
+    let mut keyed: Vec<(Hit, f32, f32)> = hits
+        .iter()
+        .map(|&h| {
+            let r = &ix.recs[h.rel_idx as usize];
+            (
+                h,
+                (aspect_of(r) - s.aspect).abs(),
+                palette_gap(&palette_of(r), &s.palette),
+            )
+        })
+        .collect();
+    keyed.sort_by(|a, b| {
+        b.0.score
+            .cmp(&a.0.score)
+            .then_with(|| a.1.total_cmp(&b.1))
+            .then_with(|| a.2.total_cmp(&b.2))
+            .then_with(|| name_cmp(&a.0, &b.0))
+    });
+    keyed.truncate(SIMILAR_LIMIT);
+    *hits = keyed.into_iter().map(|k| k.0).collect();
 }
 
 #[cfg(test)]
@@ -1107,5 +1318,258 @@ mod tests {
         ix.set_annot("late.png", annot(&["zz"]));
         ix.upsert(meta("late.png", 1, 1));
         assert_eq!(run(&ix, &q("zz")).hits.len(), 1);
+    }
+
+    fn feat(rel: &str, w: u32, h: u32, cols: &[([u8; 3], f32)], hash: Option<(u64, u64)>) -> Rec {
+        let mut r = meta(rel, w, h);
+        r.stage = Stage::Featured;
+        r.colors = cols
+            .iter()
+            .map(|&(rgb, sh)| {
+                (
+                    gi::pack_lab(gi::srgb_to_oklab(rgb)),
+                    (sh * 255.0).round() as u8,
+                )
+            })
+            .collect();
+        r.hash = hash;
+        r
+    }
+    fn color_q(hex: &str, minshare: f64) -> ColorCond {
+        ColorCond {
+            target: ColorTarget::Hex { hex: hex.into() },
+            closeness: 0.5,
+            min_share: minshare,
+        }
+    }
+    const ROSE: [u8; 3] = [230, 30, 100];
+    const GRAY: [u8; 3] = [128, 128, 128];
+    const BLUE: [u8; 3] = [20, 60, 200];
+
+    #[test]
+    fn color_share_threshold_and_all_conditions() {
+        let mut ix = lib();
+        ix.upsert(feat("rose.png", 10, 10, &[(ROSE, 0.4), (GRAY, 0.6)], None));
+        ix.upsert(feat("dot.png", 10, 10, &[(GRAY, 0.97), (ROSE, 0.03)], None));
+        ix.upsert(feat(
+            "both.png",
+            10,
+            10,
+            &[(ROSE, 0.4), (BLUE, 0.4), (GRAY, 0.2)],
+            None,
+        ));
+        let mut qq = q("");
+        qq.colors = Some(vec![color_q("#e61e64", 0.10)]);
+        let e = run(&ix, &qq);
+        assert_eq!(names(&ix, &e), ["rose.png", "both.png"]);
+        assert_eq!(e.pending, 0);
+        qq.colors = Some(vec![color_q("#e61e64", 0.10), color_q("#143cc8", 0.10)]);
+        assert_eq!(names(&ix, &run(&ix, &qq)), ["both.png"]);
+        qq.colors = Some(vec![
+            color_q("#e61e64", 0.10),
+            color_q("#143cc8", 0.10),
+            color_q("#808080", 0.5),
+        ]);
+        assert!(run(&ix, &qq).hits.is_empty());
+    }
+
+    #[test]
+    fn preset_and_bad_targets() {
+        let mut ix = lib();
+        ix.upsert(feat("rose.png", 10, 10, &[(ROSE, 0.4), (GRAY, 0.6)], None));
+        ix.upsert(feat("gray.png", 10, 10, &[(GRAY, 1.0)], None));
+        let mut qq = q("");
+        qq.colors = Some(vec![ColorCond {
+            target: ColorTarget::Preset {
+                preset: "rose".into(),
+            },
+            closeness: 0.5,
+            min_share: 0.1,
+        }]);
+        assert_eq!(names(&ix, &run(&ix, &qq)), ["rose.png"]);
+        for bad in [
+            ColorTarget::Preset {
+                preset: "nope".into(),
+            },
+            ColorTarget::Hex { hex: "#12".into() },
+        ] {
+            qq.colors = Some(vec![ColorCond {
+                target: bad,
+                closeness: 0.5,
+                min_share: 0.1,
+            }]);
+            assert!(run(&ix, &qq).hits.is_empty());
+        }
+    }
+
+    #[test]
+    fn color_pending_for_unbuilt_records() {
+        let mut ix = lib();
+        ix.upsert(Rec::listed("l.png", 1, 0));
+        ix.upsert(meta("m.png", 10, 10));
+        let mut u = meta("u.png", 10, 10);
+        u.stage = Stage::Unreadable;
+        ix.upsert(u);
+        ix.upsert(feat("f.png", 10, 10, &[(ROSE, 0.5)], None));
+        let mut qq = q("");
+        qq.colors = Some(vec![color_q("#e61e64", 0.1)]);
+        let e = run(&ix, &qq);
+        assert_eq!(names(&ix, &e), ["f.png"]);
+        assert_eq!(e.pending, 3);
+        // 元数据条件先挡掉的不计 pending。
+        qq.size = Some(SizeCond {
+            short: Some([Some(100), None]),
+            long: None,
+        });
+        let e = run(&ix, &qq);
+        assert!(e.hits.is_empty());
+        assert_eq!(e.pending, 1);
+    }
+
+    fn target(hash: (u64, u64), aspect: f32, ex: Option<&str>) -> SimilarTarget {
+        SimilarTarget {
+            hash,
+            aspect,
+            palette: gi::Palette {
+                swatches: vec![gi::Swatch {
+                    lab: gi::srgb_to_oklab(ROSE),
+                    share: 1.0,
+                }],
+                alpha_share: 0.0,
+            },
+            exclude_rel: ex.map(str::to_string),
+        }
+    }
+    fn sim_q() -> SearchQuery {
+        let mut qq = q("");
+        qq.similar = Some(SimilarCond::Id {
+            id: FileId(1),
+            label: "x".into(),
+        });
+        qq
+    }
+    fn run_sim(ix: &Index, t: SimilarTarget) -> (Eval, Vec<Hit>) {
+        let c = compile_with(&sim_q(), clock(), Some(t));
+        let mut e = eval_index(ix, &c, None, &[]);
+        rank(ix, &c, &mut e.hits);
+        let h = e.hits.clone();
+        (e, h)
+    }
+
+    #[test]
+    fn similar_sorted_by_distance_and_capped_at_max() {
+        let mut ix = lib();
+        let flip = |n: u32| (1u64 << n) - 1; // 与 0 相距 n 位
+        ix.upsert(feat("self.png", 10, 10, &[(ROSE, 1.0)], Some((0, 0))));
+        ix.upsert(feat(
+            "d5.png",
+            10,
+            10,
+            &[(ROSE, 1.0)],
+            Some((flip(5), flip(5))),
+        ));
+        ix.upsert(feat(
+            "d2.png",
+            10,
+            10,
+            &[(ROSE, 1.0)],
+            Some((flip(2), flip(2))),
+        ));
+        ix.upsert(feat(
+            "d22.png",
+            10,
+            10,
+            &[(ROSE, 1.0)],
+            Some((flip(22), flip(22))),
+        ));
+        ix.upsert(feat(
+            "d23.png",
+            10,
+            10,
+            &[(ROSE, 1.0)],
+            Some((flip(23), flip(23))),
+        ));
+        ix.upsert(feat("flat.png", 10, 10, &[(ROSE, 1.0)], None));
+        let (e, hits) = run_sim(&ix, target((0, 0), 1.0, Some("self.png")));
+        let rels: Vec<_> = hits
+            .iter()
+            .map(|h| ix.recs[h.rel_idx as usize].rel.as_str())
+            .collect();
+        assert_eq!(rels, ["d2.png", "d5.png", "d22.png"]);
+        assert_eq!(hits[0].score, 998);
+        assert_eq!(hits[2].score, 978);
+        assert_eq!(e.pending, 0);
+    }
+
+    #[test]
+    fn similar_ties_break_by_aspect_then_palette_and_limit() {
+        let mut ix = lib();
+        ix.upsert(feat("wide.png", 20, 10, &[(ROSE, 1.0)], Some((0, 0))));
+        ix.upsert(feat("sq_gray.png", 10, 10, &[(GRAY, 1.0)], Some((0, 0))));
+        ix.upsert(feat("sq_rose.png", 10, 10, &[(ROSE, 1.0)], Some((0, 0))));
+        let (_, hits) = run_sim(&ix, target((0, 0), 1.0, None));
+        let rels: Vec<_> = hits
+            .iter()
+            .map(|h| ix.recs[h.rel_idx as usize].rel.as_str())
+            .collect();
+        assert_eq!(rels, ["sq_rose.png", "sq_gray.png", "wide.png"]);
+        let mut big = lib();
+        for i in 0..(SIMILAR_LIMIT + 20) {
+            big.upsert(feat(
+                &format!("{i}.png"),
+                10,
+                10,
+                &[(ROSE, 1.0)],
+                Some((0, 0)),
+            ));
+        }
+        let (_, hits) = run_sim(&big, target((0, 0), 1.0, None));
+        assert_eq!(hits.len(), SIMILAR_LIMIT);
+    }
+
+    #[test]
+    fn similar_pending_for_unbuilt_but_not_flat() {
+        let mut ix = lib();
+        ix.upsert(Rec::listed("l.png", 1, 0));
+        ix.upsert(meta("m.png", 10, 10));
+        let mut u = meta("u.png", 10, 10);
+        u.stage = Stage::Unreadable;
+        ix.upsert(u);
+        ix.upsert(feat("flat.png", 10, 10, &[(ROSE, 1.0)], None));
+        let (e, hits) = run_sim(&ix, target((0, 0), 1.0, None));
+        assert!(hits.is_empty());
+        assert_eq!(e.pending, 3);
+    }
+
+    #[test]
+    fn similar_combines_with_color_condition() {
+        let mut ix = lib();
+        ix.upsert(feat("a.png", 10, 10, &[(ROSE, 1.0)], Some((0, 0))));
+        ix.upsert(feat("b.png", 10, 10, &[(GRAY, 1.0)], Some((0, 0))));
+        let mut qq = sim_q();
+        qq.colors = Some(vec![color_q("#e61e64", 0.1)]);
+        let c = compile_with(&qq, clock(), Some(target((0, 0), 1.0, None)));
+        assert_eq!(names(&ix, &eval_index(&ix, &c, None, &[])), ["a.png"]);
+    }
+
+    #[test]
+    fn rank_text_score_desc_then_natural_name() {
+        let mut ix = lib();
+        for n in ["img10.png", "img2.png", "Img1.png", "z.png"] {
+            ix.upsert(meta(n, 1, 1));
+        }
+        let c = compile(&q(""), clock());
+        let mut hits: Vec<Hit> = (0..4)
+            .map(|i| Hit {
+                rel_idx: i,
+                score: if i == 3 { 5 } else { 1 },
+            })
+            .collect();
+        rank(&ix, &c, &mut hits);
+        let rels: Vec<_> = hits
+            .iter()
+            .map(|h| ix.recs[h.rel_idx as usize].rel.as_str())
+            .collect();
+        assert_eq!(rels, ["z.png", "Img1.png", "img2.png", "img10.png"]);
     }
 }
