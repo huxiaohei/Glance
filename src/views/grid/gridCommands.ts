@@ -1,5 +1,6 @@
 import { enterBatch } from "../../app/batchMode";
 import { registerCommands, type Command, type CommandCtx } from "../../app/commands";
+import { eyedropperActive } from "../../app/eyedropper";
 import { opTargets } from "../../app/fileOps";
 import { moveInLayout, type Move } from "../../lib/gridLayout";
 import { moveTo, selectAll } from "../../lib/selection";
@@ -85,7 +86,7 @@ const gridCommands: Command[] = [
     keys: ["Escape"],
     views: ["grid"],
     // 没有选中而搜索进行中时，Esc 留给 search.clear（先取消选中，再清除搜索）
-    when: () => useSelection.getState().ids.size > 0 || !searchRunning(),
+    when: () => !eyedropperActive() && (useSelection.getState().ids.size > 0 || !searchRunning()),
     run: ({ repeat }) => {
       if (!repeat) useSelection.getState().clear();
     },

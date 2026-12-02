@@ -1,5 +1,7 @@
 import { useCallback, useEffect, type ComponentType } from "react";
 import { createPortal } from "react-dom";
+import { MAX_COLORS } from "../../app/colorCond";
+import { useEyedropper } from "../../app/eyedropper";
 import { clearSearch } from "../../app/searchActions";
 import { t, type MessageKey } from "../../i18n";
 import { chips, isEmpty, removeChip, type ChipKey } from "../../lib/searchQuery";
@@ -8,6 +10,7 @@ import { useSearch } from "../../stores/search";
 import Chip from "./Chip";
 import Popover from "./Popover";
 import FormatPopover from "./popovers/FormatPopover";
+import ColorPopover from "./popovers/ColorPopover";
 import MorePopover from "./popovers/MorePopover";
 import OrientPopover from "./popovers/OrientPopover";
 import RatingPopover from "./popovers/RatingPopover";
@@ -25,14 +28,14 @@ const POPOVERS: Record<PopKey, ComponentType> = {
   rating: RatingPopover,
   time: TimePopover,
   more: MorePopover,
+  color: ColorPopover,
 };
 
-/** 未生效时显示的八项，按显示顺序；颜色的弹层由 Task 30 接上（这里只占位）。 */
-const SLOTS: (PopKey | "color")[] = ["tags", "color", "formats", "size", "orient", "rating", "time", "more"];
-const MAX_COLORS = 3;
+/** 未生效时显示的八项，按显示顺序。 */
+const SLOTS: PopKey[] = ["tags", "color", "formats", "size", "orient", "rating", "time", "more"];
 
 /** 胶囊属于哪个弹层；颜色与“相似”没有基础弹层。 */
-function popOf(key: ChipKey): PopKey | "color" | null {
+function popOf(key: ChipKey): PopKey | null {
   if (key.startsWith("color:")) return "color";
   if (key === "similar") return null;
   if (key === "tags" || key === "formats" || key === "orient" || key === "rating" || key === "time") return key;
@@ -57,11 +60,15 @@ export default function FilterBar({ onSaveSmart, onUpdateSmart }: Props) {
   const editingSmart = useSearch((s) => s.editingSmart);
   const hasLib = useHasLibrary();
   const open = useFilterUi((s) => s.open);
+  const picking = useEyedropper((s) => s.active);
   const visible = barOpen || !isEmpty(query);
 
   // 筛选条收起（清除等）时弹层跟着收起，免得它的“只认 Esc”状态留着
   useEffect(() => {
-    if (!visible) useFilterUi.getState().close();
+    if (!visible) {
+      useFilterUi.getState().close();
+      useEyedropper.setState({ active: false });
+    }
   }, [visible]);
   useEffect(() => () => useFilterUi.getState().close(), []);
   const close = useCallback(() => useFilterUi.getState().close(), []);
@@ -70,16 +77,17 @@ export default function FilterBar({ onSaveSmart, onUpdateSmart }: Props) {
 
   const active = chips(query);
   const activePops = new Set(active.map((c) => popOf(c.key)));
-  const toggle = (pop: PopKey, el: HTMLElement) => {
+  // 颜色可以有几个：index 是点的哪个颜色胶囊（“＋ 颜色”没有）
+  const toggle = (pop: PopKey, el: HTMLElement, index?: number) => {
     const ui = useFilterUi.getState();
-    if (ui.open?.pop === pop) return ui.close();
+    if (ui.open?.pop === pop && ui.open.index === index) return ui.close();
     const r = el.getBoundingClientRect();
-    ui.show(pop, { x: r.left, y: r.bottom + 6 });
+    ui.show(pop, { x: r.left, y: r.bottom + 6 }, index);
   };
-  const onOpen = (pop: PopKey | "color" | null, el: HTMLElement) => {
-    if (pop && pop !== "color") toggle(pop, el);
+  const onOpen = (pop: PopKey | null, el: HTMLElement, index?: number) => {
+    if (pop) toggle(pop, el, index);
   };
-  const nameOf = (p: PopKey | "color") => t(`filter.name.${p}` as MessageKey);
+  const nameOf = (p: PopKey) => t(`filter.name.${p}` as MessageKey);
   const Body = open ? POPOVERS[open.pop] : null;
   const colorCount = query.colors?.length ?? 0;
 
@@ -88,14 +96,15 @@ export default function FilterBar({ onSaveSmart, onUpdateSmart }: Props) {
       <div className="filter-chips">
         {active.map((c) => {
           const pop = popOf(c.key);
+          const index = c.key.startsWith("color:") ? Number(c.key.slice(6)) : undefined;
           return (
             <Chip
               key={c.key}
               active
               label={c.label}
               color={c.color}
-              open={!!pop && open?.pop === pop}
-              onOpen={(el) => onOpen(pop, el)}
+              open={!!pop && open?.pop === pop && open.index === index}
+              onOpen={(el) => onOpen(pop, el, index)}
               onRemove={() => useSearch.getState().setQuery(removeChip(useSearch.getState().query, c.key))}
             />
           );
@@ -105,13 +114,14 @@ export default function FilterBar({ onSaveSmart, onUpdateSmart }: Props) {
             key={p}
             active={false}
             label={t("filter.add", { name: nameOf(p) })}
-            open={p !== "color" && open?.pop === p}
+            open={open?.pop === p && open.index === undefined}
             disabled={p === "color" && colorCount >= MAX_COLORS}
             onOpen={(el) => onOpen(p, el)}
           />
         ))}
       </div>
       <div className="filter-actions">
+        {picking && <span className="filter-note" role="status">{t("filter.color.eyedropperHint")}</span>}
         <button type="button" className="filter-link" onClick={() => void clearSearch()}>{t("filter.clear")}</button>
         {editingSmart !== null && (
           <button type="button" className="filter-link" onClick={onUpdateSmart}>{t("filter.update")}</button>
@@ -127,7 +137,7 @@ export default function FilterBar({ onSaveSmart, onUpdateSmart }: Props) {
         </button>
       </div>
       {open && Body && createPortal(
-        <Popover key={open.pop} label={nameOf(open.pop)} anchor={open.anchor} onClose={close}>
+        <Popover key={`${open.pop}:${open.index ?? ""}`} label={nameOf(open.pop)} anchor={open.anchor} onClose={close}>
           <Body />
         </Popover>,
         document.body,

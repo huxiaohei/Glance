@@ -5,6 +5,7 @@ import { useLibrary } from "../stores/library";
 import { topView, useNav } from "../stores/nav";
 import { searchRunning, useSearch } from "../stores/search";
 import { useSelection } from "../stores/selection";
+import { cancelEyedropper, eyedropperActive } from "./eyedropper";
 import { activeView, registerCommands, type Command } from "./commands";
 import { applySimilar, clearSearch } from "./searchActions";
 import { focusSearchBox } from "./searchFocus";
@@ -70,13 +71,25 @@ export const searchCommands: Command[] = [
     },
   },
   {
+    // Esc 先退出吸管；select.clear 与 search.clear 的 when 在吸管中为假，与注册先后无关
+    id: "search.eyedropperCancel",
+    title: "cmd.search.eyedropperCancel",
+    category: "cmd.cat.search",
+    keys: ["Escape"],
+    views: ["grid"],
+    when: eyedropperActive,
+    run: (ctx) => {
+      if (!ctx.repeat) cancelEyedropper();
+    },
+  },
+  {
     // 排在 select.clear 之后判断：select.clear 在有选中时才抢到 Esc，没有选中时轮到这里
     id: "search.clear",
     title: "cmd.search.clear",
     category: "cmd.cat.search",
     keys: ["Escape"],
     views: ["grid"],
-    when: () => useSelection.getState().ids.size === 0 && searchRunning(),
+    when: () => !eyedropperActive() && useSelection.getState().ids.size === 0 && searchRunning(),
     run: (ctx) => {
       if (!ctx.repeat) void clearSearch();
     },

@@ -24,6 +24,7 @@ import GroupHeader from "./GroupHeader";
 import { registerGridCommands } from "./gridCommands";
 import StatusBar from "./StatusBar";
 import ThumbCell from "./ThumbCell";
+import { onEyedropperClick, onEyedropperDoubleClick, onEyedropperPointerDown, useEyedropper } from "../../app/eyedropper";
 import { useMarquee } from "./useMarquee";
 import { useThumbDrag } from "./useThumbDrag";
 import { useVisibleThumbs } from "./useVisibleThumbs";
@@ -185,6 +186,7 @@ export default function GridView({ hidden = false }: { hidden?: boolean }) {
   const scrollTop = virtualizer.scrollOffset ?? 0;
   useVisibleThumbs(layout, scrollTop, size.height, tier);
   // 空白处的指针处理（单击清空、框选）都在这里
+  const picking = useEyedropper((s) => s.active);
   const marquee = useMarquee(scroller, layout, cell, !hidden);
   // 格子上的按下与拖动（拖起来、徽标、取消）
   useThumbDrag(scroller, !hidden);
@@ -255,7 +257,13 @@ export default function GridView({ hidden = false }: { hidden?: boolean }) {
               <button type="button" onClick={openOther}>{t("grid.openOther")}</button>
             </div>
           ) : (
-            <div className="grid-scroll" ref={setScroller}>
+            <div
+              className={picking ? "grid-scroll eyedropper" : "grid-scroll"}
+              ref={setScroller}
+              onPointerDownCapture={onEyedropperPointerDown}
+              onClickCapture={onEyedropperClick}
+              onDoubleClickCapture={onEyedropperDoubleClick}
+            >
               <div className="grid-pin">
                 {pinnedRow?.kind === "header" && (
                   <div className="grid-pin-inner" style={{ transform: `translateY(${push}px)` }}>

@@ -1,7 +1,9 @@
-import { useRef } from "react";
+import { useRef, type CSSProperties } from "react";
 
 interface Props {
   label: string;
+  className?: string;
+  style?: CSSProperties;
   min: number;
   max: number;
   step?: number;
@@ -13,7 +15,7 @@ interface Props {
 }
 
 /** 滑块：拖动中不提交，免得每个像素都重跑一次查询。 */
-export default function Slider({ label, min, max, step = 1, value, onChange, onCommit }: Props) {
+export default function Slider({ label, className, style, min, max, step = 1, value, onChange, onCommit }: Props) {
   const pending = useRef<number | null>(null);
   const commit = () => {
     const v = pending.current;
@@ -23,7 +25,8 @@ export default function Slider({ label, min, max, step = 1, value, onChange, onC
   return (
     <input
       type="range"
-      className="slider"
+      className={className ? `slider ${className}` : "slider"}
+      style={style}
       aria-label={label}
       min={min}
       max={max}
