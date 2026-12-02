@@ -166,6 +166,11 @@ export function clipboardCopyImage(id: FileId): Promise<void> {
   return invoke<void>("clipboard_copy_image", { id });
 }
 
+/** 把这张图里的 AI 生图提示词（正向）复制到剪贴板；文字由后端从文件里读，没有时报错。 */
+export function clipboardCopyAiPrompt(id: FileId): Promise<void> {
+  return invoke<void>("clipboard_copy_ai_prompt", { id });
+}
+
 export function clipboardCopyCoords(id: FileId): Promise<void> {
   return invoke<void>("clipboard_copy_coords", { id });
 }

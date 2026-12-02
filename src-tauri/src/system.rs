@@ -9,7 +9,7 @@ use tauri::image::Image;
 use tauri::{AppHandle, State};
 use tauri_plugin_clipboard_manager::ClipboardExt;
 
-use crate::catalog::details::gps_of;
+use crate::catalog::details::{gps_of, image_details_with_ai};
 use crate::catalog::gps;
 use crate::catalog::registry::{FileId, Registry};
 use crate::catalog::source::read_image;
@@ -94,6 +94,26 @@ pub fn coords_text_of(registry: &Registry, id: u32) -> Result<String, FsError> {
     gps_of(&path)
         .map(|g| gps::copy_text(&g))
         .ok_or(FsError::NotFound)
+}
+
+/// 文件里的 AI 生图提示词（正向）。未登记或没有 AI 生图信息 → NotFound。
+/// 每次都重新读文件，前端不传文字。
+pub fn ai_prompt_of(registry: &Registry, id: u32) -> Result<String, FsError> {
+    let path = registry.path(FileId(id)).ok_or(FsError::NotFound)?;
+    image_details_with_ai(&path)
+        .and_then(|d| d.ai)
+        .map(|a| a.prompt)
+        .ok_or(FsError::NotFound)
+}
+
+#[tauri::command(async)]
+pub fn clipboard_copy_ai_prompt(
+    id: u32,
+    app: AppHandle,
+    registry: State<'_, Arc<Registry>>,
+) -> Result<(), FsError> {
+    let text = ai_prompt_of(&registry, id)?;
+    app.clipboard().write_text(text).map_err(|_| FsError::Other)
 }
 
 /// 地图地址，只由文件里的位置拼出；未登记或没有位置 → None。
@@ -279,6 +299,28 @@ mod tests {
         let zero_id = register_gps_sample(dir.path(), &reg, "zero");
         assert_eq!(coords_text_of(&reg, zero_id), Err(FsError::NotFound));
         assert_eq!(coords_text_of(&reg, 999_999), Err(FsError::NotFound));
+    }
+
+    #[test]
+    fn ai_prompt_of_reads_the_file_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let reg = Registry::default();
+        let ai = dir.path().join("ai.png");
+        std::fs::write(
+            &ai,
+            crate::catalog::details::testimg::png_with_chunk(
+                2,
+                2,
+                b"tEXt",
+                b"parameters\0a cat\nNegative prompt: bad\nSteps: 20",
+            ),
+        )
+        .unwrap();
+        let id = reg.register(&ai).0;
+        assert_eq!(ai_prompt_of(&reg, id).unwrap(), "a cat");
+        let plain_id = register_gps_sample(dir.path(), &reg, "zero");
+        assert_eq!(ai_prompt_of(&reg, plain_id), Err(FsError::NotFound));
+        assert_eq!(ai_prompt_of(&reg, 999_999), Err(FsError::NotFound));
     }
 
     #[test]

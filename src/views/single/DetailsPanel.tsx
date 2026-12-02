@@ -77,7 +77,7 @@ export default function DetailsPanel({ id }: { id: FileId }) {
       <AnnotGroup id={id} full={full} />
       <SourceGroup id={id} source={full?.source ?? null} />
       <ColorsGroup id={id} />
-      <AiGroup ai={details?.ai} />
+      <AiGroup id={id} ai={details?.ai} />
       <Group title={t("details.group.file")}>
         {entry && <Row label={t("details.name")}>{entry.name}</Row>}
         {details && (
