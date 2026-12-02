@@ -29,6 +29,7 @@ const { useNav } = await import("../stores/nav");
 const { useGridCtx, takePendingScroll } = await import("../stores/gridCtx");
 const { openFolder, refreshFolder } = await import("./openFolder");
 const { t } = await import("../i18n");
+const { useToast } = await import("../stores/toast");
 
 const root = (generation: number): RootInfo =>
   ({ generation, kind: "folder", path: "/r", name: "r", recursive: false, focus: null }) as RootInfo;
@@ -482,5 +483,193 @@ describe("搜索会话：进入与恢复", () => {
     await actions.clearSearch();
     expect(useCatalog.getState().root).toBeNull();
     expect(useSearch.getState().stash).toBeNull();
+  });
+});
+
+describe("搜索会话：进入途中的竞态与进入失败", () => {
+  type Ev = (e: unknown) => void;
+  const FOLDER: RootInfo = { generation: 1, kind: "folder", path: "/r", name: "r", recursive: false, focus: null };
+  const wire = (id: number, relPath: string) => ({ id, relPath, size: id, mtimeMs: id });
+  const FILES = [wire(1, "a/1.png"), wire(2, "a/2.png"), wire(3, "b/3.png"), wire(4, "4.png")];
+  const sq = (text: string): SearchQuery => ({ text, scope: { kind: "all" } });
+
+  /** searchOpen 挂起，返回放行函数：放行时灌入结果并返回搜索根。 */
+  function pendingOpen() {
+    let release!: (generation: number, ids: number[]) => void;
+    searchOpen.mockImplementationOnce((_q, _c, name: string, _seq, onEvent: Ev) => new Promise((resolve) => {
+      release = (generation, ids) => {
+        onEvent({ type: "batch", generation, entries: ids.map((id) => wire(id, `库/${id}.png`)) });
+        onEvent({ type: "done", generation, total: ids.length });
+        resolve({ root: { generation, kind: "search", path: "", name, recursive: true, focus: null }, pending: 0, offline: 0 });
+      };
+    }));
+    return (generation: number, ids: number[]) => release(generation, ids);
+  }
+  function reopenWith(generation: number, files = FILES) {
+    openPath.mockImplementationOnce(async (path: string, recursive: boolean, _seq, _restore, onEvent: Ev) => {
+      onEvent({ type: "batch", generation, entries: files });
+      onEvent({ type: "done", generation, total: files.length });
+      return { generation, kind: "folder", path, name: "r", recursive, focus: null };
+    });
+  }
+
+  beforeEach(() => {
+    useNav.getState().reset();
+    useToast.setState({ current: null });
+    const c = useCatalog.getState();
+    c.reset();
+    c.begin(FOLDER);
+    c.apply({ type: "batch", generation: 1, entries: FILES });
+    c.apply({ type: "done", generation: 1, total: 4 });
+    useListView.setState({ sort: "size", groupBy: "dir", fallbackSort: "size", sortBeforeSearch: null, dirFilter: null, includeSubdirs: false });
+    useSelection.getState().set({ ids: new Set([2]), focus: 2, anchor: 2 });
+  });
+
+  it("searchOpen 在途时删光查询：放行后回到原文件夹，暂存为 null", async () => {
+    const release = pendingOpen();
+    useSearch.getState().setQuery(sq("cat"));
+    await vi.advanceTimersByTimeAsync(300);
+    expect(searchOpen).toHaveBeenCalledTimes(1);
+    useSearch.getState().setQuery(sq(""));
+    reopenWith(6);
+    release(5, [10]);
+    await vi.advanceTimersByTimeAsync(0);
+    const c = useCatalog.getState();
+    expect(c.root).toMatchObject({ kind: "folder", path: "/r", generation: 6 });
+    expect(c.entries.size).toBe(4);
+    expect(useSearch.getState().stash).toBeNull();
+    expect(useSearch.getState().mode).toBe("idle");
+    expect([...useSelection.getState().ids]).toEqual([2]);
+  });
+
+  it("searchOpen 在途时 clearSearch：等进入结束再恢复", async () => {
+    const release = pendingOpen();
+    const entering = actions.enterSession(sq("cat"), "搜索结果");
+    await flush();
+    const clearing = actions.clearSearch();
+    reopenWith(6);
+    release(5, [10]);
+    await entering;
+    await clearing;
+    expect(useCatalog.getState().root).toMatchObject({ kind: "folder", path: "/r" });
+    expect(useSearch.getState().stash).toBeNull();
+    expect(useSearch.getState().mode).toBe("idle");
+  });
+
+  it("从原地过滤进入、在途时删光查询：同样回到原文件夹，排序复原", async () => {
+    searchQuery.mockResolvedValue(result([1]));
+    useSearch.getState().setQuery(q("a"));
+    actions.runSearch(q("a"));
+    await flush();
+    const release = pendingOpen();
+    useSearch.getState().setQuery(sq("a"));
+    await vi.advanceTimersByTimeAsync(300);
+    expect(searchOpen).toHaveBeenCalledTimes(1);
+    useSearch.getState().setQuery(sq(""));
+    reopenWith(6);
+    release(5, [10]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(useCatalog.getState().root).toMatchObject({ kind: "folder", path: "/r" });
+    expect(useSearch.getState().mode).toBe("idle");
+    expect(useSearch.getState().inPlace).toBeNull();
+    expect(useListView.getState().sort).toBe("size");
+  });
+
+  it("两次 enterSession 都在第一次返回前发出：暂存只从原文件夹记一次，最后是第二个查询的会话", async () => {
+    const releaseA = pendingOpen();
+    const releaseB = pendingOpen();
+    const a = actions.enterSession(sq("cat"), "搜索结果");
+    const b = actions.enterSession(sq("dog"), "搜索结果");
+    await flush();
+    expect(searchOpen).toHaveBeenCalledTimes(2);
+    releaseB(6, [20]);
+    releaseA(5, [10]);
+    await a;
+    await b;
+    const c = useCatalog.getState();
+    expect(c.root).toMatchObject({ kind: "search", generation: 6 });
+    expect([...c.entries.keys()]).toEqual([20]);
+    const s = useSearch.getState();
+    expect(s.mode).toBe("session");
+    expect(s.sessionGen).toBe(6);
+    expect(s.stash?.root.path).toBe("/r");
+    expect(s.stash?.entries.size).toBe(4);
+    expect(s.stash?.selection.ids).toEqual([2]);
+    expect(searchOpen.mock.calls[1][0]).toEqual(sq("dog"));
+  });
+
+  it("进入失败在 begin 之前（notFound）：原文件夹不动，搜索复位并提示", async () => {
+    searchQuery.mockResolvedValue(result([1]));
+    useSearch.getState().setQuery(q("a"));
+    actions.runSearch(q("a"));
+    await flush();
+    searchOpen.mockRejectedValueOnce({ code: "notFound" });
+    useSearch.getState().setQuery(sq("a"));
+    await vi.advanceTimersByTimeAsync(300);
+    expect(openPath).not.toHaveBeenCalled();
+    expect(useCatalog.getState().root?.generation).toBe(1);
+    const s = useSearch.getState();
+    expect(s.mode).toBe("idle");
+    expect(s.inPlace).toBeNull();
+    expect(s.stash).toBeNull();
+    expect(useListView.getState().sort).toBe("size");
+    expect(useToast.getState().current?.text).toBe(t("search.openFailed"));
+  });
+
+  it("进入失败在 begin 之后（后端已取消目录会话）：重开原文件夹并保留现场，提示", async () => {
+    searchOpen.mockRejectedValueOnce({ code: "unreadable" });
+    openPath.mockImplementationOnce(async (path: string, recursive: boolean, _seq, restore: boolean, onEvent: Ev) => {
+      expect(restore).toBe(false);
+      onEvent({ type: "batch", generation: 6, entries: FILES });
+      onEvent({ type: "done", generation: 6, total: 4 });
+      return { generation: 6, kind: "folder", path, name: "r", recursive, focus: null };
+    });
+    await actions.enterSession(sq("cat"), "搜索结果");
+    await flush();
+    expect(openPath.mock.calls[0].slice(0, 2)).toEqual(["/r", false]);
+    const c = useCatalog.getState();
+    expect(c.root).toMatchObject({ kind: "folder", path: "/r", generation: 6 });
+    expect(c.entries.size).toBe(4);
+    expect(useListView.getState().sort).toBe("size");
+    expect([...useSelection.getState().ids]).toEqual([2]);
+    expect(useSearch.getState().mode).toBe("idle");
+    expect(useToast.getState().current?.text).toBe(t("search.openFailed"));
+  });
+
+  it("会话中把范围换回当前文件夹：查询与筛选条不清空，恢复后在原文件夹里原地过滤", async () => {
+    const release = pendingOpen();
+    const entering = actions.enterSession(sq("cat"), "搜索结果");
+    await flush();
+    release(5, [10]);
+    await entering;
+    useSearch.getState().setQuery(sq("cat"));
+    useSearch.getState().openBar();
+    reopenWith(6);
+    searchQuery.mockResolvedValue(result([1]));
+    const seen: string[] = [];
+    const off = useSearch.subscribe((st) => { seen.push(`${st.query.text}|${st.barOpen}`); });
+    useSearch.getState().setQuery(q("cat"));
+    await vi.advanceTimersByTimeAsync(300);
+    await vi.advanceTimersByTimeAsync(300);
+    off();
+    expect(seen.every((x) => x === "cat|true")).toBe(true);
+    expect(useCatalog.getState().root).toMatchObject({ kind: "folder", path: "/r" });
+    expect(searchQuery).toHaveBeenCalled();
+    expect(searchQuery.mock.calls[searchQuery.mock.calls.length - 1][2]).toBe(6);
+    expect(useSearch.getState().mode).toBe("inPlace");
+  });
+
+  it("会话中换回当前文件夹而恢复失败：查询保留", async () => {
+    const release = pendingOpen();
+    const entering = actions.enterSession(sq("cat"), "搜索结果");
+    await flush();
+    release(5, [10]);
+    await entering;
+    openPath.mockRejectedValueOnce({ code: "notFound" });
+    useSearch.getState().setQuery(q("cat"));
+    await vi.advanceTimersByTimeAsync(300);
+    await flush();
+    expect(useCatalog.getState().root).toBeNull();
+    expect(useSearch.getState().query).toEqual(q("cat"));
   });
 });

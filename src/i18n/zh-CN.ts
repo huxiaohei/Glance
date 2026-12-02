@@ -598,6 +598,7 @@ export const zhCN = {
   "settings.collector.soon": "即将上架",
   "settings.collector.repair": "修复连接",
   "search.sessionName": "搜索结果",
+  "search.openFailed": "没能打开搜索结果，已回到原来的文件夹",
   "search.chip.sep": "、",
   "search.chip.tags": "标签：{v}",
   "search.chip.tagsAny": "标签（任一）：{v}",

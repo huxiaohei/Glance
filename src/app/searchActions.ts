@@ -1,6 +1,7 @@
 import { t } from "../i18n";
+import { showToast } from "../stores/toast";
 import { searchQuery, searchUpdate } from "../ipc/api";
-import type { FileId, SearchQuery } from "../ipc/types";
+import type { FileId, OpenErrorCode, RootInfo, SearchQuery } from "../ipc/types";
 import { isSearchRoot } from "../lib/rootKind";
 import { clockNow, hasText, isEmpty, sameQuery } from "../lib/searchQuery";
 import { useCatalog } from "../stores/catalog";
@@ -53,8 +54,10 @@ export function runSearch(q: SearchQuery, opts: { keep?: boolean } = {}): void {
     return;
   }
   cancelPending();
-  const generation = useCatalog.getState().root?.generation;
-  if (generation === undefined) return;
+  const root = useCatalog.getState().root;
+  // 搜索根上不做原地过滤：恢复暂存的文件夹还没完成，恢复后由 clearSearch 接着查
+  if (!root || isSearchRoot(root)) return;
+  const generation = root.generation;
   const keep = !!opts.keep && lastQuery !== null && sameQuery(lastQuery, q) && resultGen === generation;
   lastQuery = q;
   const mine = ++seq;
@@ -128,6 +131,23 @@ async function updateSession(q: SearchQuery, refresh: boolean): Promise<void> {
   }
 }
 
+/** 在途的进入（openSearchSession 与失败后的收尾）；清空搜索要等它结束再决定恢复不恢复。 */
+let entering: Promise<void> | null = null;
+/** searchActions 自己在复位搜索仓库：查询订阅不对这次“删光查询”再作反应。 */
+let resetting = false;
+
+/** 原地过滤收尾并复位搜索仓库（clear 的两个选项见仓库）。 */
+function resetSearch(opts: { keepQuery?: boolean; keepBar?: boolean } = {}): void {
+  resetting = true;
+  try {
+    const s = useSearch.getState();
+    if (s.mode === "inPlace") stopInPlace();
+    s.clear(opts);
+  } finally {
+    resetting = false;
+  }
+}
+
 /**
  * 素材库范围的搜索（设计 9.2）：不在会话中时打开搜索会话（begin 时暂存当前文件夹的现场）；
  * 已在会话中则 searchUpdate，网格不闪。name 是搜索根的显示名（智能文件夹名等）。
@@ -137,23 +157,56 @@ export async function enterSession(q: SearchQuery, name: string): Promise<void> 
   // 原地过滤的在途与待发请求作废；结果与排序在会话 begin 时清掉
   seq++;
   cancelPending();
-  await openSearchSession(q, name);
+  const p = openAndSettle(q, name);
+  entering = p;
+  try {
+    await p;
+  } finally {
+    if (entering === p) entering = null;
+  }
+}
+
+async function openAndSettle(q: SearchQuery, name: string): Promise<void> {
+  const res = await openSearchSession(q, name);
+  if (!res.superseded && res.error) await enterFailed(res.error);
+}
+
+/**
+ * 进入失败（不是被取代）：提示，复位搜索。后端在 Sessions::begin 之前就拒绝（notFound：范围不对）时
+ * 原目录会话还在，网格照旧；之后才失败时原目录会话已被取消，重开网格正显示的文件夹：
+ * 是搜索根就恢复暂存，是文件夹就按刷新重开（条目、列表选项、选中都保留）。
+ */
+async function enterFailed(code: OpenErrorCode): Promise<void> {
+  showToast({ text: t("search.openFailed") });
+  resetSearch();
+  const root = useCatalog.getState().root;
+  if (isSearchRoot(root)) await restoreStash({});
+  else if (root && code !== "notFound") await openFolder(root.path, root.recursive, { keepView: true });
 }
 
 /**
  * 清空搜索（Esc、清除按钮、侧栏点别处）：清仓库、收起筛选条；原地过滤同时复原排序；
  * 搜索会话则重开暂存的文件夹并恢复现场（openFolder 的 stash）。暂存的文件夹打不开了就回到启动页。
- * then：恢复之后改用这个查询（会话中把范围换回当前文件夹时，在恢复的文件夹里原地过滤）。
+ * 正在进入会话时先等进入结束（后端已取消原目录会话，不能只是不 begin）：进成了就恢复。
+ * then：会话中把范围换回当前文件夹：查询与筛选条不动，恢复之后用它原地过滤；恢复失败时查询仍在。
  * keepBar：筛选条不收起（会话中删光查询时，用户还在搜索框里）。
  */
 export async function clearSearch(opts: { then?: SearchQuery; keepBar?: boolean } = {}): Promise<void> {
-  const s = useSearch.getState();
-  const stash = s.stash;
-  if (s.mode === "inPlace") stopInPlace();
-  s.clear();
-  if (opts.keepBar) s.openBar();
+  const reset = { keepQuery: !!opts.then, keepBar: !!opts.then || !!opts.keepBar };
+  resetSearch(reset);
+  while (entering) {
+    await entering.catch(() => {});
+    // 进入在这期间 begin 了：模式与排序又被设成会话的，再复位一次
+    resetSearch(reset);
+  }
+  await restoreStash(opts);
+}
+
+/** 当前根是搜索根时重开暂存的文件夹；then 见 clearSearch。 */
+async function restoreStash(opts: { then?: SearchQuery }): Promise<void> {
+  const stash = useSearch.getState().stash;
   if (!isSearchRoot(useCatalog.getState().root)) {
-    s.setStash(null);
+    useSearch.getState().setStash(null);
     return;
   }
   if (!stash) {
@@ -166,8 +219,10 @@ export async function clearSearch(opts: { then?: SearchQuery; keepBar?: boolean 
     useCatalog.getState().reset();
     return;
   }
-  if (opts.then && useSearch.getState().stash === null && !isSearchRoot(useCatalog.getState().root)) {
-    useSearch.getState().setQuery(opts.then);
+  const root: RootInfo | null = useCatalog.getState().root;
+  const s = useSearch.getState();
+  if (opts.then && root && !isSearchRoot(root) && s.mode === "idle" && sameQuery(s.query, opts.then)) {
+    runSearch(opts.then);
   }
 }
 
@@ -196,14 +251,16 @@ export function startInPlaceSync(): () => void {
       stopInPlace();
       return;
     }
-    if (s.query === prev.query) return;
+    if (s.query === prev.query || resetting) return;
     if (isEmpty(s.query)) {
-      // 用户删光了文字与条件：同样回到没有过滤的状态；搜索会话则回到暂存的文件夹（筛选条留着）
+      if (isEmpty(prev.query)) return;
+      // 用户删光了文字与条件：同样回到没有过滤的状态；搜索会话（或正在进入）则回到暂存的文件夹（筛选条留着）
       cancelPending();
-      if (s.mode === "inPlace") {
+      if (entering || inSession()) void clearSearch({ keepBar: true });
+      else if (s.mode === "inPlace") {
         s.setInPlace(null);
         s.setMode("idle");
-      } else if (inSession()) void clearSearch({ keepBar: true });
+      }
       return;
     }
     if (!sameQuery(prev.query, s.query)) schedule(true);

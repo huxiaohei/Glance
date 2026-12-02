@@ -600,6 +600,7 @@ export const en: Record<MessageKey, string> = {
   "settings.collector.soon": "Coming soon",
   "settings.collector.repair": "Repair Connection",
   "search.sessionName": "Search results",
+  "search.openFailed": "Couldn’t open the search results. Back to the original folder.",
   "search.chip.sep": ", ",
   "search.chip.tags": "Tags: {v}",
   "search.chip.tagsAny": "Tags (any): {v}",
