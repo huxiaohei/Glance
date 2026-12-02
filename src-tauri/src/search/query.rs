@@ -1,6 +1,6 @@
 //! 查询条件模型与求值（属性、标注、文字；颜色与相似在后续任务）。
 
-use super::model::{F_AI, F_ALPHA, F_ANIMATED, F_GPS, Fmt, Index, Rec, RootKind, Stage};
+use super::model::{F_AI, F_ALPHA, F_ANIMATED, F_GPS, Fmt, Folded, Index, Rec, RootKind, Stage};
 use super::text::{Haystack, Terms, fold, parse, score};
 use crate::catalog::registry::FileId;
 use crate::library::model::LibraryId;
@@ -305,16 +305,7 @@ fn under(rel: &str, prefix: &str) -> bool {
     p.is_empty() || (rel.len() > p.len() && rel.starts_with(p) && rel.as_bytes()[p.len()] == b'/')
 }
 
-fn host_of(url: &str) -> Option<String> {
-    let rest = url.split_once("://")?.1;
-    let auth = rest.split(['/', '?', '#']).next()?;
-    let auth = auth.rsplit('@').next()?;
-    let host = auth.split(':').next()?;
-    (!host.is_empty()).then(|| fold(host))
-}
-
-fn tag_matches(tag: &str, name: &str) -> bool {
-    let t = fold(tag);
+fn tag_matches(t: &str, name: &str) -> bool {
     t == name || (t.len() > name.len() && t.starts_with(name) && t.as_bytes()[name.len()] == b'/')
 }
 
@@ -341,33 +332,24 @@ fn orient_ok(o: &OrientCond, w: u64, h: u64) -> bool {
     }
 }
 
-fn dir_name(rel: &str) -> &str {
-    match rel.rsplit_once('/') {
-        Some((d, _)) => d.rsplit('/').next().unwrap_or(""),
-        None => "",
-    }
-}
-
-fn file_name(rel: &str) -> &str {
-    rel.rsplit('/').next().unwrap_or(rel)
-}
-
-fn annot_ok(c: &Compiled, ix: &Index, rec: &Rec) -> bool {
+fn annot_ok(c: &Compiled, ix: &Index, rec: &Rec, f: &Folded) -> bool {
     let a = ix.annots.get(&rec.rel);
     if let Some(r) = &c.q.rating {
         let v = a.and_then(|a| a.rating);
         let ok = match r {
             RatingCond::Min { min } => v.is_some_and(|v| v >= *min),
-            RatingCond::None { .. } => v.is_none(),
+            RatingCond::None { none: true } => v.is_none(),
+            RatingCond::None { none: false } => true,
         };
         if !ok {
             return false;
         }
     }
     if let Some(t) = &c.q.tags {
-        let tags: &[String] = a.map_or(&[], |a| &a.tags);
+        let tags = &f.tags;
         let ok = match t {
-            TagsCond::None { .. } => tags.is_empty(),
+            TagsCond::None { none: true } => tags.is_empty(),
+            TagsCond::None { none: false } => true,
             TagsCond::Names { mode, .. } => {
                 let has = |n: &String| tags.iter().any(|t| tag_matches(t, n));
                 match mode {
@@ -388,13 +370,7 @@ fn annot_ok(c: &Compiled, ix: &Index, rec: &Rec) -> bool {
         }
     }
     if !c.domains.is_empty() {
-        let hosts = a.map_or_else(Vec::new, |a| {
-            [&a.source_page, &a.source_image]
-                .into_iter()
-                .filter_map(|u| u.as_deref().and_then(host_of))
-                .collect()
-        });
-        let hit = hosts.iter().any(|h| {
+        let hit = f.hosts.iter().any(|h| {
             c.domains
                 .iter()
                 .any(|d| h == d || h.strip_suffix(d.as_str()).is_some_and(|p| p.ends_with('.')))
@@ -415,7 +391,7 @@ fn time_ok(t: &TimeBounds, ix: &Index, rec: &Rec) -> bool {
     v.is_some_and(|v| t.lo.is_none_or(|lo| v >= lo) && t.hi.is_none_or(|hi| v < hi))
 }
 
-fn meta_ok(c: &Compiled, ix: &Index, rec: &Rec) -> bool {
+fn meta_ok(c: &Compiled, ix: &Index, rec: &Rec, cam_ids: &[u16]) -> bool {
     if let Some(f) = &c.q.formats
         && !rec.fmt.is_some_and(|x| f.contains(&x))
     {
@@ -454,55 +430,26 @@ fn meta_ok(c: &Compiled, ix: &Index, rec: &Rec) -> bool {
                 return false;
             }
         }
-        if !c.cameras.is_empty() {
-            let name = (rec.camera as usize)
-                .checked_sub(1)
-                .and_then(|i| ix.cameras.get(i))
-                .map(|n| fold(n));
-            if !name.is_some_and(|n| c.cameras.contains(&n)) {
-                return false;
-            }
+        if !cam_ids.is_empty() && !cam_ids.contains(&rec.camera) {
+            return false;
         }
     }
     true
 }
 
-fn text_score(c: &Compiled, ix: &Index, rec: &Rec) -> Option<u32> {
+fn text_score(c: &Compiled, f: &Folded) -> Option<u32> {
     if c.terms.must.is_empty() && c.terms.not.is_empty() {
         return Some(0);
     }
-    let a = ix.annots.get(&rec.rel);
-    let name = fold(file_name(&rec.rel));
-    let dir = fold(dir_name(&rec.rel));
-    let tags: Vec<String> = a.map_or_else(Vec::new, |a| a.tags.iter().map(|t| fold(t)).collect());
-    let mut ns: Vec<String> = Vec::new();
-    if let Some(a) = a {
-        for s in [&a.note, &a.source_title, &a.source_page, &a.source_image]
-            .into_iter()
-            .flatten()
-        {
-            ns.push(fold(s));
-        }
-        for u in [&a.source_page, &a.source_image].into_iter().flatten() {
-            if let Some(h) = host_of(u) {
-                ns.push(h);
-            }
-        }
-    }
-    let ns_ref: Vec<&str> = ns.iter().map(String::as_str).collect();
-    let prompt = ix
-        .prompts
-        .get(&rec.rel)
-        .map(|p| fold(p))
-        .unwrap_or_default();
+    let ns: Vec<&str> = f.note_source.iter().map(String::as_str).collect();
     score(
         &c.terms,
         &Haystack {
-            name: &name,
-            dir: &dir,
-            tags: &tags,
-            note_source: &ns_ref,
-            prompt: &prompt,
+            name: &f.name,
+            dir: &f.dir,
+            tags: &f.tags,
+            note_source: &ns,
+            prompt: &f.prompt,
             pinyin_name: &[],
             pinyin_tags: &[],
         },
@@ -515,6 +462,18 @@ pub fn eval_index(ix: &Index, c: &Compiled, dir_prefix: Option<&str>, exclude: &
         // 库外的图没有标注：任何标注条件（含“没有标签”）都不命中。
         return out;
     }
+    // 相机字典按查询折一次，记录上只比序号。
+    let cam_ids: Vec<u16> = if c.cameras.is_empty() {
+        Vec::new()
+    } else {
+        ix.cameras
+            .iter()
+            .enumerate()
+            .filter(|(_, n)| c.cameras.contains(&fold(n)))
+            .map(|(i, _)| i as u16 + 1)
+            .collect()
+    };
+    let cam_cond = !c.cameras.is_empty();
     for (i, rec) in ix.recs.iter().enumerate() {
         if dir_prefix.is_some_and(|p| !under(&rec.rel, p)) {
             continue;
@@ -536,22 +495,23 @@ pub fn eval_index(ix: &Index, c: &Compiled, dir_prefix: Option<&str>, exclude: &
         {
             continue;
         }
-        if !annot_ok(c, ix, rec) {
+        let f = &ix.folded[i];
+        if !annot_ok(c, ix, rec, f) {
             continue;
         }
-        let Some(sc) = text_score(c, ix, rec) else {
+        let Some(sc) = text_score(c, f) else {
             continue;
         };
         if c.needs_meta {
-            match rec.stage {
-                Stage::Listed => {
-                    out.pending += 1;
-                    continue;
-                }
-                Stage::Unreadable => continue,
-                _ => {}
+            // 读不出特征的图元数据照常判；颜色与相似条件由后续任务处理。
+            if rec.stage == Stage::Listed {
+                out.pending += 1;
+                continue;
             }
-            if !meta_ok(c, ix, rec) {
+            if cam_cond && cam_ids.is_empty() {
+                continue;
+            }
+            if !meta_ok(c, ix, rec, &cam_ids) {
                 continue;
             }
         }
@@ -743,15 +703,15 @@ mod tests {
         for n in ["a", "b", "c"] {
             ix.upsert(meta(n, 1, 1));
         }
-        ix.annots.insert(
-            "a".into(),
+        ix.set_annot(
+            "a",
             AnnotLite {
                 rating: Some(5),
                 ..Default::default()
             },
         );
-        ix.annots.insert(
-            "b".into(),
+        ix.set_annot(
+            "b",
             AnnotLite {
                 rating: Some(2),
                 ..Default::default()
@@ -770,8 +730,8 @@ mod tests {
         for n in ["a", "b", "c"] {
             ix.upsert(meta(n, 1, 1));
         }
-        ix.annots.insert("a".into(), annot(&["角色/女性", "Ｒed"]));
-        ix.annots.insert("b".into(), annot(&["角色"]));
+        ix.set_annot("a", annot(&["角色/女性", "Ｒed"]));
+        ix.set_annot("b", annot(&["角色"]));
         let mut s = q("");
         let t = |names: &[&str], mode| {
             Some(TagsCond::Names {
@@ -792,7 +752,7 @@ mod tests {
         s.tags = Some(TagsCond::None { none: true });
         assert_eq!(names(&ix, &run(&ix, &s)), ["c"]);
         // 前缀不带斜杠不算子标签
-        ix.annots.insert("c".into(), annot(&["角色扮演"]));
+        ix.set_annot("c", annot(&["角色扮演"]));
         s.tags = t(&["角色"], TagMode::Any);
         assert_eq!(names(&ix, &run(&ix, &s)), ["a", "b"]);
     }
@@ -851,8 +811,8 @@ mod tests {
         ix.upsert(a);
         ix.upsert(b);
         ix.cameras.push("Canon EOS".into());
-        ix.annots.insert(
-            "a".into(),
+        ix.set_annot(
+            "a",
             AnnotLite {
                 source_page: Some("https://www.Pixiv.net/art/1".into()),
                 ..Default::default()
@@ -892,15 +852,14 @@ mod tests {
         ix.upsert(meta("cats/cat.png", 1, 1));
         ix.upsert(meta("x/dog.png", 1, 1));
         ix.upsert(meta("x/other.png", 1, 1));
-        ix.annots.insert(
-            "x/dog.png".into(),
+        ix.set_annot(
+            "x/dog.png",
             AnnotLite {
                 tags: vec!["cat".into()],
                 ..Default::default()
             },
         );
-        ix.prompts
-            .insert("x/other.png".into(), "a CAT sleeping".into());
+        ix.set_prompt("x/other.png", Some("a CAT sleeping".into()));
         let e = run(&ix, &q("CAT"));
         let got: Vec<(String, u32)> = e
             .hits
@@ -942,8 +901,8 @@ mod tests {
                 TimeField::Mtime => r.mtime_ms = *v,
                 TimeField::Shot => r.shot_ms = Some(*v),
                 TimeField::Collected => {
-                    ix.annots.insert(
-                        n.to_string(),
+                    ix.set_annot(
+                        n,
                         AnnotLite {
                             collected_ms: Some(*v),
                             ..Default::default()
@@ -1061,5 +1020,92 @@ mod tests {
         let mut s = q("");
         s.time = Some(t);
         assert!(run(&ix, &s).hits.is_empty());
+    }
+
+    #[test]
+    fn unreadable_records_still_match_metadata_conditions() {
+        let mut ix = lib();
+        let mut a = meta("a", 2000, 1000);
+        a.stage = Stage::Unreadable;
+        a.fmt = Some(Fmt::Heic);
+        ix.upsert(a);
+        let mut s = q("");
+        s.size = Some(SizeCond {
+            short: Some([Some(800), None]),
+            long: None,
+        });
+        let e = run(&ix, &s);
+        assert_eq!((names(&ix, &e), e.pending), (vec!["a".to_string()], 0));
+        s.size = None;
+        s.formats = Some(vec![Fmt::Heic]);
+        assert_eq!(names(&ix, &run(&ix, &s)), ["a"]);
+        s.formats = Some(vec![Fmt::Png]);
+        assert!(run(&ix, &s).hits.is_empty());
+    }
+
+    #[test]
+    fn none_false_means_no_condition() {
+        let mut ix = lib();
+        ix.upsert(meta("a", 1, 1));
+        ix.upsert(meta("b", 1, 1));
+        ix.set_annot("a", annot(&["x"]));
+        let mut s = q("");
+        s.tags = Some(TagsCond::None { none: false });
+        s.rating = Some(RatingCond::None { none: false });
+        assert_eq!(run(&ix, &s).hits.len(), 2);
+    }
+
+    #[test]
+    fn listed_with_mtime_or_bytes_condition_is_not_pending() {
+        let mut ix = lib();
+        ix.upsert(Rec::listed("a", 5000, 100));
+        ix.upsert(Rec::listed("b", 10, 100));
+        let mut s = q("");
+        s.more = Some(MoreCond {
+            bytes: Some([Some(1000), None]),
+            ..Default::default()
+        });
+        let e = run(&ix, &s);
+        assert_eq!((names(&ix, &e), e.pending), (vec!["a".to_string()], 0));
+        s.more = None;
+        s.time = Some(TimeCond::Range {
+            field: TimeField::Mtime,
+            from: None,
+            to: Some("1970-01-01".into()),
+        });
+        let e = run(&ix, &s);
+        assert_eq!((e.hits.len(), e.pending), (2, 0));
+    }
+
+    #[test]
+    fn dir_index_collected_time_never_matches() {
+        let mut ix = Index::new(PathBuf::from("/d"), RootKind::Dir);
+        ix.upsert(meta("a", 1, 1));
+        let mut s = q("");
+        s.time = Some(TimeCond::Preset {
+            field: TimeField::Collected,
+            preset: Preset::D30,
+        });
+        assert!(run(&ix, &s).hits.is_empty());
+    }
+
+    #[test]
+    fn set_annot_and_prompt_update_matching() {
+        let mut ix = lib();
+        ix.upsert(meta("d/a.png", 1, 1));
+        assert!(run(&ix, &q("猫")).hits.is_empty());
+        ix.set_annot("d/a.png", annot(&["ＣＡＴ猫"]));
+        assert_eq!(run(&ix, &q("cat")).hits[0].score, 4);
+        ix.set_annot("d/a.png", annot(&[]));
+        assert!(run(&ix, &q("cat")).hits.is_empty());
+        ix.set_prompt("d/a.png", Some("Sleeping CAT".into()));
+        assert_eq!(run(&ix, &q("cat")).hits[0].score, 1);
+        ix.set_prompt("d/a.png", None);
+        assert!(run(&ix, &q("cat")).hits.is_empty());
+        assert_eq!(run(&ix, &q("D")).hits[0].score, 3);
+        // 先有标注后有记录
+        ix.set_annot("late.png", annot(&["zz"]));
+        ix.upsert(meta("late.png", 1, 1));
+        assert_eq!(run(&ix, &q("zz")).hits.len(), 1);
     }
 }

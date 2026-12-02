@@ -1,6 +1,7 @@
 //! 索引记录与内存索引。
 
 use super::mirror::AnnotLite;
+use super::text::fold;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -86,10 +87,61 @@ pub enum RootKind {
     Dir,
 }
 
+/// 一条记录的检索文本，都已规范化（`fold`），随记录、标注、提示词的改动重算。
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Folded {
+    pub name: String,
+    pub dir: String,
+    pub tags: Vec<String>,
+    pub note_source: Vec<String>,
+    pub hosts: Vec<String>,
+    pub prompt: String,
+}
+
+pub(super) fn host_of(url: &str) -> Option<String> {
+    let rest = url.split_once("://")?.1;
+    let auth = rest.split(['/', '?', '#']).next()?;
+    let auth = auth.rsplit('@').next()?;
+    let host = auth.split(':').next()?;
+    (!host.is_empty()).then(|| fold(host))
+}
+
+fn build_folded(rel: &str, a: Option<&AnnotLite>, prompt: Option<&String>) -> Folded {
+    let name = rel.rsplit('/').next().unwrap_or(rel);
+    let dir = match rel.rsplit_once('/') {
+        Some((d, _)) => d.rsplit('/').next().unwrap_or(""),
+        None => "",
+    };
+    let mut f = Folded {
+        name: fold(name),
+        dir: fold(dir),
+        prompt: prompt.map(|p| fold(p)).unwrap_or_default(),
+        ..Default::default()
+    };
+    if let Some(a) = a {
+        f.tags = a.tags.iter().map(|t| fold(t)).collect();
+        for s in [&a.note, &a.source_title, &a.source_page, &a.source_image]
+            .into_iter()
+            .flatten()
+        {
+            f.note_source.push(fold(s));
+        }
+        for u in [&a.source_page, &a.source_image].into_iter().flatten() {
+            if let Some(h) = host_of(u) {
+                f.note_source.push(h.clone());
+                f.hosts.push(h);
+            }
+        }
+    }
+    f
+}
+
 pub struct Index {
     pub root: PathBuf,
     pub kind: RootKind,
     pub recs: Vec<Rec>,
+    /// 与 `recs` 一一对应的规范化检索文本。
+    pub folded: Vec<Folded>,
     pub by_rel: HashMap<String, u32>,
     pub cameras: Vec<String>,
     pub annots: HashMap<String, AnnotLite>,
@@ -103,6 +155,7 @@ impl Index {
             root,
             kind,
             recs: Vec::new(),
+            folded: Vec::new(),
             by_rel: HashMap::new(),
             cameras: Vec::new(),
             annots: HashMap::new(),
@@ -114,13 +167,48 @@ impl Index {
     /// 同键覆盖，否则追加。
     pub fn upsert(&mut self, rec: Rec) {
         self.dirty = true;
+        let f = build_folded(
+            &rec.rel,
+            self.annots.get(&rec.rel),
+            self.prompts.get(&rec.rel),
+        );
         match self.by_rel.get(&rec.rel) {
-            Some(&i) => self.recs[i as usize] = rec,
+            Some(&i) => {
+                self.recs[i as usize] = rec;
+                self.folded[i as usize] = f;
+            }
             None => {
                 self.by_rel.insert(rec.rel.clone(), self.recs.len() as u32);
                 self.recs.push(rec);
+                self.folded.push(f);
             }
         }
+    }
+
+    fn refold(&mut self, rel: &str) {
+        if let Some(&i) = self.by_rel.get(rel) {
+            self.folded[i as usize] =
+                build_folded(rel, self.annots.get(rel), self.prompts.get(rel));
+        }
+    }
+
+    /// 写入标注镜像并更新检索文本。
+    pub fn set_annot(&mut self, rel: &str, a: AnnotLite) {
+        self.annots.insert(rel.to_string(), a);
+        self.refold(rel);
+    }
+
+    pub fn clear_annot(&mut self, rel: &str) {
+        self.annots.remove(rel);
+        self.refold(rel);
+    }
+
+    pub fn set_prompt(&mut self, rel: &str, p: Option<String>) {
+        match p {
+            Some(p) => self.prompts.insert(rel.to_string(), p),
+            None => self.prompts.remove(rel),
+        };
+        self.refold(rel);
     }
 
     /// 删记录与它的提示词；标注镜像由标注事件管，不动。
@@ -131,6 +219,7 @@ impl Index {
         self.dirty = true;
         self.prompts.remove(rel);
         self.recs.swap_remove(i as usize);
+        self.folded.swap_remove(i as usize);
         if let Some(moved) = self.recs.get(i as usize) {
             self.by_rel.insert(moved.rel.clone(), i);
         }
@@ -148,16 +237,18 @@ impl Index {
         let prompt = self.prompts.remove(from);
         self.remove(from);
         self.remove(to);
+        // 目标键上原有的标注与提示词不属于改名后的图，一并丢掉。
         self.prompts.remove(to);
+        self.annots.remove(to);
         rec.rel = to.to_string();
         let annot = self.annots.remove(from);
-        self.upsert(rec);
         if let Some(p) = prompt {
             self.prompts.insert(to.to_string(), p);
         }
         if let Some(a) = annot {
             self.annots.insert(to.to_string(), a);
         }
+        self.upsert(rec);
     }
 }
 
@@ -220,5 +311,25 @@ mod tests {
         for (i, r) in x.recs.iter().enumerate() {
             assert_eq!(x.by_rel[&r.rel], i as u32);
         }
+    }
+
+    #[test]
+    fn rename_drops_stale_target_annotation() {
+        let mut x = ix();
+        x.upsert(Rec::listed("a", 1, 1));
+        x.upsert(Rec::listed("b", 1, 1));
+        x.set_annot(
+            "b",
+            AnnotLite {
+                rating: Some(4),
+                ..Default::default()
+            },
+        );
+        x.set_prompt("b", Some("p".into()));
+        x.rename("a", "b");
+        assert!(!x.annots.contains_key("b") && !x.prompts.contains_key("b"));
+        assert_eq!(x.recs.len(), 1);
+        assert_eq!(x.folded.len(), 1);
+        assert!(x.folded[0].tags.is_empty() && x.folded[0].prompt.is_empty());
     }
 }
