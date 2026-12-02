@@ -65,6 +65,14 @@ describe("AnnotGroup", () => {
     expect(libraryAdd).toHaveBeenCalledWith({ kind: "root" });
   });
 
+  it("搜索会话里不在素材库：只有说明，没有“设为素材库”按钮", () => {
+    useCatalog.setState({ root: { generation: 2, kind: "search", path: "", name: "s", recursive: true, focus: null } });
+    useLibrary.setState({ rootLibs: [] });
+    const { container } = render(<AnnotGroup id={1} full={null} />);
+    expect(container.textContent).toContain(t("annot.notLibrary"));
+    expect([...container.querySelectorAll("button")].some((b) => b.textContent === t("annot.makeLibrary"))).toBe(false);
+  });
+
   it("英文界面星星的说明按单复数", () => {
     setLanguage("en");
     try {

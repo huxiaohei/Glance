@@ -2,6 +2,8 @@ import { memo } from "react";
 import { showLibraryMenu } from "../../app/contextMenu";
 import { addLibrary, openLibrary, removeLibrary } from "../../app/libraryActions";
 import { t } from "../../i18n";
+import { isSearchRoot } from "../../lib/rootKind";
+import { useCatalog } from "../../stores/catalog";
 import { useCollector } from "../../stores/collector";
 import { useLibrary } from "../../stores/library";
 import { useListView } from "../../stores/listView";
@@ -14,6 +16,7 @@ function LibraryList() {
   const libraries = useLibrary((s) => s.libraries);
   const current = useLibrary((s) => s.rootLibs.find((r) => r.rel === "")?.id ?? null);
   const inbox = useCollector((s) => s.inbox);
+  const inSearch = useCatalog((s) => isSearchRoot(s.root));
   const hasDefault = libraries.some((l) => l.isDefault);
   const collapsed = useListView((s) => s.sidebarCollapsed.libraries);
 
@@ -46,11 +49,11 @@ function LibraryList() {
               </button>
             </div>
           )}
-          {libraries.length === 0 ? (
+          {libraries.length === 0 ? (inSearch ? null : (
             <button type="button" className="dir-item lib-add" onClick={() => void addLibrary({ kind: "root" })}>
               <span className="dir-name">{t("sidebar.addLibrary")}</span>
             </button>
-          ) : (
+          )) : (
             libraries.map((lib) => {
               const offline = lib.state === "offline";
               return (

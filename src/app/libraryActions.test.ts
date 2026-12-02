@@ -11,6 +11,7 @@ vi.mock("./fileOps", async (importOriginal) => {
 import { setLanguage, t } from "../i18n";
 import { fsUndoToken, libraryAdd, libraryRemove, librarySetInbox, tagDelete, tagRename } from "../ipc/api";
 import type { LibraryInfo } from "../ipc/types";
+import { useCatalog } from "../stores/catalog";
 import { useLibrary } from "../stores/library";
 import { useToast } from "../stores/toast";
 import { pickDirectory } from "./fileOps";
@@ -27,6 +28,23 @@ beforeEach(() => {
   useLibrary.setState({ libraries: [lib({}), lib({ id: 2, name: "旧盘", path: "/v/旧盘", state: "offline", isDefault: false })] });
 });
 afterEach(() => useLibrary.setState({ libraries: [] }));
+
+describe("addLibrary 在搜索会话里", () => {
+  beforeEach(() => useCatalog.setState({ root: { generation: 2, kind: "search", path: "", name: "s", recursive: true, focus: null } }));
+  afterEach(() => useCatalog.getState().reset());
+
+  it.each([{ kind: "root" }, { kind: "dir", rel: "a" }] as const)("%o 目标什么也不做", async (target) => {
+    await addLibrary(target);
+    expect(libraryAdd).not.toHaveBeenCalled();
+    expect(toast()).toBeNull();
+  });
+
+  it("按路径登记（系统对话框选的）照常", async () => {
+    vi.mocked(libraryAdd).mockResolvedValue(lib({ name: "新库" }));
+    await addLibrary({ kind: "path", path: "/x" });
+    expect(libraryAdd).toHaveBeenCalledWith({ kind: "path", path: "/x" });
+  });
+});
 
 describe("addLibrary", () => {
   it("成功：提示“已设为素材库”", async () => {

@@ -355,6 +355,17 @@ describe("GridView 缩略图拖拽", () => {
     };
     const selectIds = (...xs: number[]) => act(() => useSelection.getState().set({ ids: new Set(xs), focus: xs[0], anchor: xs[0] }));
 
+    it("搜索会话里指针下即使有 data-drop-dir 元素也不产生落点", () => {
+      const { cell, scroller } = setupTree();
+      const fake = document.createElement("div");
+      fake.dataset.dropDir = "b";
+      act(() => useCatalog.setState({ root: { generation: 2, kind: "search", path: "", name: "s", recursive: true, focus: null } }));
+      dragTo(cell, scroller, 1, fake);
+      expect(useDrag.getState().target).toBeNull();
+      fireEvent.pointerUp(scroller, { clientX: 30, clientY: 200 });
+      expect(fsMove).not.toHaveBeenCalled();
+    });
+
     it("“全部图片”与各目录行带 data-drop-dir", () => {
       const { row } = setupTree();
       expect(row("")).not.toBeNull();

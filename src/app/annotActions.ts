@@ -1,6 +1,7 @@
 import { annotNote, annotRating, annotTags, tagsList } from "../ipc/api";
 import type { EditResult, FileId, WithToken } from "../ipc/types";
 import { t } from "../i18n";
+import { isSearchRoot } from "../lib/rootKind";
 import { libraryOf } from "../lib/libraryScope";
 import { useCatalog } from "../stores/catalog";
 import { useLibrary } from "../stores/library";
@@ -16,6 +17,11 @@ export function inLibrary(id: FileId): boolean {
 
 /** “这个文件夹不是素材库”的提示条，带“设为素材库”。 */
 export function showNotLibrary(): void {
+  // 搜索会话里没有可登记的文件夹，只提示、不给“设为素材库”
+  if (isSearchRoot(useCatalog.getState().root)) {
+    showToast({ text: t("annot.notLibrary") });
+    return;
+  }
   showToast({ text: t("annot.notLibrary"), actions: [{ label: t("annot.makeLibrary"), run: () => void addLibrary({ kind: "root" }) }] });
 }
 

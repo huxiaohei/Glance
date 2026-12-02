@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { isSearchRoot } from "../../lib/rootKind";
+import { useCatalog } from "../../stores/catalog";
 import { removeTags, addTags, setNote, setRating } from "../../app/annotActions";
 import { addLibrary } from "../../app/libraryActions";
 import type { AnnotFull, FileId } from "../../ipc/types";
@@ -89,6 +91,7 @@ export default function AnnotGroup({ id, full }: { id: FileId; full: AnnotFull |
   const inLib = useInLibrary(id);
   const brief = useAnnots((s) => s.map.get(id));
   const pending = useSingleUi((s) => s.tagFocusPending);
+  const inSearch = useCatalog((s) => isSearchRoot(s.root));
   const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -102,11 +105,13 @@ export default function AnnotGroup({ id, full }: { id: FileId; full: AnnotFull |
       <section className="details-group">
         <h3 className="details-title">{t("details.group.annot")}</h3>
         <p className="annot-off">{t("annot.notLibrary")}</p>
-        <div className="details-actions">
-          <button type="button" className="details-btn" onClick={() => void addLibrary({ kind: "root" })}>
-            {t("annot.makeLibrary")}
-          </button>
-        </div>
+        {!inSearch && (
+          <div className="details-actions">
+            <button type="button" className="details-btn" onClick={() => void addLibrary({ kind: "root" })}>
+              {t("annot.makeLibrary")}
+            </button>
+          </div>
+        )}
       </section>
     );
   }

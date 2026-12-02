@@ -117,14 +117,22 @@ describe("saveEdit", () => {
     expect(topView()).toEqual({ kind: "single", source: "folder", id: 2 });
   });
 
-  it("search_session_does_not_follow_a_new_file_that_is_not_in_the_results", async () => {
+  it("folder_session_follows_new_file_arriving_inside_the_window", async () => {
+    vi.useFakeTimers();
+    await editing();
+    await saveEdit();
+    vi.advanceTimersByTime(500); // 仍在等待窗口内
+    add(10);
+    expect(topView()).toEqual({ kind: "single", source: "folder", id: 10 });
+  });
+
+  it("search_session_does_not_follow_even_when_new_file_arrives_inside_the_window", async () => {
     vi.useFakeTimers();
     await editing();
     const root = useCatalog.getState().root!;
     useCatalog.setState({ root: { ...root, kind: "search", path: "" } });
     await saveEdit();
-    vi.advanceTimersByTime(3000);
-    // 新文件不符合当前条件，不会进结果：停在原图
+    vi.advanceTimersByTime(500);
     add(10);
     expect(topView()).toEqual({ kind: "single", source: "folder", id: 2 });
   });

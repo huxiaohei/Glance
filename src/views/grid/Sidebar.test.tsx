@@ -11,6 +11,7 @@ import { popup } from "../../app/nativeMenu";
 import { setLanguage, t } from "../../i18n";
 import { libraryAdd, libraryOpenInbox, libraryRemove, librarySetDefault } from "../../ipc/api";
 import type { LibraryInfo } from "../../ipc/types";
+import { useCatalog } from "../../stores/catalog";
 import { useCollector } from "../../stores/collector";
 import { useLibrary } from "../../stores/library";
 import { useListView } from "../../stores/listView";
@@ -37,6 +38,16 @@ describe("Sidebar", () => {
     expect(titles).toEqual([t("sidebar.libraries"), t("tree.title")]);
     expect(container.querySelector('[data-drop-dir="a"]')).not.toBeNull();
     expect(container.querySelector(".dir-tree-list")).not.toBeNull();
+  });
+
+  it("搜索会话里没有素材库：不出现“＋ 设为素材库”行", () => {
+    useCatalog.setState({ root: { generation: 2, kind: "search", path: "", name: "s", recursive: true, focus: null } });
+    try {
+      render(<Sidebar nodes={[]} total={0} />);
+      expect(screen.queryByRole("button", { name: t("sidebar.addLibrary") })).toBeNull();
+    } finally {
+      useCatalog.getState().reset();
+    }
   });
 
   it("隐藏目录树（treeVisible 为假）时整个侧栏不出现", () => {

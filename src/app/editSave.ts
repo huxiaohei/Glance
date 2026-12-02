@@ -3,6 +3,7 @@ import { t } from "../i18n";
 import { editSave } from "../ipc/api";
 import type { EditOpened, EditParams, FileId, OutFormat, SaveMode, SaveReport, SrcFormat } from "../ipc/types";
 import { tabAvailable } from "../lib/editAvailability";
+import { isSearchRoot } from "../lib/rootKind";
 import { useCatalog } from "../stores/catalog";
 import { currentParams, saveBlocked, useEditUi } from "../stores/editUi";
 import { topView, useNav } from "../stores/nav";
@@ -153,7 +154,8 @@ async function run(requested: SaveMode): Promise<void> {
   const actions: ToastAction[] = token !== null ? [{ label: t("fs.undo"), run: () => void undoToken(token) }] : [];
   showToast({ text: t("edit.toast.saved", { name: report.name }), ...(actions.length > 0 ? { actions } : {}) });
 
-  if (report.outside || singleSource() !== "folder" || report.id === srcId) return;
+  // 搜索会话：新文件不一定符合条件，不跟随
+  if (report.outside || singleSource() !== "folder" || report.id === srcId || isSearchRoot(useCatalog.getState().root)) return;
   followNewFile(report.id, srcId);
 }
 

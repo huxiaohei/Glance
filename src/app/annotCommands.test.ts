@@ -113,6 +113,17 @@ describe("annotCommands", () => {
     expect(toast.actions?.[0].label).toBe(t("annot.makeLibrary"));
   });
 
+  it("搜索会话里全部不在素材库：提示不带“设为素材库”", async () => {
+    useCatalog.setState({ root: { generation: 2, kind: "search", path: "", name: "s", recursive: true, focus: null } });
+    vi.mocked(annotRating).mockResolvedValue({ snapshot: null, done: 0, notInLibrary: 1, readOnly: 0, token: null });
+    useSelection.setState({ ids: new Set([2]), focus: 2, anchor: 2 });
+    run("annot.rate1");
+    await flush();
+    const toast = useToast.getState().current!;
+    expect(toast.text).toBe(t("annot.notLibrary"));
+    expect(toast.actions ?? []).toHaveLength(0);
+  });
+
   it("部分不在素材库：提示 N 张未改", async () => {
     vi.mocked(annotRating).mockResolvedValue({ snapshot: 1, done: 1, notInLibrary: 1, readOnly: 0, token: 5 });
     useSelection.setState({ ids: new Set([1, 2]), focus: 1, anchor: 1 });
