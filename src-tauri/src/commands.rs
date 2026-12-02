@@ -54,6 +54,8 @@ pub async fn open_path(
     let Some((generation, cancel)) = sessions.begin(seq) else {
         return Err(OpenError::Superseded);
     };
+    // 上一个目录会话已被取代：素材库线程不再把它的根当作正在看的目录。
+    app.state::<crate::library::Handle>().session_closed(generation);
     let focus = focus_file.as_deref().map(|file| registry.register(file).0);
     let info = RootInfo {
         generation,

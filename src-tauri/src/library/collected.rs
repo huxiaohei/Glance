@@ -1045,6 +1045,40 @@ mod tests {
         assert_eq!(w.inbox_unread(), 1);
     }
 
+    fn put_in_inbox(fx: &Fx, inbox: &Path, name: &str) {
+        fx.img(&format!("lib/收集箱/{name}"), name.as_bytes());
+        let item = enqueue(
+            fx,
+            &grouped(RecordKind::New, &inbox.join(name), "g", now_ms()),
+        );
+        fx.h.collected(vec![item], LIVE);
+        fx.h.flush(SEC2);
+    }
+
+    #[test]
+    fn inbox_counts_after_session_superseded() {
+        let fx = Fx::new();
+        let lib = fx.dir("lib");
+        fx.h.add(AddPath::Abs(lib.clone())).unwrap();
+        let inbox = lib.join("收集箱");
+        fx.h.session_opened(1, inbox.clone(), true, Vec::new());
+        fx.h.session_closed(2);
+        put_in_inbox(&fx, &inbox, "a.png");
+        assert_eq!(fx.h.inbox_unread(), 1);
+    }
+
+    #[test]
+    fn late_close_ignored() {
+        let fx = Fx::new();
+        let lib = fx.dir("lib");
+        fx.h.add(AddPath::Abs(lib.clone())).unwrap();
+        let inbox = lib.join("收集箱");
+        fx.h.session_opened(3, inbox.clone(), true, Vec::new());
+        fx.h.session_closed(2);
+        put_in_inbox(&fx, &inbox, "a.png");
+        assert_eq!(fx.h.inbox_unread(), 0);
+    }
+
     #[test]
     fn inbox_cleared_on_open_and_seen() {
         let fx = Fx::new();

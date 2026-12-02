@@ -75,6 +75,13 @@ impl Worker {
         });
     }
 
+    /// 新的打开已开始：记着的会话比它旧就作废（根不再算“正在看”）。
+    pub fn session_closed(&mut self, generation: u32) {
+        if self.session.as_ref().is_some_and(|(g, _)| *g < generation) {
+            self.session = None;
+        }
+    }
+
     /// 目录扫描完成后（设计 6.2）：记下会话 → `rootLibs` → 核对涉及的库 → 计数 → 全量 `annots`。
     /// 比当前会话旧的打开（迟到的）丢弃。
     pub fn session_opened(

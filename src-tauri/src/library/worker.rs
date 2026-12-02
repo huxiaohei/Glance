@@ -25,6 +25,7 @@ pub(super) enum Msg {
         recursive: bool,
         known: Vec<(u32, PathBuf)>,
     },
+    SessionClosed(u32),
     UndoAnnot(u64, Sender<Result<usize, ()>>),
     ReAdd(u64, Sender<bool>),
     Flush(Instant, Sender<()>),
@@ -191,6 +192,12 @@ impl Handle {
         });
     }
 
+    /// 代号早于 `generation` 的目录会话都已结束（又开始了新的打开）：线程里记着的会话代号更小就清掉，
+    /// 之后收到的图照常计入收集箱未读数。更晚的会话（迟到的通知）不受影响。不等回信。
+    pub fn session_closed(&self, generation: u32) {
+        self.send(Msg::SessionClosed(generation));
+    }
+
     /// 还原快照；返回还原的键数，快照已不在时 `Err(())`。
     #[allow(clippy::result_unit_err)] // 接口按计划定：调用方只关心成没成。
     pub fn undo_annot(&self, snapshot: u64) -> Result<usize, ()> {
@@ -354,6 +361,7 @@ fn handle(w: &mut super::state::Worker, msg: Msg) {
             recursive,
             known,
         } => w.session_opened(generation, root, recursive, known),
+        Msg::SessionClosed(generation) => w.session_closed(generation),
         Msg::UndoAnnot(n, r) => {
             let _ = r.send(w.undo_annot(n));
         }
