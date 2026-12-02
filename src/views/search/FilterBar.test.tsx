@@ -129,6 +129,19 @@ describe("保存为智能文件夹的可用性", () => {
     act(() => useLibrary.setState({ rootLibs: [{ id: 1, rel: "" }] }));
     expect(btn.disabled).toBe(false);
   });
+
+  it("带相似条件：保存与更新都置灰，提示不能保存相似条件", () => {
+    act(() => useLibrary.setState({ rootLibs: [{ id: 1, rel: "" }] }));
+    act(() => useSearch.getState().setEditingSmart(4));
+    render(<FilterBar />);
+    setQ({ similar: { id: 3, label: "a.png" } });
+    const btn = screen.getByRole("button", { name: t("filter.saveSmart") }) as HTMLButtonElement;
+    expect(btn.disabled).toBe(true);
+    expect(btn.title).toBe(t("filter.saveSmartSimilar"));
+    const upd = screen.getByRole("button", { name: t("filter.update") }) as HTMLButtonElement;
+    expect(upd.disabled).toBe(true);
+    expect(upd.title).toBe(t("filter.saveSmartSimilar"));
+  });
 });
 
 describe("弹层行为", () => {

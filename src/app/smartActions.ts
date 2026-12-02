@@ -15,12 +15,12 @@ function fail(err: unknown): void {
   showToast({ text: err === "badName" ? t("smart.badName") : t("smart.failed") });
 }
 
-/** 当前查询换成可保存的范围（文件夹范围换成 lib + dir）；不能保存返回 null。 */
+/** 当前查询换成可保存的范围（文件夹范围换成 lib + dir）；不能保存（含带相似条件）返回 null。 */
 function savableQuery(): SearchQuery | null {
   const q = useSearch.getState().query;
   const { rootLibs, libraries } = useLibrary.getState();
   const root = useCatalog.getState().root;
-  if (!canSaveSmart(q.scope, root, rootLibs)) return null;
+  if (!canSaveSmart(q, root, rootLibs)) return null;
   const scope = saveScope(q.scope, root, rootLibs, libraries);
   return scope ? { ...q, scope } : null;
 }
@@ -79,8 +79,12 @@ export async function deleteSmart(f: SmartFolder): Promise<void> {
   }
 }
 
-/** “编辑条件”：打开它并让筛选条露出来（点开就已记为正在编辑，筛选条出现“更新”）。 */
+/** “编辑条件”：打开它并让筛选条露出来（点开就已记为正在编辑，筛选条出现“更新”）。所在库已不在时只提示。 */
 export async function editSmart(f: SmartFolder): Promise<void> {
+  if (f.missing) {
+    showToast({ text: t("smart.missing") });
+    return;
+  }
   await openSmartFolder(f);
   useSearch.getState().openBar();
 }

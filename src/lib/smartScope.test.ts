@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import type { LibraryInfo, RootInfo, RootLib } from "../ipc/types";
-import { canSaveSmart, saveScope } from "./smartScope";
+import type { LibraryInfo, RootInfo, RootLib, SearchQuery, SearchScope } from "../ipc/types";
+import { canSaveSmart, saveBlock, saveScope } from "./smartScope";
 
 const root = (path: string, kind: RootInfo["kind"] = "folder"): RootInfo =>
   ({ generation: 1, kind, path, name: "x", recursive: true, focus: null }) as RootInfo;
@@ -31,11 +31,23 @@ describe("saveScope", () => {
   });
 });
 
+const q = (scope: SearchScope, over: Partial<SearchQuery> = {}): SearchQuery => ({ text: "", scope, ...over });
+
 describe("canSaveSmart", () => {
   it("没有素材库参与时不能；文件夹范围要根在库里；全部 / 库范围或搜索会话可以", () => {
-    expect(canSaveSmart({ kind: "folder" }, root("/p"), [])).toBe(false);
-    expect(canSaveSmart({ kind: "folder" }, root("/p"), inLib)).toBe(true);
-    expect(canSaveSmart({ kind: "folder" }, root("/p"), [{ id: 7, rel: "角色" }])).toBe(false);
-    expect(canSaveSmart({ kind: "all" }, root("", "search"), [])).toBe(true);
+    expect(canSaveSmart(q({ kind: "folder" }), root("/p"), [])).toBe(false);
+    expect(canSaveSmart(q({ kind: "folder" }), root("/p"), inLib)).toBe(true);
+    expect(canSaveSmart(q({ kind: "folder" }), root("/p"), [{ id: 7, rel: "角色" }])).toBe(false);
+    expect(canSaveSmart(q({ kind: "all" }), root("", "search"), [])).toBe(true);
+  });
+
+  it("带相似条件（图片编号或探针都只在这次运行有效）：不能保存，原因是 similar", () => {
+    const byId = q({ kind: "all" }, { similar: { id: 3, label: "a.png" } });
+    const byProbe = q({ kind: "all" }, { similar: { probe: 2, label: "" } });
+    expect(canSaveSmart(byId, root("", "search"), [])).toBe(false);
+    expect(canSaveSmart(byProbe, root("/p"), inLib)).toBe(false);
+    expect(saveBlock(byId, root("", "search"), [])).toBe("similar");
+    expect(saveBlock(q({ kind: "folder" }), root("/p"), [])).toBe("outside");
+    expect(saveBlock(q({ kind: "all" }), root("", "search"), [])).toBeNull();
   });
 });

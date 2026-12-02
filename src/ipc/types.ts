@@ -342,7 +342,8 @@ export interface Facets {
 }
 
 export interface IndexStatus { indexed: number; total: number; bytes: number; unwatched: number }
-export interface SmartFolder { id: number; name: string; query: SearchQuery }
+/** 后端按库的 uid 存盘、发来时已换成当次的 LibraryId；missing：范围里的库已不在清单里（编号为 0，结果为空）。 */
+export interface SmartFolder { id: number; name: string; query: SearchQuery; missing?: boolean }
 export interface SmartCount { id: number; count: number }
 
 /** `search` 事件（全局，不带 generation，sessionCounts 除外）。 */

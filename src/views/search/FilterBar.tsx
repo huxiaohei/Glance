@@ -18,7 +18,7 @@ import SizePopover from "./popovers/SizePopover";
 import TagsPopover from "./popovers/TagsPopover";
 import TimePopover from "./popovers/TimePopover";
 import { useHasLibrary } from "./popovers/cond";
-import { canSaveSmart } from "../../lib/smartScope";
+import { saveBlock } from "../../lib/smartScope";
 import { useCatalog } from "../../stores/catalog";
 import { useLibrary } from "../../stores/library";
 import "./filter.css";
@@ -64,7 +64,8 @@ export default function FilterBar({ onSaveSmart, onUpdateSmart }: Props) {
   const hasLib = useHasLibrary();
   const root = useCatalog((s) => s.root);
   const rootLibs = useLibrary((s) => s.rootLibs);
-  const canSave = canSaveSmart(query.scope, root, rootLibs);
+  const block = saveBlock(query, root, rootLibs);
+  const blockHint = block === "similar" ? t("filter.saveSmartSimilar") : block === "outside" ? t("filter.saveSmartOutside") : undefined;
   const open = useFilterUi((s) => s.open);
   const picking = useEyedropper((s) => s.active);
   const visible = barOpen || !isEmpty(query);
@@ -130,13 +131,15 @@ export default function FilterBar({ onSaveSmart, onUpdateSmart }: Props) {
         {picking && <span className="filter-note" role="status">{t("filter.color.eyedropperHint")}</span>}
         <button type="button" className="filter-link" onClick={() => void clearSearch()}>{t("filter.clear")}</button>
         {editingSmart !== null && (
-          <button type="button" className="filter-link" onClick={onUpdateSmart}>{t("filter.update")}</button>
+          <button type="button" className="filter-link" disabled={block !== null} title={blockHint} onClick={onUpdateSmart}>
+            {t("filter.update")}
+          </button>
         )}
         <button
           type="button"
           className="filter-link"
-          disabled={!canSave}
-          title={canSave ? undefined : t("filter.saveSmartOutside")}
+          disabled={block !== null}
+          title={blockHint}
           onClick={onSaveSmart}
         >
           {t("filter.saveSmart")}

@@ -22,6 +22,7 @@ import { useListView } from "../../stores/listView";
 import { useSearch } from "../../stores/search";
 import { useSmart } from "../../stores/smart";
 import { useTagManager } from "../../stores/tagManager";
+import { useToast } from "../../stores/toast";
 import Sidebar from "./Sidebar";
 
 const Q: SearchQuery = { text: "猫", scope: { kind: "all" } };
@@ -67,6 +68,17 @@ describe("侧栏的智能文件夹与标签两段", () => {
     expect(screen.getByRole("button", { name: /待整理/ }).querySelector(".dir-count")).toBeNull();
     fireEvent.click(row);
     expect(openSmartFolder).toHaveBeenCalledWith(expect.objectContaining({ id: 4, name: "封面候选" }));
+  });
+
+  it("所在素材库已不在清单里（missing）：置灰并有说明，点了不打开、只提示", () => {
+    act(() => useSmart.setState({ items: [{ id: 6, name: "旧库", query: { text: "", scope: { kind: "lib", id: 0 } }, missing: true }] }));
+    render(<Sidebar nodes={[]} total={0} />);
+    const row = screen.getByRole("button", { name: /旧库/ });
+    expect(row.className).toContain("smart-item-missing");
+    expect(row.title).toBe(t("smart.missing"));
+    fireEvent.click(row);
+    expect(openSmartFolder).not.toHaveBeenCalled();
+    expect(useToast.getState().current?.text).toBe(t("smart.missing"));
   });
 
   it("计数随 smartCounts 事件变化", () => {

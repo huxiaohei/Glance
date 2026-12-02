@@ -445,14 +445,22 @@ pub async fn index_rebuild(app: tauri::AppHandle) {
     let _ = tauri::async_runtime::spawn_blocking(move || app.state::<Handle>().rebuild()).await;
 }
 
-/// 在工作线程上跑智能文件夹清单的读写（会写配置文件）。
+/// 在工作线程上跑智能文件夹清单的读写（会写配置文件）。`f` 另收当次的素材库清单：
+/// 存盘时把库编号换成 `uid`、发回前端时换回编号。
 async fn smart_blocking<T: Send + 'static>(
     app: tauri::AppHandle,
-    f: impl FnOnce(&SmartStore) -> Result<T, String> + Send + 'static,
+    f: impl FnOnce(&SmartStore, &[crate::library::LibraryRoot]) -> Result<T, String> + Send + 'static,
 ) -> Result<T, String> {
-    tauri::async_runtime::spawn_blocking(move || f(&app.state::<Arc<SmartStore>>()))
-        .await
-        .map_err(|_| "failed".to_string())?
+    tauri::async_runtime::spawn_blocking(move || {
+        let libs = app.state::<crate::library::Handle>().session_libs();
+        f(&app.state::<Arc<SmartStore>>(), &libs)
+    })
+    .await
+    .map_err(|_| "failed".to_string())?
+}
+
+fn uid_ids(libs: &[crate::library::LibraryRoot]) -> HashMap<String, u32> {
+    libs.iter().map(|l| (l.uid.clone(), l.id.0)).collect()
 }
 
 /// 智能文件夹最近一次算出的计数；第一次算出之前为空（之后到的 `smartCounts` 事件会补上）。
@@ -461,38 +469,53 @@ pub async fn smart_counts(app: tauri::AppHandle) -> Vec<SmartCount> {
     app.state::<Handle>().smart_counts()
 }
 
+/// 范围里的库按 `uid` 换成当次的编号；库已不在清单里的 `missing` 为真。
 #[tauri::command]
 pub async fn smart_list(app: tauri::AppHandle) -> Result<Vec<SmartFolder>, String> {
-    smart_blocking(app, |s| Ok(s.list())).await
+    smart_blocking(app, |s, libs| {
+        let ids = uid_ids(libs);
+        Ok(s.list().iter().map(|f| f.to_wire(&ids)).collect())
+    })
+    .await
 }
 
-/// 名字 trim 后 1 到 64 字，否则 `Err("badName")`。
+/// 名字 trim 后 1 到 64 字，否则 `Err("badName")`；带相似条件或范围是“当前文件夹”的
+/// `Err("notSavable")`，范围里的库不在清单里 `Err("notFound")`（见 [`smart::to_saved`]）。
 #[tauri::command]
 pub async fn smart_save(
     name: String,
     query: SearchQuery,
     app: tauri::AppHandle,
 ) -> Result<SmartFolder, String> {
-    smart_blocking(app, move |s| s.add(&name, query)).await
+    smart_blocking(app, move |s, libs| {
+        let (scope, query) = smart::to_saved(query, &lib_uids(libs))?;
+        Ok(s.add(&name, scope, query)?.to_wire(&uid_ids(libs)))
+    })
+    .await
 }
 
+/// 拒绝的情形同 [`smart_save`]。
 #[tauri::command]
 pub async fn smart_update(
     id: u32,
     query: SearchQuery,
     app: tauri::AppHandle,
 ) -> Result<(), String> {
-    smart_blocking(app, move |s| s.update(id, query)).await
+    smart_blocking(app, move |s, libs| {
+        let (scope, query) = smart::to_saved(query, &lib_uids(libs))?;
+        s.update(id, scope, query)
+    })
+    .await
 }
 
 #[tauri::command]
 pub async fn smart_rename(id: u32, name: String, app: tauri::AppHandle) -> Result<(), String> {
-    smart_blocking(app, move |s| s.rename(id, &name)).await
+    smart_blocking(app, move |s, _| s.rename(id, &name)).await
 }
 
 #[tauri::command]
 pub async fn smart_delete(id: u32, app: tauri::AppHandle) -> Result<(), String> {
-    smart_blocking(app, move |s| s.delete(id)).await
+    smart_blocking(app, move |s, _| s.delete(id)).await
 }
 
 #[cfg(test)]

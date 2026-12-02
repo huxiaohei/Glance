@@ -63,6 +63,17 @@ describe("保存 / 更新", () => {
     expect(smartSave).not.toHaveBeenCalled();
   });
 
+  it("带相似条件：保存与更新都什么也不做", async () => {
+    act(() => {
+      useSearch.getState().setQuery({ text: "", scope: { kind: "all" }, similar: { id: 3, label: "a.png" } });
+      useSearch.getState().setEditingSmart(4);
+    });
+    await saveSmart();
+    await updateSmart();
+    expect(smartSave).not.toHaveBeenCalled();
+    expect(smartUpdate).not.toHaveBeenCalled();
+  });
+
   it("更新：用当前查询调 smartUpdate(editingSmart, …)", async () => {
     act(() => {
       useSearch.getState().setQuery({ text: "狗", scope: { kind: "all" } });
@@ -118,6 +129,13 @@ describe("打开", () => {
     await editSmart({ id: 4, name: "封面", query: Q });
     expect(openSmartFolder).toHaveBeenCalledWith(expect.objectContaining({ id: 4 }));
     expect(useSearch.getState().barOpen).toBe(true);
+  });
+
+  it("所在库已不在（missing）：编辑条件只提示，不打开", async () => {
+    const { editSmart } = await import("./smartActions");
+    await editSmart({ id: 4, name: "封面", query: Q, missing: true });
+    expect(openSmartFolder).not.toHaveBeenCalled();
+    expect(useToast.getState().current?.text).toBe(t("smart.missing"));
   });
 });
 

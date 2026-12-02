@@ -1,4 +1,4 @@
-import type { LibraryInfo, RootInfo, RootLib, SearchScope } from "../ipc/types";
+import type { LibraryInfo, RootInfo, RootLib, SearchQuery, SearchScope } from "../ipc/types";
 import { isSearchRoot } from "./rootKind";
 
 /** 路径统一成 `/` 分隔、去掉末尾分隔符，只用于判断前缀关系。 */
@@ -11,10 +11,19 @@ function rootInLibrary(rootLibs: RootLib[]): RootLib | undefined {
   return rootLibs.find((l) => l.rel === "");
 }
 
-/** “保存为智能文件夹”能不能用：涉及素材库，且范围是文件夹时根要在库里（设计 10.4 / 需求 7.2）。 */
-export function canSaveSmart(scope: SearchScope, root: RootInfo | null, rootLibs: RootLib[]): boolean {
-  if (!(rootLibs.length > 0 || isSearchRoot(root))) return false;
-  return scope.kind !== "folder" || !!rootInLibrary(rootLibs);
+/**
+ * “保存为智能文件夹”为什么不能用：`similar` 是带相似条件（参照图的编号或探针只在这次运行有效，存下来重启后会指向别的图）；
+ * `outside` 是没有素材库参与，或范围是文件夹而根不在库里（设计 10.4 / 需求 7.2）；能保存时 null。
+ */
+export function saveBlock(query: SearchQuery, root: RootInfo | null, rootLibs: RootLib[]): "similar" | "outside" | null {
+  if (query.similar) return "similar";
+  if (!(rootLibs.length > 0 || isSearchRoot(root))) return "outside";
+  return query.scope.kind !== "folder" || rootInLibrary(rootLibs) ? null : "outside";
+}
+
+/** “保存为智能文件夹”与“更新”能不能用（见 {@link saveBlock}）。 */
+export function canSaveSmart(query: SearchQuery, root: RootInfo | null, rootLibs: RootLib[]): boolean {
+  return saveBlock(query, root, rootLibs) === null;
 }
 
 /**

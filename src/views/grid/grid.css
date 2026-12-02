@@ -248,6 +248,8 @@
 .sidebar-libs { max-height: 40%; }
 .sidebar-smart, .sidebar-tags { max-height: 25%; }
 .tag-all .dir-name { color: var(--text-dim); }
+/* 所在素材库已不在清单里的智能文件夹 */
+.smart-item-missing .dir-name { color: var(--text-dim); opacity: 0.6; }
 .sidebar-title {
   flex: none;
   width: 100%;

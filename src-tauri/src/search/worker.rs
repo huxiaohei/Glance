@@ -14,7 +14,7 @@ use super::mirror::{AnnotLite, Mirror};
 use super::model::{Index, Rec, RootKind, Stage};
 use super::probe::{self, Facets};
 use super::query::{self, Clock, Hit, SIMILAR_LIMIT, SearchQuery, SimilarTarget};
-use super::smart::{self, SmartFolder};
+use super::smart::{self, SavedFolder, SmartFolder};
 use super::store;
 use super::watch::{self, LibWatch, Sinks, WatchMode};
 use crate::catalog::reconcile::FsHint;
@@ -168,7 +168,7 @@ enum Msg {
     Flush(Sender<()>),
     Rebuild,
     /// 智能文件夹的全量清单（变了就发 `SmartFolders` 并重算计数）。
-    SmartFolders(Vec<SmartFolder>),
+    SmartFolders(Vec<SavedFolder>),
     /// 前端最近一次给的时区偏移（分钟，当地比 UTC 快）。
     SmartTz(i32),
     /// 最近一次算出的计数（还没算过时为空）。
@@ -514,7 +514,7 @@ impl Handle {
 
     /// 清除并重建：删掉索引目录下的全部文件，各根从头建。
     /// 智能文件夹的全量清单；索引线程发 `SmartFolders` 并很快重算一次计数。
-    pub fn smart_folders(&self, items: Vec<SmartFolder>) {
+    pub fn smart_folders(&self, items: Vec<SavedFolder>) {
         self.send(Msg::SmartFolders(items));
     }
 
@@ -1029,14 +1029,17 @@ struct Indexer {
     renames: VecDeque<(u64, String, String, String)>,
     rename_seq: u64,
     /// 智能文件夹与它们的计数：清单、时区偏移、防抖时长、到点时刻、上一次发出去的计数、库编号与 `uid` 的对应。
-    smart: Vec<SmartFolder>,
+    smart: Vec<SavedFolder>,
+    /// 最近一次发给前端的清单（库编号按当次换好）：库清单变了、换出来不一样才重发。
+    smart_wire: Option<Vec<SmartFolder>>,
     smart_tz: i32,
     smart_delay: Duration,
     smart_at: Option<Instant>,
     smart_sent: Option<Vec<SmartCount>>,
     /// 最近一次算出的计数（`smart_counts` 命令读它；不受重发标记影响）。
     smart_last: Vec<SmartCount>,
-    lib_ids: HashMap<u32, String>,
+    /// 库 `uid` → 当次的库编号（`LibraryId.0`）：发给前端的智能文件夹按它换回编号。
+    lib_ids: HashMap<String, u32>,
 }
 
 impl Indexer {
@@ -1081,6 +1084,7 @@ impl Indexer {
             renames: VecDeque::new(),
             rename_seq: 0,
             smart: Vec::new(),
+            smart_wire: None,
             smart_tz: 0,
             smart_delay: smart::COUNT_DELAY,
             smart_at: None,
@@ -1132,10 +1136,11 @@ impl Indexer {
             }
             Msg::Rebuild => self.on_rebuild(),
             Msg::SmartFolders(items) => {
-                self.smart.clone_from(&items);
+                self.smart = items;
                 // 清单变了：下一次求值一定重发，晚挂上的前端也能补到。
                 self.smart_sent = None;
-                (self.emit)(SearchEvent::SmartFolders { items });
+                self.smart_wire = None;
+                self.emit_smart_folders();
                 // 清单变了：新文件夹的计数不必等防抖。
                 self.smart_at = Some(Instant::now());
             }
@@ -1245,18 +1250,14 @@ impl Indexer {
             .smart
             .iter()
             .map(|f| {
-                let scope = smart::resolve(&f.query.scope, &self.lib_ids, |u| self.lib_scope(u));
-                let count = if f.query.similar.is_some() {
-                    0
-                } else {
-                    let req = QueryReq {
-                        query: f.query.clone(),
-                        clock,
-                        scope,
-                        similar: None,
-                    };
-                    self.ranked(req, &mut QueryResp::default()).len() as u32
+                let scope = smart::resolve_saved(&f.scope, |u| self.lib_scope(u));
+                let req = QueryReq {
+                    query: f.query.clone(),
+                    clock,
+                    scope,
+                    similar: None,
                 };
+                let count = self.ranked(req, &mut QueryResp::default()).len() as u32;
                 SmartCount { id: f.id, count }
             })
             .collect();
@@ -1264,6 +1265,19 @@ impl Indexer {
         if self.smart_sent.as_ref() != Some(&counts) {
             self.smart_sent = Some(counts.clone());
             (self.emit)(SearchEvent::SmartCounts { items: counts });
+        }
+    }
+
+    /// 把智能文件夹清单按当次的库编号换好发给前端；与上次发的一样就不发。
+    fn emit_smart_folders(&mut self) {
+        let items: Vec<SmartFolder> = self
+            .smart
+            .iter()
+            .map(|f| f.to_wire(&self.lib_ids))
+            .collect();
+        if self.smart_wire.as_ref() != Some(&items) {
+            self.smart_wire = Some(items.clone());
+            (self.emit)(SearchEvent::SmartFolders { items });
         }
     }
 
@@ -1295,7 +1309,11 @@ impl Indexer {
     }
 
     fn on_libraries(&mut self, libs: Vec<LibRoot>) {
-        self.lib_ids = libs.iter().map(|l| (l.id, l.uid.clone())).collect();
+        self.lib_ids = libs.iter().map(|l| (l.uid.clone(), l.id)).collect();
+        // 库编号可能变了（移除后撤销会拿到新编号）：智能文件夹按 uid 重新换算后重发。
+        if !self.smart.is_empty() {
+            self.emit_smart_folders();
+        }
         // 库变了：嵌套库的排除范围可能跟着变，下一次查询重新核对；落进库里的懒建索引放掉。
         self.reconciled = None;
         let lib_roots: Vec<PathBuf> = libs.iter().map(|l| l.root.clone()).collect();
@@ -3795,16 +3813,13 @@ mod tests {
 
     // ---- 智能文件夹的计数（Task 19） ----
 
-    fn smart(id: u32, q: serde_json::Value) -> crate::search::smart::SmartFolder {
+    /// 存盘样子的智能文件夹：`q` 里的 `scope` 是 [`smart::SavedScope`]（库用 `libUid`）。
+    fn smart(id: u32, q: serde_json::Value) -> SavedFolder {
         let mut v = json!({"text": "", "scope": {"kind": "all"}});
         v.as_object_mut()
             .unwrap()
             .extend(q.as_object().unwrap().clone());
-        crate::search::smart::SmartFolder {
-            id,
-            name: format!("f{id}"),
-            query: serde_json::from_value(v).unwrap(),
-        }
+        serde_json::from_value(json!({"id": id, "name": format!("f{id}"), "query": v})).unwrap()
     }
 
     fn last_counts(ev: &Events) -> Vec<(u32, u32)> {
@@ -3831,9 +3846,9 @@ mod tests {
             smart(1, json!({"tags": {"none": true}})),
             smart(
                 2,
-                json!({"scope": {"kind": "lib", "id": 7, "dir": "sub"}, "tags": {"none": true}}),
+                json!({"scope": {"kind": "lib", "libUid": "L1", "dir": "sub"}, "tags": {"none": true}}),
             ),
-            smart(3, json!({"scope": {"kind": "lib", "id": 99}})),
+            smart(3, json!({"scope": {"kind": "lib", "libUid": "gone"}})),
         ]);
         h.libraries(k.libs(true));
         wait_built(&ev, 0, 2);
@@ -3859,6 +3874,59 @@ mod tests {
         wait("标注后减一", || {
             last_counts(&ev) == [(1, 2), (2, 2), (3, 0)]
         });
+    }
+
+    #[test]
+    fn smart_folders_are_sent_with_the_current_library_ids() {
+        let k = Kit::new();
+        let (h, ev) = k.start();
+        let wire = |ev: &Events| {
+            ev.lock()
+                .unwrap()
+                .iter()
+                .rev()
+                .find_map(|e| match e {
+                    SearchEvent::SmartFolders { items } => Some(
+                        items
+                            .iter()
+                            .map(|f| (f.id, f.query.scope.clone(), f.missing))
+                            .collect::<Vec<_>>(),
+                    ),
+                    _ => None,
+                })
+                .unwrap_or_default()
+        };
+        let lib = |id: u32| crate::search::query::Scope::Lib {
+            id: crate::library::model::LibraryId(id),
+            dir: Some("sub".into()),
+        };
+        h.smart_folders(vec![smart(
+            1,
+            json!({"scope": {"kind": "lib", "libUid": "L1", "dir": "sub"}}),
+        )]);
+        // 库清单还没到：不认识这个 uid，标为失效、编号为 0。
+        wait("失效", || wire(&ev) == [(1, lib(0), true)]);
+        h.libraries(k.libs(true));
+        wait("换成当次编号", || wire(&ev) == [(1, lib(7), false)]);
+        // 移除后撤销：同一个库拿到新编号，智能文件夹跟着换。
+        let mut libs = k.libs(true);
+        libs[0].id = 8;
+        h.libraries(libs);
+        wait("跟着新编号", || wire(&ev) == [(1, lib(8), false)]);
+        // 库清单没变：不重发。
+        let n = |ev: &Events| {
+            ev.lock()
+                .unwrap()
+                .iter()
+                .filter(|e| matches!(e, SearchEvent::SmartFolders { .. }))
+                .count()
+        };
+        let before = n(&ev);
+        let mut libs = k.libs(true);
+        libs[0].id = 8;
+        h.libraries(libs);
+        h.flush(Duration::from_secs(5));
+        assert_eq!(n(&ev), before);
     }
 
     #[test]
