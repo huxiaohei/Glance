@@ -13,6 +13,7 @@ pub struct AnnotLite {
     pub collected_ms: Option<i64>,
 }
 
+#[derive(Clone, Debug, PartialEq)]
 pub enum Mirror {
     /// 全量：库载入、合并、恢复、核对完成后。
     Lib {

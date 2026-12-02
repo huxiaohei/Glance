@@ -81,6 +81,7 @@ impl Handle {
         undo: UndoLog,
         session: Arc<SessionStore>,
         started_ms: i64,
+        search: Option<crate::search::Handle>,
     ) -> Handle {
         let (tx, rx) = mpsc::channel();
         let spawned = std::thread::Builder::new()
@@ -97,6 +98,7 @@ impl Handle {
                 w.undo = undo;
                 w.session_store = session;
                 w.started_ms = started_ms;
+                w.search = search;
                 run(w, rx);
             });
         if spawned.is_err() {
@@ -439,6 +441,9 @@ pub(crate) mod testkit {
         /// 本次启动的时刻（交给工作线程）。
         pub started_ms: i64,
         pub h: Handle,
+        /// 只记录的索引线程入口：看素材库线程发给它的镜像与清单。
+        pub search: crate::search::Handle,
+        pub captured: crate::search::worker::Captured,
     }
 
     impl Fx {
@@ -454,6 +459,7 @@ pub(crate) mod testkit {
             let events = Arc::new(Mutex::new(Vec::new()));
             let undo = UndoLog::default();
             let session = Arc::new(SessionStore::load(&base.join("config")));
+            let (search, captured) = crate::search::Handle::capture();
             let mut fx = Fx {
                 _tmp: tmp,
                 base,
@@ -466,6 +472,8 @@ pub(crate) mod testkit {
                     .unwrap()
                     .as_millis() as i64,
                 h: Handle::recording().0,
+                search,
+                captured,
             };
             fx.h = fx.start(zh);
             fx
@@ -483,6 +491,7 @@ pub(crate) mod testkit {
                 self.undo.clone(),
                 self.session.clone(),
                 self.started_ms,
+                Some(self.search.clone()),
             )
         }
 
@@ -1668,5 +1677,140 @@ mod tests {
         }]);
         let b = fx.registry.register(&lib.join("b.png"));
         assert_eq!(fx.tags_of(b), vec!["x"]);
+    }
+
+    // ---------- 镜像：素材库线程发给索引线程的内容 ----------
+
+    use crate::search::mirror::Mirror;
+
+    /// 先 `get` 一次让工作线程把之前的消息都处理完，再取走记录。
+    fn sent_mirrors(fx: &Fx) -> Vec<Mirror> {
+        fx.h.list();
+        fx.captured.mirrors()
+    }
+
+    #[test]
+    fn mirror_add_tag_sends_delta_with_new_tag() {
+        let fx = Fx::new();
+        let lib = fx.dir("lib");
+        let id = fx.img("lib/a.png", b"a");
+        fx.h.add(AddPath::Abs(lib)).unwrap();
+        fx.tag(&[id], &["角色"]);
+        let ms = sent_mirrors(&fx);
+        let hit = ms.iter().any(|m| {
+            matches!(m, Mirror::Delta { upserts, removes, .. }
+                if removes.is_empty()
+                    && upserts.iter().any(|(k, a)| k == "a.png" && a.tags == vec!["角色".to_string()]))
+        });
+        assert!(hit, "{ms:?}");
+    }
+
+    #[test]
+    fn mirror_loaded_library_sends_full_lib() {
+        let fx = Fx::new();
+        let lib = fx.dir("lib");
+        let id = fx.img("lib/a.png", b"a");
+        fx.h.add(AddPath::Abs(lib.clone())).unwrap();
+        fx.tag(&[id], &["x"]);
+        let mut fx = fx;
+        fx.restart();
+        let ms = sent_mirrors(&fx);
+        let last_lib = ms.iter().rev().find_map(|m| match m {
+            Mirror::Lib { items, root, .. } => Some((items.clone(), root.clone())),
+            _ => None,
+        });
+        let (items, root) = last_lib.expect("全量镜像");
+        assert_eq!(root, lib);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].0, "a.png");
+        assert_eq!(items[0].1.tags, vec!["x".to_string()]);
+    }
+
+    #[test]
+    fn mirror_follow_move_removes_old_key_and_adds_new() {
+        let fx = Fx::new();
+        let lib = fx.dir("lib");
+        let a = fx.img("lib/a.png", b"a");
+        fx.h.add(AddPath::Abs(lib.clone())).unwrap();
+        fx.tag(&[a], &["x"]);
+        fs::rename(lib.join("a.png"), lib.join("b.png")).unwrap();
+        fx.h.notify(vec![Change::Moved {
+            from: lib.join("a.png"),
+            to: lib.join("b.png"),
+        }]);
+        let ms = sent_mirrors(&fx);
+        let (mut removed_old, mut added_new) = (false, false);
+        for m in &ms {
+            if let Mirror::Delta {
+                upserts, removes, ..
+            } = m
+            {
+                removed_old |= removes.iter().any(|k| k == "a.png");
+                added_new |= upserts
+                    .iter()
+                    .any(|(k, a)| k == "b.png" && a.tags == vec!["x".to_string()]);
+            }
+        }
+        assert!(removed_old && added_new, "{ms:?}");
+    }
+
+    #[test]
+    fn mirror_clearing_a_tag_removes_the_key() {
+        let fx = Fx::new();
+        let lib = fx.dir("lib");
+        let id = fx.img("lib/a.png", b"a");
+        fx.h.add(AddPath::Abs(lib)).unwrap();
+        fx.tag(&[id], &["x"]);
+        fx.h.edit(
+            vec![id],
+            EditOp::Tags {
+                add: vec![],
+                remove: vec!["x".into()],
+            },
+        );
+        let ms = sent_mirrors(&fx);
+        let last = ms.iter().rev().find_map(|m| match m {
+            Mirror::Delta { removes, .. } if !removes.is_empty() => Some(removes.clone()),
+            _ => None,
+        });
+        assert_eq!(last, Some(vec!["a.png".to_string()]), "{ms:?}");
+    }
+
+    #[test]
+    fn mirror_remove_library_sends_gone_and_drops_it_from_list() {
+        let fx = Fx::new();
+        let lib = fx.dir("lib");
+        let info = fx.h.add(AddPath::Abs(lib)).unwrap();
+        let uid = fx.captured.libraries().last().unwrap()[0].uid.clone();
+        fx.h.remove(LibraryId(info.id)).unwrap();
+        let sent = {
+            fx.h.list();
+            fx.captured.sent()
+        };
+        let gone = sent
+            .iter()
+            .position(|s| {
+                *s == crate::search::worker::Sent::Mirror(Mirror::LibGone { uid: uid.clone() })
+            })
+            .expect("LibGone");
+        let empty = sent
+            .iter()
+            .rposition(|s| matches!(s, crate::search::worker::Sent::Libraries(l) if l.is_empty()))
+            .expect("清单里不再有它");
+        let _ = (empty, gone); // 两者顺序不限，索引线程都能处理
+    }
+
+    #[test]
+    fn mirror_offline_library_is_listed_as_offline() {
+        let fx = Fx::new();
+        let lib = fx.dir("lib");
+        fx.h.add(AddPath::Abs(lib.clone())).unwrap();
+        assert!(fx.captured.libraries().last().unwrap()[0].online);
+        fs::rename(&lib, fx.base.join("away")).unwrap();
+        fx.h.poke();
+        fx.h.list();
+        let last = fx.captured.libraries().pop().unwrap();
+        assert_eq!(last.len(), 1);
+        assert!(!last[0].online);
     }
 }

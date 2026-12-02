@@ -110,6 +110,7 @@ pub fn run() {
                 }),
             );
             search.set_output_dir(state::settings::batch_dir_name(&settings_now));
+            let library_search = search.clone();
             app.manage(search);
             let library = library::Handle::start(
                 config_dir.clone(),
@@ -123,6 +124,7 @@ pub fn run() {
                 undo,
                 session_store.clone(),
                 started_ms,
+                Some(library_search),
             );
             // 浏览器本机通道的登记：后台线程里检查、缺了就补，失败静默。
             if let (Ok(home), Ok(exe)) = (app.path().home_dir(), std::env::current_exe()) {

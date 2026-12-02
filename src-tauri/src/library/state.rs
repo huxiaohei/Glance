@@ -10,6 +10,8 @@ use super::store::{self, Doc, FileStamp, Loaded};
 use super::types::*;
 use crate::catalog::registry::{FileId, Registry};
 use crate::fileops::undo::UndoLog;
+use crate::search::mirror::{AnnotLite, Mirror};
+use crate::search::worker::LibRoot;
 use crate::state::session::SessionStore;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -118,6 +120,23 @@ pub struct Worker {
     pub(super) undo_recorded: HashSet<PathBuf>,
     /// 待删的 `new` 记录文件 → 它的图片路径；删掉记录时才算进收集箱计数。
     pub(super) pending_new: HashMap<PathBuf, PathBuf>,
+    /// 搜索索引线程的入口：标注镜像与库清单发给它（没有时不发）。
+    pub(super) search: Option<crate::search::Handle>,
+    /// 上一次发给索引线程的库清单：没变就不重复发。
+    pub(super) sent_libs: Option<Vec<LibRoot>>,
+}
+
+/// 搜索用到的标注字段。
+fn lite(r: &Record) -> AnnotLite {
+    AnnotLite {
+        tags: r.tags.clone(),
+        rating: r.rating,
+        note: r.note.clone(),
+        source_title: r.source.as_ref().map(|s| s.title.clone()),
+        source_page: r.source.as_ref().map(|s| s.page.clone()),
+        source_image: r.source.as_ref().map(|s| s.image.clone()),
+        collected_ms: r.source.as_ref().map(|s| s.collected_ms),
+    }
 }
 
 pub(super) fn now_ms() -> i64 {
@@ -221,6 +240,8 @@ impl Worker {
             started_ms: i64::MAX,
             undo_recorded: HashSet::new(),
             pending_new: HashMap::new(),
+            search: None,
+            sent_libs: None,
         }
     }
 
@@ -267,9 +288,71 @@ impl Worker {
         (0..self.libs.len()).map(|i| self.info(i)).collect()
     }
 
-    pub(super) fn emit_libraries(&self) {
+    pub(super) fn emit_libraries(&mut self) {
         self.emit(LibraryEvent::Libraries {
             items: self.infos(),
+        });
+        self.send_lib_roots();
+    }
+
+    /// 全量的库清单发给索引线程（离线的 `online: false`）；与上次相同就不发。
+    fn send_lib_roots(&mut self) {
+        let Some(search) = &self.search else { return };
+        let roots: Vec<LibRoot> = (0..self.libs.len())
+            .map(|i| LibRoot {
+                uid: self.meta[i].uid.clone(),
+                root: self.libs[i].root.clone(),
+                online: self.meta[i].state != LibState::Offline,
+            })
+            .collect();
+        if self.sent_libs.as_ref() == Some(&roots) {
+            return;
+        }
+        self.sent_libs = Some(roots.clone());
+        search.libraries(roots);
+    }
+
+    /// 这些键现在的内容作为增量发给索引线程：活记录是 upsert，其余（含离开项）是 remove。
+    pub(super) fn mirror_keys(&self, keys: &[(LibraryId, String)]) {
+        let Some(search) = &self.search else { return };
+        type Part = (usize, Vec<(String, AnnotLite)>, Vec<String>);
+        let mut by_lib: Vec<Part> = Vec::new();
+        for (id, key) in keys {
+            let Some(i) = self.idx(*id) else { continue };
+            let n = match by_lib.iter().position(|(l, _, _)| *l == i) {
+                Some(n) => n,
+                None => {
+                    by_lib.push((i, Vec::new(), Vec::new()));
+                    by_lib.len() - 1
+                }
+            };
+            match self.libs[i].items.get(key).filter(|r| r.is_live()) {
+                Some(r) => by_lib[n].1.push((key.clone(), lite(r))),
+                None => by_lib[n].2.push(key.clone()),
+            }
+        }
+        for (i, upserts, removes) in by_lib {
+            search.mirror(Mirror::Delta {
+                uid: self.meta[i].uid.clone(),
+                upserts,
+                removes,
+            });
+        }
+    }
+
+    /// 一个库的全部活记录，整份发给索引线程。
+    pub(super) fn mirror_lib(&self, i: usize) {
+        let Some(search) = &self.search else { return };
+        let items = self.libs[i]
+            .items
+            .iter()
+            .filter(|(_, r)| r.is_live())
+            .map(|(k, r)| (k.clone(), lite(r)))
+            .collect();
+        search.mirror(Mirror::Lib {
+            uid: self.meta[i].uid.clone(),
+            root: self.libs[i].root.clone(),
+            items,
         });
     }
 
@@ -314,6 +397,7 @@ impl Worker {
             }
         }
         self.queue_fps(keys);
+        self.mirror_keys(keys);
         self.emit_annots(keys);
         if tags {
             self.emit(LibraryEvent::Tags);
@@ -544,6 +628,7 @@ impl Worker {
             self.merge_conflicts(i);
             self.check_lib(i);
         }
+        self.mirror_lib(i);
     }
 
     /// 合并 `.glance` 里的网盘冲突副本，改名为 `merged-…` 留着。
@@ -643,6 +728,7 @@ impl Worker {
                     let before = self.libs[i].items.clone();
                     self.libs[i].items = store::merge(&before, &doc.items);
                     let keys = diff_keys(self.libs[i].id, &before, &self.libs[i].items);
+                    self.mirror_keys(&keys);
                     self.emit_annots(&keys);
                     if !keys.is_empty() {
                         self.emit(LibraryEvent::Tags);
@@ -652,6 +738,7 @@ impl Worker {
                     // 已知限制：写盘前别的机器先写出了更新的格式，这里未写出的改动只能丢掉，
                     // 不能把新格式的字段写丢（记在后续事项）。
                     self.libs[i].items = doc.items;
+                    self.mirror_lib(i);
                     self.set_state(i, LibState::ReadOnly);
                     self.meta[i].dirty = false;
                     self.release_collected(i);
@@ -759,6 +846,7 @@ impl Worker {
             Loaded::ReadOnly(doc, st) => {
                 // 已知限制：同上，内存里还没写出的改动随之作废。
                 self.libs[i].items = doc.items;
+                self.mirror_lib(i);
                 self.meta[i].stamp = Some(st);
                 self.set_state(i, LibState::ReadOnly);
                 self.release_collected(i);
@@ -775,6 +863,7 @@ impl Worker {
         self.libs[i].items = merged;
         self.meta[i].stamp = cur;
         let keys = diff_keys(self.libs[i].id, &before, &self.libs[i].items);
+        self.mirror_keys(&keys);
         self.emit_annots(&keys);
         if !keys.is_empty() {
             self.emit(LibraryEvent::Tags);

@@ -6,6 +6,7 @@ use super::paths::{self, LibError};
 use super::state::{GLANCE_DIR, LibState, Removed, SNAPSHOTS, Snap, Worker, key_path};
 use super::store::{self, Doc, Loaded};
 use super::types::*;
+use crate::search::mirror::Mirror;
 use std::path::PathBuf;
 
 impl Worker {
@@ -203,6 +204,7 @@ impl Worker {
             uid: self.meta[i].uid.clone(),
             count: self.meta[i].count,
         };
+        let entry_uid = entry.uid.clone();
         let was_default = self.list.default.as_deref() == Some(entry.uid.as_str());
         let unread = self.inbox_unread();
         self.libs.remove(i);
@@ -216,7 +218,11 @@ impl Worker {
         }
         self.save_list();
         let n = self.push_snap(Vec::new(), Some(Removed { entry, was_default }));
+        let gone_uid = entry_uid;
         self.emit_libraries();
+        if let Some(search) = &self.search {
+            search.mirror(Mirror::LibGone { uid: gone_uid });
+        }
         self.emit_root_libs();
         self.emit_cleared_paths(&paths);
         if !live.is_empty() {

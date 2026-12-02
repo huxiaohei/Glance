@@ -53,6 +53,7 @@ impl World {
             undo.clone(),
             Arc::new(SessionStore::memory()),
             0,
+            None,
         );
         library.add(AddPath::Abs(lib.clone())).unwrap();
         World {

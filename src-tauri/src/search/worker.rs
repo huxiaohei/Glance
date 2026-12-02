@@ -10,6 +10,7 @@
 
 use super::build::{self, FeatOut, Gone, Job, JobOut, MetaOut};
 use super::events::{IndexStatus, SearchEvent};
+use super::mirror::{AnnotLite, Mirror};
 use super::model::{Index, Rec, RootKind, Stage};
 use super::query::{self, Clock, Hit, SIMILAR_LIMIT, SearchQuery, SimilarTarget};
 use super::store;
@@ -20,7 +21,7 @@ use crate::library::paths;
 use crate::state::settings::DEFAULT_BATCH_DIR;
 use crate::thumbs::ThumbCache;
 use std::cmp::Ordering;
-use std::collections::{BTreeSet, HashSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::AtomicBool;
@@ -84,6 +85,7 @@ pub(crate) struct Runner {
 
 enum Msg {
     Libraries(Vec<LibRoot>),
+    Mirror(Mirror),
     Focus(Vec<PathBuf>),
     OutputDir(String),
     Flush(Sender<()>),
@@ -257,6 +259,33 @@ impl Handle {
         self.send(Msg::Libraries(libs));
     }
 
+    /// 素材库工作线程交来的标注镜像（全量、增量、库移除）。不等回信。
+    pub fn mirror(&self, m: Mirror) {
+        self.send(Msg::Mirror(m));
+    }
+
+    /// 测试用：不起线程，只把收到的消息留在返回的 [`Captured`] 里，供别的模块检查发出了什么。
+    #[cfg(test)]
+    pub(crate) fn capture() -> (Handle, Captured) {
+        let (tx, rx) = mpsc::channel();
+        // 收尾用的通道是死的：`Life` 放手时不会等一个没人处理的退出确认。
+        let (dead, _) = mpsc::channel();
+        let h = Handle {
+            tx,
+            _life: Arc::new(Life {
+                tx: dead,
+                _keep: None,
+            }),
+        };
+        (
+            h,
+            Captured {
+                rx: Mutex::new(rx),
+                seen: Mutex::default(),
+            },
+        )
+    }
+
     /// 这些目录所在（或其下）的根的文件排到两段队列各自的前面。
     pub fn focus(&self, roots: Vec<PathBuf>) {
         self.send(Msg::Focus(roots));
@@ -291,6 +320,57 @@ impl Handle {
     /// 素材库的查询范围：`None` 为全部素材库（含离线的，查询时计入 `offline`），否则为这些 `uid`。
     pub fn libs_scope(&self, uids: Option<Vec<String>>) -> ResolvedScope {
         self.ask(|r| Msg::LibScope(uids, r), ResolvedScope::default())
+    }
+}
+
+/// [`Handle::capture`] 收到的、与素材库有关的消息。
+#[cfg(test)]
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Sent {
+    Mirror(Mirror),
+    Libraries(Vec<LibRoot>),
+}
+
+#[cfg(test)]
+pub(crate) struct Captured {
+    rx: Mutex<Receiver<Msg>>,
+    seen: Mutex<Vec<Sent>>,
+}
+
+#[cfg(test)]
+impl Captured {
+    /// 至今收到的全部（按到达顺序，反复调用累加）。
+    pub fn sent(&self) -> Vec<Sent> {
+        let rx = self.rx.lock().unwrap();
+        let mut seen = self.seen.lock().unwrap();
+        while let Ok(m) = rx.try_recv() {
+            match m {
+                Msg::Mirror(m) => seen.push(Sent::Mirror(m)),
+                Msg::Libraries(l) => seen.push(Sent::Libraries(l)),
+                _ => {}
+            }
+        }
+        seen.clone()
+    }
+
+    pub fn mirrors(&self) -> Vec<Mirror> {
+        self.sent()
+            .into_iter()
+            .filter_map(|s| match s {
+                Sent::Mirror(m) => Some(m),
+                Sent::Libraries(_) => None,
+            })
+            .collect()
+    }
+
+    pub fn libraries(&self) -> Vec<Vec<LibRoot>> {
+        self.sent()
+            .into_iter()
+            .filter_map(|s| match s {
+                Sent::Libraries(l) => Some(l),
+                Sent::Mirror(_) => None,
+            })
+            .collect()
     }
 }
 
@@ -577,6 +657,8 @@ struct Indexer {
     save_delay: Duration,
     /// 根的序号就是下标，拿掉的根留空位，序号不复用。
     roots: Vec<Option<Root>>,
+    /// 库还没进清单时先到的镜像（按 uid）：清单到了再应用，清单里没有的丢掉。
+    pending: HashMap<String, Vec<Mirror>>,
     focus: Vec<PathBuf>,
     out_dir: String,
     /// 每次重建加一，之前派出的任务与列目录的结果作废。
@@ -612,6 +694,7 @@ impl Indexer {
             workers,
             save_delay,
             roots: Vec::new(),
+            pending: HashMap::new(),
             focus: Vec::new(),
             out_dir: DEFAULT_BATCH_DIR.to_string(),
             epoch: 0,
@@ -659,6 +742,7 @@ impl Indexer {
     fn handle(&mut self, msg: Msg) {
         match msg {
             Msg::Libraries(libs) => self.on_libraries(libs),
+            Msg::Mirror(m) => self.on_mirror(m),
             Msg::Focus(f) => self.focus = f,
             Msg::OutputDir(n) => self.out_dir = n,
             Msg::Flush(r) => {
@@ -710,6 +794,8 @@ impl Indexer {
     }
 
     fn on_libraries(&mut self, libs: Vec<LibRoot>) {
+        self.pending
+            .retain(|uid, _| libs.iter().any(|l| &l.uid == uid));
         for slot in 0..self.roots.len() {
             let gone = self.root(slot).is_some_and(|r| match &r.ix.kind {
                 RootKind::Lib { uid } => !libs.iter().any(|l| &l.uid == uid),
@@ -750,14 +836,105 @@ impl Indexer {
                     let kind = RootKind::Lib { uid: lib.uid };
                     let ix = store::load(&self.dir, &kind, &lib.root)
                         .unwrap_or_else(|| Index::new(lib.root.clone(), kind));
+                    let uid = match &ix.kind {
+                        RootKind::Lib { uid } => uid.clone(),
+                        RootKind::Dir => String::new(),
+                    };
                     self.roots.push(Some(Root::new(ix, lib.online)));
                     let slot = self.roots.len() - 1;
                     self.mark_changed(slot);
+                    for m in self.pending.remove(&uid).unwrap_or_default() {
+                        self.on_mirror(m);
+                    }
                     if lib.online {
                         self.scan(slot);
                     }
                 }
             }
+        }
+    }
+
+    /// 标注镜像：只经 `Index::set_annot` / `clear_annot` 写，检索文本才跟着变。
+    fn on_mirror(&mut self, m: Mirror) {
+        match m {
+            Mirror::Lib { ref uid, .. } | Mirror::Delta { ref uid, .. } => {
+                let Some(slot) = self.lib_slot(uid) else {
+                    let uid = uid.clone();
+                    // 全量盖过之前攒下的一切；增量接在后面。
+                    let q = self.pending.entry(uid).or_default();
+                    if matches!(m, Mirror::Lib { .. }) {
+                        q.clear();
+                    }
+                    q.push(m);
+                    return;
+                };
+                match m {
+                    Mirror::Lib { items, .. } => self.apply_lib(slot, items),
+                    Mirror::Delta {
+                        upserts, removes, ..
+                    } => self.apply_delta(slot, upserts, removes),
+                    Mirror::LibGone { .. } => {}
+                }
+            }
+            Mirror::LibGone { uid } => {
+                self.pending.remove(&uid);
+                if let Some(slot) = self.lib_slot(&uid) {
+                    self.roots[slot] = None;
+                    self.mark_changed(slot);
+                    self.progress_due = true;
+                }
+                store::remove(&self.dir, &RootKind::Lib { uid }, Path::new(""));
+            }
+        }
+    }
+
+    /// 全量替换：不在里面的旧项清掉，其余按需写入。
+    fn apply_lib(&mut self, slot: usize, items: Vec<(String, AnnotLite)>) {
+        let Some(r) = self.root_mut(slot) else { return };
+        let keep: HashSet<&str> = items.iter().map(|(k, _)| k.as_str()).collect();
+        let stale: Vec<String> =
+            r.ix.annots
+                .keys()
+                .filter(|k| !keep.contains(k.as_str()))
+                .cloned()
+                .collect();
+        let mut changed = !stale.is_empty();
+        for k in stale {
+            r.ix.clear_annot(&k);
+        }
+        for (k, a) in items {
+            if r.ix.annots.get(&k) != Some(&a) {
+                r.ix.set_annot(&k, a);
+                changed = true;
+            }
+        }
+        if changed {
+            self.mark_changed(slot);
+        }
+    }
+
+    fn apply_delta(
+        &mut self,
+        slot: usize,
+        upserts: Vec<(String, AnnotLite)>,
+        removes: Vec<String>,
+    ) {
+        let Some(r) = self.root_mut(slot) else { return };
+        let mut changed = false;
+        for k in removes {
+            if r.ix.annots.contains_key(&k) {
+                r.ix.clear_annot(&k);
+                changed = true;
+            }
+        }
+        for (k, a) in upserts {
+            if r.ix.annots.get(&k) != Some(&a) {
+                r.ix.set_annot(&k, a);
+                changed = true;
+            }
+        }
+        if changed {
+            self.mark_changed(slot);
         }
     }
 
@@ -1654,5 +1831,130 @@ mod tests {
         );
         let m = merge_ranked(vec![a, b], cmp, Some(3));
         assert_eq!(m.len(), 3);
+    }
+
+    // ---------- 标注镜像 ----------
+
+    use crate::search::mirror::{AnnotLite, Mirror};
+
+    fn tagged(t: &str) -> AnnotLite {
+        AnnotLite {
+            tags: vec![t.to_string()],
+            ..Default::default()
+        }
+    }
+
+    fn hit_names(h: &Handle, k: &Kit, text: &str) -> Vec<String> {
+        let mut v: Vec<String> = h
+            .query(req(h, json!({ "text": text })))
+            .hits
+            .iter()
+            .map(|(id, _)| {
+                k.registry
+                    .path(*id)
+                    .unwrap()
+                    .file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        v.sort();
+        v
+    }
+
+    #[test]
+    fn mirror_delta_makes_tag_searchable_and_remove_undoes_it() {
+        let k = Kit::new();
+        two(&k);
+        let (h, ev) = k.start();
+        h.libraries(k.libs(true));
+        wait_built(&ev, 0, 2);
+        h.mirror(Mirror::Delta {
+            uid: "L1".into(),
+            upserts: vec![("a_red.png".into(), tagged("角色设定"))],
+            removes: vec![],
+        });
+        assert_eq!(hit_names(&h, &k, "角色设定"), vec!["a_red.png"]);
+        h.mirror(Mirror::Delta {
+            uid: "L1".into(),
+            upserts: vec![],
+            removes: vec!["a_red.png".into()],
+        });
+        assert!(hit_names(&h, &k, "角色设定").is_empty());
+        wait("Changed", || {
+            ev.lock()
+                .unwrap()
+                .iter()
+                .any(|e| matches!(e, SearchEvent::Changed { .. }))
+        });
+    }
+
+    #[test]
+    fn mirror_lib_replaces_everything() {
+        let k = Kit::new();
+        two(&k);
+        let (h, ev) = k.start();
+        h.libraries(k.libs(true));
+        wait_built(&ev, 0, 2);
+        h.mirror(Mirror::Delta {
+            uid: "L1".into(),
+            upserts: vec![("a_red.png".into(), tagged("旧标"))],
+            removes: vec![],
+        });
+        h.mirror(Mirror::Lib {
+            uid: "L1".into(),
+            root: k.lib.path().to_path_buf(),
+            items: vec![("sub/b_blue.png".into(), tagged("新标"))],
+        });
+        assert!(hit_names(&h, &k, "旧标").is_empty());
+        assert_eq!(hit_names(&h, &k, "新标"), vec!["b_blue.png"]);
+    }
+
+    #[test]
+    fn mirror_before_library_list_is_applied_when_list_arrives() {
+        let k = Kit::new();
+        two(&k);
+        let (h, ev) = k.start();
+        h.mirror(Mirror::Lib {
+            uid: "L1".into(),
+            root: k.lib.path().to_path_buf(),
+            items: vec![("a_red.png".into(), tagged("先到"))],
+        });
+        h.libraries(k.libs(true));
+        wait_built(&ev, 0, 2);
+        assert_eq!(hit_names(&h, &k, "先到"), vec!["a_red.png"]);
+    }
+
+    #[test]
+    fn mirror_of_offline_library_is_not_in_results() {
+        let k = Kit::new();
+        two(&k);
+        let (h, _ev) = k.start();
+        h.libraries(k.libs(false));
+        h.mirror(Mirror::Delta {
+            uid: "L1".into(),
+            upserts: vec![("a_red.png".into(), tagged("离线标"))],
+            removes: vec![],
+        });
+        let r = h.query(req(&h, json!({"text": "离线标"})));
+        assert!(r.hits.is_empty());
+        assert_eq!(r.offline, 1);
+    }
+
+    #[test]
+    fn mirror_lib_gone_deletes_index_files() {
+        let k = Kit::new();
+        two(&k);
+        let (h, ev) = k.start();
+        h.libraries(k.libs(true));
+        wait_built(&ev, 0, 2);
+        h.flush(Duration::from_secs(5));
+        assert!(k.glix().exists());
+        h.libraries(Vec::new());
+        h.mirror(Mirror::LibGone { uid: "L1".into() });
+        h.status();
+        assert!(!k.glix().exists());
+        assert!(!k.glix().with_extension("glpt").exists());
     }
 }
