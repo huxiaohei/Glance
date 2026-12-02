@@ -1,6 +1,8 @@
 import { Fragment, useEffect, useState } from "react";
 import { registerAppCommands } from "./app/appCommands";
 import { registerAnnotCommands } from "./app/annotCommands";
+import { registerSearchCommands } from "./app/searchCommands";
+import { useSearchDropOver } from "./app/searchDrop";
 import { registerBasketCommands } from "./app/basketCommands";
 import { registerFileCommands } from "./app/fileCommands";
 import { subscribeThumbs } from "./app/openFolder";
@@ -40,6 +42,8 @@ export default function App() {
   const inCompare = useNav((s) => s.stack.some((v) => v.kind === "compare"));
   const language = useSettings((s) => s.settings.language);
   const dragging = useFolderDrop();
+  // 悬停在搜索框上时只给搜索框描边，不画整窗描边
+  const overSearch = useSearchDropOver((s) => s.over);
   const [lab, setLab] = useState(false);
   useKeyboard();
 
@@ -53,6 +57,7 @@ export default function App() {
     const offCompare = registerCompareCommands();
     const offEdit = registerEditCommands();
     const offAnnot = registerAnnotCommands();
+    const offSearchCmds = registerSearchCommands();
     // 最近目录：启动时读取一次，并开始汇报浏览状态
     const stopRecents = startRecentsSync();
     void loadRecents();
@@ -76,6 +81,7 @@ export default function App() {
       stopUpdateCheck();
       stopOpenRequests();
       stopRecents();
+      offSearchCmds();
       offAnnot();
       offEdit();
       offCompare();
@@ -103,7 +109,7 @@ export default function App() {
         <TagManager />
         <Toast />
       </Fragment>
-      {dragging && <div className="drop-outline" />}
+      {dragging && !overSearch && <div className="drop-outline" />}
       {import.meta.env.DEV && (
         <button type="button" className="lab-entry" onClick={() => setLab(true)}>
           实验面板

@@ -120,3 +120,9 @@ export const useSearch = create<SearchState>((set) => ({
   }),
   reset: () => set({ ...initial }),
 }));
+
+/** 搜索进行中：有文字或条件，或正在原地过滤 / 搜索会话。 */
+export function searchRunning(): boolean {
+  const s = useSearch.getState();
+  return s.active || s.mode !== "idle";
+}

@@ -1,0 +1,64 @@
+/* 工具栏里的搜索框（V1.2-C）：居中、最宽 560 px；聚焦时蓝色描边，拖图悬停时同样描边。 */
+.grid-toolbar > .search-box {
+  position: relative;
+  flex: 1 1 220px;
+  min-width: 140px;
+  max-width: 560px;
+  height: 30px;
+  margin: 0 auto;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 4px 0 10px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.grid-toolbar > .search-box:focus-within,
+.grid-toolbar > .search-box.drop-over {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent);
+}
+.search-icon { flex: none; color: var(--text-dim); }
+.grid-toolbar .search-box .search-input {
+  flex: 1;
+  min-width: 0;
+  height: 26px;
+  padding: 0;
+  font: inherit;
+  color: var(--text);
+  background: transparent;
+  border: none;
+  border-radius: 0;
+  outline: none;
+  -webkit-appearance: none;
+  appearance: none;
+}
+.search-input::-webkit-search-cancel-button { display: none; }
+.search-input::placeholder { color: var(--text-dim); }
+.grid-toolbar .search-box .search-scope {
+  flex: none;
+  max-width: 140px;
+  height: 24px;
+  padding: 0 4px;
+  color: var(--text-dim);
+  background: transparent;
+  border: none;
+}
+.grid-toolbar .search-box .search-more {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  color: var(--text-dim);
+  background: transparent;
+  border: none;
+}
+.grid-toolbar .search-box .search-more:hover,
+.grid-toolbar .search-box .search-scope:hover { color: var(--text); }
+.search-box .search-suggest {
+  top: calc(100% + 4px);
+  right: 0;
+  left: 0;
+}

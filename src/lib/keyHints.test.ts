@@ -143,3 +143,23 @@ describe("加标签提示", () => {
     ]);
   });
 });
+
+describe("搜索提示", () => {
+  it("没有选中、搜索进行中：先提示清除搜索", () => {
+    expect(gridHints({ selected: 0, selectedNotInBasket: 0, basket: 0, searching: true })).toEqual([{ id: "search.clear" }]);
+  });
+
+  it("没有选中、没搜索：提示搜索", () => {
+    expect(gridHints({ selected: 0, selectedNotInBasket: 0, basket: 0, canSearch: true })).toEqual([{ id: "search.focus" }]);
+  });
+
+  it("选中一张：提示查找相似，排在最前三条之内", () => {
+    const hints = gridHints({ selected: 1, selectedNotInBasket: 1, basket: 2, canSearch: true });
+    expect(hints).toHaveLength(3);
+    expect(hints.map((h) => h.id)).toContain("search.similar");
+  });
+
+  it("不传搜索字段时与原来一致", () => {
+    expect(gridHints({ selected: 0, selectedNotInBasket: 0, basket: 0 })).toEqual([]);
+  });
+});

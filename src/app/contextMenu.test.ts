@@ -321,6 +321,27 @@ describe("buildBlankMenu / showBlankMenu", () => {
   });
 });
 
+describe("查找相似图菜单项", () => {
+  it("网格与单张视图单选时有“查找相似图”，带快捷键；多选置灰，对比与编辑里没有", async () => {
+    const { registerSearchCommands } = await import("./searchCommands");
+    const off = registerSearchCommands();
+    try {
+      for (const view of ["grid", "single"] as const) {
+        const one = find(buildImageMenu({ view, count: 1, recent: [] }), T("cmd.search.similar")) as Item;
+        expect(one.accelerator).toBe("Mod+Shift+F");
+        expect(one.enabled).toBe(true);
+        const many = find(buildImageMenu({ view, count: 2, recent: [] }), T("cmd.search.similar")) as Item;
+        expect(many.enabled).toBe(false);
+      }
+      for (const view of ["compare", "edit"] as const) {
+        expect(labels(buildImageMenu({ view, count: 1, recent: [], removable: true }))).not.toContain(T("cmd.search.similar"));
+      }
+    } finally {
+      off();
+    }
+  });
+});
+
 describe("标注菜单项", () => {
   it("网格与单张视图有“加标签…”与“设星级 ▸ 1–5 / 清除”，带快捷键；对比与编辑里没有", async () => {
     const { registerAnnotCommands } = await import("./annotCommands");

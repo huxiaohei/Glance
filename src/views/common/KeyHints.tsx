@@ -71,6 +71,12 @@ function hintKeys(id: HintId): string[] | null {
       const k = commandKey("annot.tag");
       return k ? [k] : null;
     }
+    case "search.focus":
+    case "search.similar":
+    case "search.clear": {
+      const k = commandKey(id);
+      return k ? [k] : null;
+    }
     case "compare.zoom":
       return [`${IS_MAC ? "⌘" : "Ctrl"} ${t("hint.key.wheel")}`];
     case "compare.pan":

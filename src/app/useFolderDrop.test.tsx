@@ -9,6 +9,8 @@ type Payload =
 const hooks = vi.hoisted(() => ({
   handler: null as null | ((e: { payload: unknown }) => void),
   own: false,
+  target: false,
+  dropOnSearch: vi.fn(() => Promise.resolve()),
 }));
 vi.mock("@tauri-apps/api/webview", () => ({
   getCurrentWebview: () => ({
@@ -19,10 +21,16 @@ vi.mock("@tauri-apps/api/webview", () => ({
   }),
 }));
 vi.mock("./openFolder", () => ({ openFolder: vi.fn(() => Promise.resolve()) }));
+vi.mock("./searchDrop", async (orig) => ({
+  ...(await orig<typeof import("./searchDrop")>()),
+  dropTargetsSearch: () => hooks.target,
+  dropOnSearch: hooks.dropOnSearch,
+}));
 vi.mock("./nativeDrag", () => ({ isOwnDragActive: () => hooks.own }));
 
 const { useFolderDrop } = await import("./useFolderDrop");
 const { openFolder } = await import("./openFolder");
+const { useSearchDropOver } = await import("./searchDrop");
 
 const pos = { x: 10, y: 10 };
 const send = (payload: Payload) => act(() => hooks.handler!({ payload }));
@@ -31,6 +39,8 @@ describe("useFolderDrop", () => {
   beforeEach(() => {
     hooks.handler = null;
     hooks.own = false;
+    hooks.target = false;
+    hooks.dropOnSearch.mockClear();
     vi.mocked(openFolder).mockClear();
   });
 
@@ -78,5 +88,32 @@ describe("useFolderDrop", () => {
     send({ type: "drop", paths: ["/b"], position: pos });
     expect(openFolder).toHaveBeenCalledTimes(1);
     expect(openFolder).toHaveBeenCalledWith("/b");
+  });
+});
+
+describe("useFolderDrop 与搜索框", () => {
+  it("落在搜索框上：交给 dropOnSearch，不打开文件夹；悬停时记下 over，落下后清掉", async () => {
+    renderHook(() => useFolderDrop());
+    await act(async () => {});
+    hooks.target = true;
+    send({ type: "over", position: pos });
+    expect(useSearchDropOver.getState().over).toBe(true);
+    send({ type: "drop", paths: ["/a.png", "/b"], position: pos });
+    expect(hooks.dropOnSearch).toHaveBeenCalledWith("/a.png");
+    expect(openFolder).not.toHaveBeenCalled();
+    expect(useSearchDropOver.getState().over).toBe(false);
+  });
+
+  it("没落在搜索框上：照常打开；leave 清掉 over", async () => {
+    renderHook(() => useFolderDrop());
+    await act(async () => {});
+    hooks.target = true;
+    send({ type: "over", position: pos });
+    send({ type: "leave" });
+    expect(useSearchDropOver.getState().over).toBe(false);
+    hooks.target = false;
+    send({ type: "drop", paths: ["/a"], position: pos });
+    expect(hooks.dropOnSearch).not.toHaveBeenCalled();
+    expect(openFolder).toHaveBeenCalledWith("/a");
   });
 });

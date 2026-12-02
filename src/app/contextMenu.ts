@@ -119,6 +119,8 @@ export function buildImageMenu(ctx: MenuCtx): MenuNode[] {
     compare ? commandItem("compare.remove", true) : [],
     // 标注（网格与单张视图）：加标签与设星级；不在素材库时执行后给提示
     ctx.view === "grid" || ctx.view === "single" ? [...commandItem("annot.tag", ctx.count > 0), ...ratingSubmenu()] : [],
+    // 查找相似图：只对一张图
+    ctx.view === "grid" || ctx.view === "single" ? commandItem("search.similar", single) : [],
     ctx.readOnly || compare || ctx.view === "edit" ? [] : [
       ...commandItem("file.rename", single),
       transferSubmenu("move", ctx.recent),

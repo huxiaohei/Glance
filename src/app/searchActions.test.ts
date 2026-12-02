@@ -67,7 +67,6 @@ describe("runSearch", () => {
   it("写入结果并进入原地模式、排序改相关度", async () => {
     searchQuery.mockResolvedValue(result([2, 3]));
     useSearch.getState().setQuery(q("a"));
-    actions.runSearch(q("a"));
     await flush();
     const s = useSearch.getState();
     expect(s.mode).toBe("inPlace");
@@ -120,7 +119,6 @@ describe("粘住", () => {
   async function first() {
     searchQuery.mockResolvedValue(result([1, 2]));
     useSearch.getState().setQuery(q("a"));
-    actions.runSearch(q("a"));
     await flush();
   }
 
@@ -143,11 +141,12 @@ describe("粘住", () => {
     expect([...useSearch.getState().inPlace!.ids].sort()).toEqual([2, 3]);
   });
 
-  it("改查询整份重算", async () => {
+  it("改查询整份重算，且不叠加 300 ms 防抖", async () => {
     await first();
     searchQuery.mockResolvedValue(result([3]));
     useSearch.getState().setQuery(q("ab"));
-    await vi.advanceTimersByTimeAsync(300);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(searchQuery).toHaveBeenCalledTimes(2);
     expect([...useSearch.getState().inPlace!.ids]).toEqual([3]);
   });
 
@@ -174,7 +173,6 @@ describe("清空", () => {
   it("clear 后排序复原，在途与待发的重查作废", async () => {
     searchQuery.mockResolvedValue(result([1]));
     useSearch.getState().setQuery(q("a"));
-    actions.runSearch(q("a"));
     await flush();
     expect(useListView.getState().sort).toBe("relevance");
     actions.onSearchChanged();
@@ -196,7 +194,6 @@ describe("换根", () => {
   it("换根后立即作废旧结果，重查不并入旧根的 id", async () => {
     searchQuery.mockResolvedValue(result([1, 2]));
     useSearch.getState().setQuery(q("a"));
-    actions.runSearch(q("a"));
     await flush();
     useCatalog.getState().begin(root(2));
     setEntries([1, 2, 3]);
@@ -212,7 +209,6 @@ describe("查询失败", () => {
   it("有上次结果时保留它", async () => {
     searchQuery.mockResolvedValue(result([1, 2]));
     useSearch.getState().setQuery(q("a"));
-    actions.runSearch(q("a"));
     await flush();
     searchQuery.mockRejectedValue("boom");
     actions.refreshSearch();
@@ -223,7 +219,6 @@ describe("查询失败", () => {
   it("没有结果时落成明确的空结果，不留 null", async () => {
     searchQuery.mockRejectedValue("boom");
     useSearch.getState().setQuery(q("a"));
-    actions.runSearch(q("a"));
     await flush();
     const s = useSearch.getState();
     expect(s.mode).toBe("inPlace");
@@ -236,7 +231,6 @@ describe("查询删空", () => {
   it("setQuery 空查询：回到 idle、结果清掉、排序复原", async () => {
     searchQuery.mockResolvedValue(result([1]));
     useSearch.getState().setQuery(q("a"));
-    actions.runSearch(q("a"));
     await flush();
     useSearch.getState().setQuery(q(""));
     const s = useSearch.getState();
@@ -332,7 +326,7 @@ describe("搜索会话：进入与恢复", () => {
     openWith(5, [10]);
     const before = listSnapshot();
     useSearch.getState().setQuery(sq("cat"));
-    await actions.enterSession(sq("cat"), "搜索结果");
+    await vi.advanceTimersByTimeAsync(50);
     reopenWith(6, 3);
     await actions.clearSearch();
     const c = useCatalog.getState();
@@ -393,12 +387,10 @@ describe("搜索会话：进入与恢复", () => {
     expect(useCatalog.getState().entries.has(10)).toBe(true);
   });
 
-  it("查询改成素材库范围：防抖后经同一条订阅进入会话", async () => {
+  it("查询改成素材库范围：不再叠加防抖，经同一条订阅立即进入会话", async () => {
     openWith(5, [10]);
     useSearch.getState().setQuery(sq("cat"));
-    await vi.advanceTimersByTimeAsync(299);
-    expect(searchOpen).not.toHaveBeenCalled();
-    await vi.advanceTimersByTimeAsync(1);
+    await vi.advanceTimersByTimeAsync(0);
     expect(searchOpen).toHaveBeenCalledTimes(1);
     expect(searchOpen.mock.calls[0][2]).toBe(t("search.sessionName"));
     expect(useSearch.getState().mode).toBe("session");
@@ -407,7 +399,7 @@ describe("搜索会话：进入与恢复", () => {
   it("会话中删光查询：回到原文件夹", async () => {
     openWith(5, [10]);
     useSearch.getState().setQuery(sq("cat"));
-    await actions.enterSession(sq("cat"), "搜索结果");
+    await vi.advanceTimersByTimeAsync(50);
     reopenWith(6);
     useSearch.getState().setQuery(sq(""));
     await vi.advanceTimersByTimeAsync(0);
@@ -418,7 +410,7 @@ describe("搜索会话：进入与恢复", () => {
   it("refreshFolder 在会话中重算当前查询：searchUpdate(refresh = true)，不打开路径", async () => {
     openWith(5, [10]);
     useSearch.getState().setQuery(sq("cat"));
-    await actions.enterSession(sq("cat"), "搜索结果");
+    await vi.advanceTimersByTimeAsync(50);
     searchUpdate.mockResolvedValue({ pending: 1, offline: 0 });
     await refreshFolder();
     expect(searchUpdate).toHaveBeenCalledWith(5, sq("cat"), expect.anything(), true);
@@ -429,7 +421,7 @@ describe("搜索会话：进入与恢复", () => {
   it("会话中打开别的文件夹：丢弃暂存与搜索，照常打开", async () => {
     openWith(5, [10]);
     useSearch.getState().setQuery(sq("cat"));
-    await actions.enterSession(sq("cat"), "搜索结果");
+    await vi.advanceTimersByTimeAsync(50);
     openPath.mockImplementationOnce(async (path: string, recursive: boolean, _seq, _restore, onEvent: Ev) => {
       onEvent({ type: "done", generation: 6, total: 0 });
       return { generation: 6, kind: "folder", path, name: "q", recursive, focus: null };
@@ -467,7 +459,6 @@ describe("搜索会话：进入与恢复", () => {
   it("从原地过滤进入会话：暂存的是原排序，不是相关度", async () => {
     searchQuery.mockResolvedValue(result([1]));
     useSearch.getState().setQuery(q("a"));
-    actions.runSearch(q("a"));
     await flush();
     expect(useListView.getState().sort).toBe("relevance");
     openWith(5, [10]);
@@ -559,7 +550,6 @@ describe("搜索会话：进入途中的竞态与进入失败", () => {
   it("从原地过滤进入、在途时删光查询：同样回到原文件夹，排序复原", async () => {
     searchQuery.mockResolvedValue(result([1]));
     useSearch.getState().setQuery(q("a"));
-    actions.runSearch(q("a"));
     await flush();
     const release = pendingOpen();
     useSearch.getState().setQuery(sq("a"));
@@ -601,7 +591,6 @@ describe("搜索会话：进入途中的竞态与进入失败", () => {
   it("进入失败在 begin 之前（notFound）：原文件夹不动，搜索复位并提示", async () => {
     searchQuery.mockResolvedValue(result([1]));
     useSearch.getState().setQuery(q("a"));
-    actions.runSearch(q("a"));
     await flush();
     searchOpen.mockRejectedValueOnce({ code: "notFound" });
     useSearch.getState().setQuery(sq("a"));

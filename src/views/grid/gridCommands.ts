@@ -6,6 +6,7 @@ import { moveTo, selectAll } from "../../lib/selection";
 import { useBatch } from "../../stores/batch";
 import { useGridCtx } from "../../stores/gridCtx";
 import { useNav } from "../../stores/nav";
+import { searchRunning } from "../../stores/search";
 import { useSelection } from "../../stores/selection";
 import { unavailableTip } from "../../lib/unavailableTip";
 import { allUnavailable, useThumbs } from "../../stores/thumbs";
@@ -83,6 +84,8 @@ const gridCommands: Command[] = [
     category: "cmd.cat.select",
     keys: ["Escape"],
     views: ["grid"],
+    // 没有选中而搜索进行中时，Esc 留给 search.clear（先取消选中，再清除搜索）
+    when: () => useSelection.getState().ids.size > 0 || !searchRunning(),
     run: ({ repeat }) => {
       if (!repeat) useSelection.getState().clear();
     },

@@ -16,16 +16,28 @@ export type HintId =
   | "edit.save"
   | "edit.batchRun"
   | "edit.cancel"
-  | "annot.tag";
+  | "annot.tag"
+  | "search.focus"
+  | "search.similar"
+  | "search.clear";
 /** solo：只用于 compare.zoom，同步关时为真（文字不带“同步”）。 */
 export interface Hint { id: HintId; n?: number; solo?: boolean }
 
 const MAX_HINTS = 3;
 
 /** 网格：有选中时先提示加入（只算未在篮里的张数）或移出对比，选中的图有在素材库里的时接着提示加标签，
- *  再提示进入对比，选中一张时提示放大查看。 */
-export function gridHints(s: { selected: number; selectedNotInBasket: number; basket: number; selectedInLibrary?: boolean }): Hint[] {
+ *  再提示进入对比，选中一张时提示查找相似与放大查看。
+ *  搜索（canSearch：搜索可用）：没有选中且搜索进行中（searching）时最先提示清除搜索，其余排在末尾提示搜索。 */
+export function gridHints(s: {
+  selected: number;
+  selectedNotInBasket: number;
+  basket: number;
+  selectedInLibrary?: boolean;
+  searching?: boolean;
+  canSearch?: boolean;
+}): Hint[] {
   const out: Hint[] = [];
+  if (s.selected === 0 && s.searching) out.push({ id: "search.clear" });
   if (s.selected > 0) {
     out.push(
       s.selectedNotInBasket > 0
@@ -35,7 +47,9 @@ export function gridHints(s: { selected: number; selectedNotInBasket: number; ba
     if (s.selectedInLibrary) out.push({ id: "annot.tag" });
   }
   if (s.basket > 0) out.push({ id: "compare.open", n: s.basket });
+  if (s.selected === 1 && s.canSearch) out.push({ id: "search.similar" });
   if (s.selected === 1) out.push({ id: "grid.open" });
+  if (s.selected === 0 && s.canSearch && !s.searching) out.push({ id: "search.focus" });
   return out.slice(0, MAX_HINTS);
 }
 

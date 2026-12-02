@@ -1,16 +1,16 @@
 import { t } from "../i18n";
 import { showToast } from "../stores/toast";
 import { searchQuery, searchUpdate } from "../ipc/api";
-import type { FileId, OpenErrorCode, RootInfo, SearchQuery } from "../ipc/types";
+import type { FileId, OpenErrorCode, ProbeError, ProbeOk, RootInfo, SearchQuery, SearchScope, SimilarCond } from "../ipc/types";
 import { isSearchRoot } from "../lib/rootKind";
-import { clockNow, hasText, isEmpty, sameQuery } from "../lib/searchQuery";
+import { clockNow, hasText, isEmpty, sameQuery, setCond } from "../lib/searchQuery";
 import { useCatalog } from "../stores/catalog";
 import { useListView } from "../stores/listView";
 import { useSearch } from "../stores/search";
 import { openFolder, openSearchSession } from "./openFolder";
 import { scoreSortFor } from "./searchStash";
 
-/** 重查的防抖（设计 9.1）。 */
+/** 重查的防抖（设计 9.1）：只用于索引变化与条目变化触发的重查；用户改查询不再叠加（搜索框自己有 150 ms）。 */
 export const REQUERY_MS = 300;
 
 let seq = 0;
@@ -238,6 +238,30 @@ function schedule(full: boolean) {
   }, REQUERY_MS);
 }
 
+/**
+ * 在当前查询上加“查找相似”条件并改范围（Mod+Shift+F、右键菜单、拖图到搜索框、剪贴板）。
+ * 只改查询：查询订阅会立即查询或进入搜索会话，这里不再自己调 runSearch / enterSession（免得重复请求）。
+ */
+export function applySimilar(similar: SimilarCond, scope: SearchScope): void {
+  const s = useSearch.getState();
+  s.setQuery(setCond({ ...s.query, scope }, { similar }));
+  s.openBar();
+}
+
+const PROBE_ERRORS: ProbeError[] = ["notImage", "unreadable", "empty"];
+
+/** 拖入文件或剪贴板取参照图：成功后加相似条件、范围改为全部素材库；失败用提示条说明，不改查询。 */
+export async function similarFromProbe(probe: () => Promise<ProbeOk>): Promise<void> {
+  try {
+    const r = await probe();
+    // 剪贴板图的显示名为空串：胶囊按界面语言显示“与剪贴板图片相似”
+    applySimilar({ probe: r.probe, label: r.kind === "clipboard" ? "" : r.label }, { kind: "all" });
+  } catch (err) {
+    const code = PROBE_ERRORS.find((c) => c === err) ?? "unreadable";
+    showToast({ text: t(`search.probe.${code}`) });
+  }
+}
+
 /** 后端 `changed`（索引变化）：原地过滤中才重查。 */
 export function onSearchChanged(): void {
   if (useSearch.getState().mode === "inPlace") schedule(false);
@@ -263,7 +287,11 @@ export function startInPlaceSync(): () => void {
       }
       return;
     }
-    if (!sameQuery(prev.query, s.query)) schedule(true);
+    if (!sameQuery(prev.query, s.query)) {
+      // 用户改查询：立即整份重算（搜索框自己已防抖 150 ms）
+      cancelPending();
+      if (s.mode === "inPlace" || s.active) runSearch(s.query, { keep: false });
+    }
   });
   const offCatalog = useCatalog.subscribe((s, prev) => {
     if (s.root?.generation !== prev.root?.generation) {

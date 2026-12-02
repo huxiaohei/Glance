@@ -30,6 +30,7 @@ const MOUSE: [MessageKey, MouseRow[]][] = [
       ["help.m.copy", "help.g.altDragTree"],
       ["help.m.dragOut", "help.g.dragOut"],
       ["help.m.basket", "help.g.basketBtn"],
+      ["help.m.similar", "help.g.dropSearch"],
       ["help.m.more", "help.g.right"],
     ],
   ],

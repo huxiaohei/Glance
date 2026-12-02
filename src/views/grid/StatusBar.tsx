@@ -8,6 +8,7 @@ import { useBatch } from "../../stores/batch";
 import { useCatalog } from "../../stores/catalog";
 import { allNoCompressNames } from "../../lib/editAvailability";
 import { gridHints } from "../../lib/keyHints";
+import { useSearch } from "../../stores/search";
 import { useSelection } from "../../stores/selection";
 import { unavailableTip } from "../../lib/unavailableTip";
 import { allUnavailable, useThumbs } from "../../stores/thumbs";
@@ -98,6 +99,7 @@ export default function StatusBar({ total }: { total: number }) {
   const noneCompressible = useNoneCompressible();
   const codecTip = useUnavailableTip();
   const selectedInLibrary = useSelectedInLibrary();
+  const searching = useSearch((s) => s.active || s.mode !== "idle");
   return (
     <div className="status-bar">
       <span className="status-counts">
@@ -108,7 +110,7 @@ export default function StatusBar({ total }: { total: number }) {
         {inBasket > 0 && <span>{t("basket.status", { n: inBasket })}</span>}
       </span>
       {watchFailed && <span className="status-warn">{t("status.watchFailed")}</span>}
-      {showHints && <KeyHints hints={gridHints({ selected, selectedNotInBasket: notInBasket, basket: inBasket, selectedInLibrary })} />}
+      {showHints && <KeyHints hints={gridHints({ selected, selectedNotInBasket: notInBasket, basket: inBasket, selectedInLibrary, searching, canSearch: true })} />}
       {selected > 0 && <BatchButton id="grid.batchCompress" label={t("status.compress")} busy={busy} blocked={codecTip ?? (noneCompressible ? t("edit.compress.unsupported") : null)} />}
       {selected > 0 && <BatchButton id="grid.batchConvert" label={t("status.convert")} busy={busy} blocked={codecTip} />}
       {selected > 0 && (

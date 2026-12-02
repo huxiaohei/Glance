@@ -13,6 +13,7 @@ import { useCatalog } from "../../stores/catalog";
 import { needsShotTime } from "../../lib/effectiveListing";
 import { CELL_MAX, CELL_MIN, useListView } from "../../stores/listView";
 import CompareButton from "../common/CompareButton";
+import SearchBox from "../search/SearchBox";
 import { loadRecents, useRecents } from "../../stores/recents";
 import { allCommands } from "../../app/commands";
 import { useBatch } from "../../stores/batch";
@@ -93,7 +94,7 @@ function GridToolbar() {
         {inSearch ? (stash?.root.name ?? root?.name) : root?.name}
       </button>
       {scanning && <span className="grid-scanning">{t("grid.scanning", { n: found })}</span>}
-      <span className="grid-spacer" />
+      <SearchBox />
       <label className="toolbar-field">
         <span className="toolbar-label">{t("toolbar.sort")}</span>
         <select aria-label={t("toolbar.sort")} value={groupBy === "day" ? "shotTime" : sort} disabled={groupBy === "day"} onChange={(e) => useListView.getState().setSort(e.target.value as SortKey)}>
