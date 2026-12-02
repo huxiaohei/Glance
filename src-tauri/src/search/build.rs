@@ -103,6 +103,15 @@ fn is_gone(e: &std::io::Error) -> bool {
     )
 }
 
+/// 只读了文件开头一段时，这些结果说明要的信息很可能在前缀之外。
+fn needs_full_read(
+    head: &crate::catalog::details::HeadFlags,
+    meta: &crate::catalog::details::FileMeta,
+) -> bool {
+    meta.dims.is_none()
+        || (matches!(head.fmt, Some(Fmt::Heic | Fmt::Heif | Fmt::Avif)) && meta.shot_ms.is_none())
+}
+
 /// 读一张图的元数据：尺寸与拍摄时间、格式与标志位、相机名、AI 提示词。
 /// 文件不在返回 `Gone`；读不出（权限、PSD 无法精简等）或读的过程中一直在变，得到 `Stage::Unreadable` 的记录。
 /// `rec.fmt` 在 HEIC 与 HEIF 间按扩展名区分（内容上两者同族）。
@@ -122,14 +131,26 @@ pub fn run_meta(path: &Path) -> Result<MetaOut, Gone> {
         };
         // 解析库万一 panic，也只算这张没有元数据。
         // 尺寸、拍摄时间、文件头与提示词都出自同一份字节。
-        let parsed = catch_unwind(AssertUnwindSafe(|| {
-            (
-                head_flags(&bytes),
-                glance_imaging::aiinfo::read(&bytes),
-                file_meta_bytes(&bytes, file_len),
-            )
-        }))
-        .unwrap_or_default();
+        let parse = |bytes: &[u8], file_len: u64| {
+            catch_unwind(AssertUnwindSafe(|| {
+                (
+                    head_flags(bytes),
+                    glance_imaging::aiinfo::read(bytes),
+                    file_meta_bytes(bytes, file_len),
+                )
+            }))
+            .unwrap_or_default()
+        };
+        let mut parsed = parse(&bytes, file_len);
+        // 大文件的信息可能在前缀之外（TIFF 的目录常在文件尾，HEIF 的 EXIF 块在 mdat 里，
+        // SVG 超过前缀）：前缀里没拿到就整读一次重算。
+        if (bytes.len() as u64) < file_len && needs_full_read(&parsed.0, &parsed.2) {
+            match read_image(path) {
+                Ok(full) => parsed = parse(&full.bytes, full.file_len),
+                Err(e) if is_gone(&e) => return Err(Gone),
+                Err(_) => {}
+            }
+        }
         let (head, ai, meta) = parsed;
         if stamp_of(path) != Some(stamp) {
             continue;
@@ -394,6 +415,20 @@ mod tests {
         assert_eq!(out.rec.shot_ms, Some(1_614_834_367_000));
         assert_eq!(out.camera.as_deref(), Some("X1"));
         assert_eq!(out.rec.size, 6 << 20);
+    }
+
+    #[test]
+    fn meta_of_a_tiff_with_its_directory_at_the_end() {
+        let dir = tempfile::tempdir().unwrap();
+        // tiff 库先写像素、最后写目录：6 MB 的像素把目录推到 4 MiB 之后
+        let bytes = glance_imaging::testkit::tiff_rgb16(1200, 800, Some(6));
+        assert!(bytes.len() > META_HEAD_MAX);
+        let p = dir.path().join("big.tif");
+        std::fs::write(&p, &bytes).unwrap();
+        let out = run_meta(&p).unwrap();
+        assert_eq!(out.rec.fmt, Some(Fmt::Tiff));
+        // 方向 6 转 90°：宽高对调
+        assert_eq!((out.rec.w, out.rec.h), (800, 1200));
     }
 
     #[test]
