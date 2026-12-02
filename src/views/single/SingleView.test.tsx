@@ -65,7 +65,7 @@ afterEach(() => {
 
 const open = (focus: number | null, generation = 1) => {
   act(() => {
-    useCatalog.getState().begin({ generation, path: "/p", name: "p", recursive: true, focus });
+    useCatalog.getState().begin({ generation, kind: "folder", path: "/p", name: "p", recursive: true, focus });
   });
 };
 const add = (generation: number, ...items: (number | { id: number; size: number; mtimeMs: number })[]) => {
@@ -239,7 +239,7 @@ describe("单张视图的命令", () => {
   });
 
   it("单张视图里 F5 / Mod+R 刷新目录并拦下默认行为，视图栈保留", async () => {
-    vi.mocked(openPath).mockResolvedValue({ generation: 2, path: "/p", name: "p", recursive: true, focus: null });
+    vi.mocked(openPath).mockResolvedValue({ generation: 2, kind: "folder", path: "/p", name: "p", recursive: true, focus: null });
     open(null);
     render(<App />);
     add(1, 1, 2);

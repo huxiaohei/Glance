@@ -20,7 +20,13 @@ export interface RestoredItem {
 }
 export interface BrowseEntry { id: FileId; name: string; size: number; mtimeMs: number }
 export interface BrowseResult { name: string; entries: BrowseEntry[] }
-export interface WireEntry { id: FileId; relPath: string; size: number; mtimeMs: number }
+export interface WireEntry {
+  id: FileId; relPath: string; size: number; mtimeMs: number;
+  /** 搜索会话里的相关度（越大越相关）；目录会话没有。 */
+  score?: number;
+  /** 查重结果里的组号（从 1 起）；别处没有。 */
+  dup?: number;
+}
 
 export type CatalogEvent =
   | { type: "batch"; generation: number; entries: WireEntry[] }
@@ -32,8 +38,11 @@ export type CatalogEvent =
   | { type: "watchFailed"; generation: number }
   | { type: "rootGone"; generation: number };
 
-export interface RootInfo { generation: number; path: string; name: string; recursive: boolean; focus: FileId | null }
+export type RootKind = "folder" | "search";
+/** kind 为 search 时 path 是空串（虚拟根，name 只用于显示）。 */
+export interface RootInfo { generation: number; kind: RootKind; path: string; name: string; recursive: boolean; focus: FileId | null }
 
+/** 打开失败的错误码。搜索会话与查重的打开还可能以 `{ code: "superseded" }` 拒绝（已有更新的打开请求），不属于这里，按被取代处理。 */
 export type OpenErrorCode = "notFound" | "notAnImage" | "unreadable";
 
 export type ThumbEvent =
@@ -74,7 +83,7 @@ export interface ImageDetails {
   /** 拍摄位置；没有或无效为 null。 */
   gps: GpsInfo | null;
   /** AI 生图信息；没有时缺省。 */
-  ai?: { tool: "webui" | "comfyui"; prompt: string; negative?: string | null };
+  ai?: AiInfo;
 }
 
 export type FsErrorCode = "notFound" | "exists" | "invalidName" | "readOnly" | "diskFull" | "denied"
@@ -263,3 +272,85 @@ export type AddTarget = { kind: "root" } | { kind: "dir"; rel: string } | { kind
 export type LibError =
   | { code: "nested"; name: string }
   | { code: "forbidden" | "notFound" | "notWritable" | "alreadyAdded" | "unavailable" | "invalidName" };
+
+// ---- 搜索与筛选（V1.2-C）：与 src-tauri/src/search/ 的序列化逐字对应 ----
+
+/** AI 生图信息（SD WebUI 或 ComfyUI 写在图里的提示词）；negative 读不出为 null。 */
+export interface AiInfo { tool: "webui" | "comfyui"; prompt: string; negative: string | null }
+
+export type SearchScope = { kind: "folder" } | { kind: "all" } | { kind: "lib"; id: LibraryId; dir?: string };
+export type TagsCond = { names: string[]; mode: "all" | "any" } | { none: true };
+/** 16 格颜色预设（后端 serde 名，顺序见 lib/oklab.ts 的 PRESETS）。 */
+export type PresetKey =
+  | "red" | "orange" | "yellow" | "green" | "cyan" | "blue" | "purple" | "rose"
+  | "brown" | "beige" | "white" | "gray" | "black" | "lowSat" | "vivid" | "alpha";
+export type ColorTarget = { hex: string } | { preset: PresetKey };
+/** closeness、minShare 都是 0..1。 */
+export interface ColorCond { target: ColorTarget; closeness: number; minShare: number }
+export type FormatKey =
+  | "jpeg" | "png" | "webp" | "gif" | "bmp" | "heic" | "heif" | "avif" | "svg" | "tga" | "tiff" | "psd";
+/** [下限, 上限]，null 表示不限。 */
+export type Range<T> = [T | null, T | null];
+export interface SizeCond { short?: Range<number>; long?: Range<number> }
+export type OrientCond = { shape: "landscape" | "portrait" | "square" } | { ratio: string };
+export type RatingCond = { min: number } | { none: true };
+export type TimeField = "collected" | "shot" | "mtime";
+export type TimePreset = "today" | "7d" | "30d";
+/** from、to 是 `YYYY-MM-DD`（含两端），null 表示不限。 */
+export type TimeCond =
+  | { field: TimeField; preset: TimePreset }
+  | { field: TimeField; from: string | null; to: string | null };
+export interface MoreCond {
+  alpha?: boolean; animated?: boolean; gps?: boolean; ai?: boolean; source?: boolean;
+  domains?: string[]; bytes?: Range<number>; cameras?: string[];
+}
+/** label 只用于显示：文件名；剪贴板图为空串（由前端给文案）。 */
+export type SimilarCond = { id: FileId; label: string } | { probe: number; label: string };
+export interface SearchQuery {
+  text: string;
+  scope: SearchScope;
+  tags?: TagsCond;
+  colors?: ColorCond[];
+  formats?: FormatKey[];
+  size?: SizeCond;
+  orient?: OrientCond;
+  rating?: RatingCond;
+  time?: TimeCond;
+  more?: MoreCond;
+  similar?: SimilarCond;
+}
+/** 前端的时钟：tzOffsetMin 是当地比 UTC 快的分钟数。 */
+export interface Clock { nowMs: number; tzOffsetMin: number }
+
+/** items 已按相关度排好。 */
+export interface SearchQueryResult { items: { id: FileId; score: number }[]; pending: number; offline: number }
+/** 范围里还没建好、判断不了的张数与离线的素材库数。 */
+export interface SearchCounts { pending: number; offline: number }
+export interface SearchOpened { root: RootInfo; pending: number; offline: number }
+export type DupMode = "exact" | "near";
+
+export type ProbeKind = "file" | "clipboard";
+/** 剪贴板图的 label 为空串，显示名由前端按界面语言给。 */
+export interface ProbeOk { probe: number; label: string; kind: ProbeKind }
+export type ProbeError = "notImage" | "unreadable" | "empty";
+
+export interface FeatureInfo { colors: { hex: string; share: number }[]; alphaShare: number }
+export interface Facets {
+  formats: { key: FormatKey | string; count: number }[];
+  cameras: { name: string; count: number }[];
+  domains: { name: string; count: number }[];
+}
+
+export interface IndexStatus { indexed: number; total: number; bytes: number; unwatched: number }
+export interface SmartFolder { id: number; name: string; query: SearchQuery }
+export interface SmartCount { id: number; count: number }
+
+/** `search` 事件（全局，不带 generation，sessionCounts 除外）。 */
+export type SearchEvent =
+  | { type: "progress"; done: number; total: number }
+  | { type: "changed"; roots: number[] }
+  | { type: "sessionCounts"; generation: number; pending: number; offline: number }
+  | { type: "smartCounts"; items: SmartCount[] }
+  | { type: "smartFolders"; items: SmartFolder[] }
+  | { type: "dupProgress"; done: number; total: number }
+  | ({ type: "indexState" } & IndexStatus);

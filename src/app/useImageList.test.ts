@@ -12,7 +12,7 @@ beforeEach(() => {
 
 describe("getImageList", () => {
   it("输入不变时返回同一个对象；条目集合或排序变化后重新派生", () => {
-    useCatalog.getState().begin({ generation: 1, path: "/r", name: "r", recursive: true, focus: null });
+    useCatalog.getState().begin({ generation: 1, kind: "folder", path: "/r", name: "r", recursive: true, focus: null });
     useCatalog.getState().apply({ type: "batch", generation: 1, entries: [w(2), w(1)] });
     const a = getImageList();
     expect(a.ids).toEqual([1, 2]);
@@ -33,7 +33,7 @@ describe("getImageList", () => {
 
 describe("getImageList 的生效规则", () => {
   const ws = (id: number, relPath: string) => ({ id, relPath, size: 1, mtimeMs: 1 });
-  const begin = (generation = 1) => useCatalog.getState().begin({ generation, path: "/r", name: "r", recursive: true, focus: null });
+  const begin = (generation = 1) => useCatalog.getState().begin({ generation, kind: "folder", path: "/r", name: "r", recursive: true, focus: null });
   const finish = (generation = 1) =>
     useCatalog.getState().apply({ type: "metaProgress", generation, done: 3, total: 3, finished: true });
   const dims = (items: { id: number; shot?: number }[], generation = 1) =>

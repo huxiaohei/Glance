@@ -53,7 +53,7 @@ beforeEach(() => {
 describe("GridView 空状态", () => {
   it("rootGone 时显示目录已被移走的说明与打开其他目录按钮", () => {
     const s = useCatalog.getState();
-    s.begin({ generation: 1, path: "/r", name: "r", recursive: true, focus: null });
+    s.begin({ generation: 1, kind: "folder", path: "/r", name: "r", recursive: true, focus: null });
     s.apply({ type: "batch", generation: 1, entries: [{ id: 1, relPath: "a.png", size: 1, mtimeMs: 1 }] });
     s.apply({ type: "done", generation: 1, total: 1 });
     render(<GridView />);
@@ -89,7 +89,7 @@ describe("GridView 读完拍摄时间后的自动重排", () => {
     stubSize("clientHeight", 400);
     useListView.setState({ sort, fallbackSort: "name", groupBy: "dir" });
     const c = useCatalog.getState();
-    c.begin({ generation: 1, path: "/p", name: "p", recursive: true, focus: null });
+    c.begin({ generation: 1, kind: "folder", path: "/p", name: "p", recursive: true, focus: null });
     const ids = Array.from({ length: 30 }, (_, i) => i + 1);
     c.apply({ type: "batch", generation: 1, entries: ids.map((id) => ({ id, relPath: `${id}.jpg`, size: 1, mtimeMs: 1 })) });
     c.apply({ type: "done", generation: 1, total: 30 });
@@ -160,7 +160,7 @@ describe("GridView 读完拍摄时间后的自动重排", () => {
     // 目录 B：新 generation，条目 id 从 101 起
     act(() => {
       const c = useCatalog.getState();
-      c.begin({ generation: 2, path: "/q", name: "q", recursive: true, focus: null });
+      c.begin({ generation: 2, kind: "folder", path: "/q", name: "q", recursive: true, focus: null });
       c.apply({
         type: "batch", generation: 2,
         entries: Array.from({ length: 30 }, (_, i) => ({ id: 101 + i, relPath: `${i}.jpg`, size: 1, mtimeMs: 1 })),
@@ -205,7 +205,7 @@ describe("GridView 粘贴后跟随", () => {
     stubSize("clientHeight", 400);
     useListView.setState({ sort: "name", fallbackSort: "name", groupBy: "dir" });
     const c = useCatalog.getState();
-    c.begin({ generation: 1, path: "/p", name: "p", recursive: true, focus: null });
+    c.begin({ generation: 1, kind: "folder", path: "/p", name: "p", recursive: true, focus: null });
     c.apply({ type: "batch", generation: 1, entries: Array.from({ length: 30 }, (_, i) => entry(i + 1)) });
     c.apply({ type: "done", generation: 1, total: 30 });
     const r = render(<GridView />);
@@ -277,7 +277,7 @@ describe("GridView 空白处右键菜单", () => {
     stubSize("clientWidth", 600);
     stubSize("clientHeight", 400);
     const c = useCatalog.getState();
-    c.begin({ generation: 1, path: "/p", name: "p", recursive: true, focus: null });
+    c.begin({ generation: 1, kind: "folder", path: "/p", name: "p", recursive: true, focus: null });
     const entries = Array.from({ length: count }, (_, i) => ({ id: i + 1, relPath: `${i + 1}.jpg`, size: 1, mtimeMs: 1 }));
     c.apply({ type: "batch", generation: 1, entries });
     c.apply({ type: "done", generation: 1, total: count });

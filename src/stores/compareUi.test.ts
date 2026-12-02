@@ -56,7 +56,7 @@ describe("compareUi", () => {
 });
 
 describe("compareUi 添加面板", () => {
-  const root = (path: string, generation: number): RootInfo => ({ generation, path, name: path, recursive: true, focus: null });
+  const root = (path: string, generation: number): RootInfo => ({ generation, kind: "folder", path, name: path, recursive: true, focus: null });
   const open = (path: string, generation: number, relPaths: string[]) => {
     useCatalog.getState().begin(root(path, generation));
     useCatalog.getState().apply({

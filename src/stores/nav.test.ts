@@ -3,7 +3,7 @@ import type { RootInfo } from "../ipc/types";
 import { useCatalog } from "./catalog";
 import { topView, useNav } from "./nav";
 
-const root = (generation: number, path = "/r"): RootInfo => ({ generation, path, name: "r", recursive: true, focus: null });
+const root = (generation: number, path = "/r"): RootInfo => ({ generation, kind: "folder", path, name: "r", recursive: true, focus: null });
 
 beforeEach(() => {
   useCatalog.getState().reset();

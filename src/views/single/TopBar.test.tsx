@@ -18,7 +18,7 @@ beforeEach(() => {
   useNav.getState().reset();
   stopRename();
   const c = useCatalog.getState();
-  c.begin({ generation: 1, path: "/r", name: "r", recursive: true, focus: null });
+  c.begin({ generation: 1, kind: "folder", path: "/r", name: "r", recursive: true, focus: null });
   c.apply({ type: "batch", generation: 1, entries: [{ id: 1, relPath: "sub/赵云.png", size: 1, mtimeMs: 1 }] });
 });
 
@@ -87,7 +87,7 @@ describe("TopBar 按天分组时的日期", () => {
     useNav.getState().reset();
     stopRename();
     const c = useCatalog.getState();
-    c.begin({ generation: 1, path: "/r", name: "r", recursive: true, focus: null });
+    c.begin({ generation: 1, kind: "folder", path: "/r", name: "r", recursive: true, focus: null });
     c.apply({
       type: "batch", generation: 1,
       entries: [1, 2, 3].map((id) => ({ id, relPath: `${id === 3 ? "b" : "a"}/${id}.png`, size: 1, mtimeMs: 1 })),

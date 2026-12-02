@@ -39,6 +39,20 @@ import type {
   AnnotFull,
   EditResult,
   CollectorBrowser,
+  Clock,
+  DupMode,
+  Facets,
+  FeatureInfo,
+  IndexStatus,
+  LibraryId,
+  ProbeOk,
+  SearchCounts,
+  SearchEvent,
+  SearchOpened,
+  SearchQuery,
+  SearchQueryResult,
+  SmartCount,
+  SmartFolder,
   CollectorInfo,
   LibraryEvent,
   LibraryInfo,
@@ -363,4 +377,111 @@ export function inboxSeen(): Promise<void> {
 }
 export function libraryOpenInbox(): Promise<boolean> {
   return invoke<boolean>("library_open_inbox");
+}
+
+// ---- 搜索与筛选（V1.2-C） ----
+
+/** 原地过滤：在当前目录会话（generation）的范围里求值。 */
+export function searchQuery(query: SearchQuery, clock: Clock, generation: number): Promise<SearchQueryResult> {
+  return invoke<SearchQueryResult>("search_query", { query, clock, generation });
+}
+
+/**
+ * 范围是素材库的搜索作为搜索会话打开（取消原目录会话，结果经 onEvent 按 catalog 事件推送）。
+ * 可能以 { code: "superseded" } 拒绝（已有更新的打开请求），按被取代处理，不提示；范围不对时 { code: "notFound" }。
+ */
+export function searchOpen(
+  query: SearchQuery,
+  clock: Clock,
+  name: string,
+  seq: number,
+  onEvent: (e: CatalogEvent) => void,
+): Promise<SearchOpened> {
+  return invoke<SearchOpened>("search_open", { query, clock, name, seq, onEvent: channel(onEvent) });
+}
+
+export function searchUpdate(generation: number, query: SearchQuery, clock: Clock, refresh: boolean): Promise<SearchCounts> {
+  return invoke<SearchCounts>("search_update", { generation, query, clock, refresh });
+}
+
+export function searchFacets(query: SearchQuery, generation: number): Promise<Facets> {
+  return invoke<Facets>("search_facets", { query, generation });
+}
+
+/** 索引里这张图的主色与透明占比；还没有特征时 null。 */
+export function searchFeatures(id: FileId): Promise<FeatureInfo | null> {
+  return invoke<FeatureInfo | null>("search_features", { id });
+}
+
+/** 吸管：图上 (x, y)（占缩略图的比例 0..1）处的颜色 #RRGGBB；该点透明或读不出时 null。 */
+export function searchPick(id: FileId, x: number, y: number): Promise<string | null> {
+  return invoke<string | null>("search_pick", { id, x, y });
+}
+
+/** 拖到搜索框的文件：path 是系统拖放交来的绝对路径，原样传入，不持久化。失败以 ProbeError 字符串拒绝。 */
+export function searchProbePath(path: string): Promise<ProbeOk> {
+  return invoke<ProbeOk>("search_probe_path", { path });
+}
+
+/** 用剪贴板里的图查相似（后端在这一次调用里读一次剪贴板）。失败以 ProbeError 字符串拒绝。 */
+export function searchProbeClipboard(): Promise<ProbeOk> {
+  return invoke<ProbeOk>("search_probe_clipboard");
+}
+
+/** 查重并把结果作为搜索会话打开；拒绝的形状同 searchOpen（可能是 superseded）。 */
+export function searchDup(
+  lib: LibraryId,
+  mode: DupMode,
+  name: string,
+  seq: number,
+  onEvent: (e: CatalogEvent) => void,
+): Promise<RootInfo> {
+  return invoke<RootInfo>("search_dup", { lib, mode, name, seq, onEvent: channel(onEvent) });
+}
+
+export function searchDupCancel(): Promise<void> {
+  return invoke<void>("search_dup_cancel");
+}
+
+/** 告知后端当前时区偏移（智能文件夹计数里“今天 / 最近 N 天”用）。 */
+export function searchClock(clock: Clock): Promise<void> {
+  return invoke<void>("search_clock", { clock });
+}
+
+export function indexStatus(): Promise<IndexStatus> {
+  return invoke<IndexStatus>("index_status");
+}
+
+export function indexRebuild(): Promise<void> {
+  return invoke<void>("index_rebuild");
+}
+
+export function smartList(): Promise<SmartFolder[]> {
+  return invoke<SmartFolder[]>("smart_list");
+}
+
+/** 最近一次算出的计数；第一次算出之前为空，之后的 smartCounts 事件会补上。 */
+export function smartCounts(): Promise<SmartCount[]> {
+  return invoke<SmartCount[]>("smart_counts");
+}
+
+/** 名字 trim 后 1 到 64 字，否则以 "badName" 拒绝。 */
+export function smartSave(name: string, query: SearchQuery): Promise<SmartFolder> {
+  return invoke<SmartFolder>("smart_save", { name, query });
+}
+
+export function smartUpdate(id: number, query: SearchQuery): Promise<void> {
+  return invoke<void>("smart_update", { id, query });
+}
+
+export function smartRename(id: number, name: string): Promise<void> {
+  return invoke<void>("smart_rename", { id, name });
+}
+
+export function smartDelete(id: number): Promise<void> {
+  return invoke<void>("smart_delete", { id });
+}
+
+export function onSearchEvent(handler: (e: SearchEvent) => void): Promise<() => void> {
+  return listen<SearchEvent>("search", (ev) => handler(ev.payload));
 }

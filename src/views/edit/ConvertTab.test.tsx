@@ -111,7 +111,7 @@ describe("ConvertTab 的 SVG 输出尺寸", () => {
 
   it("batch_selection_with_svg_shows_row_even_if_current_is_png", async () => {
     useCatalog.getState().reset();
-    useCatalog.getState().begin({ generation: 1, path: "/p", name: "p", recursive: true, focus: null });
+    useCatalog.getState().begin({ generation: 1, kind: "folder", path: "/p", name: "p", recursive: true, focus: null });
     useCatalog.getState().apply({ type: "batch", generation: 1, entries: [
       { id: 1, size: 1, mtimeMs: 1, relPath: "a.png" }, { id: 2, size: 1, mtimeMs: 1, relPath: "b.SVG" },
     ] });

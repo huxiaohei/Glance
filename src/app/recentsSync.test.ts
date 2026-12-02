@@ -16,7 +16,7 @@ const { useListView } = await import("../stores/listView");
 const { useNav } = await import("../stores/nav");
 const { useSelection } = await import("../stores/selection");
 
-const root = (generation: number): RootInfo => ({ generation, path: "/r", name: "r", recursive: true, focus: null });
+const root = (generation: number): RootInfo => ({ generation, kind: "folder", path: "/r", name: "r", recursive: true, focus: null });
 const w = (id: number) => ({ id, relPath: `${id}.png`, size: id, mtimeMs: 1 });
 
 /** 打开代号为 generation 的根目录，送入 n 张图（1..n）；scanDone 为真时扫描结束。 */

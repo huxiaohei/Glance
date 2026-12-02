@@ -77,7 +77,7 @@ const url = (id: number) => `glance://localhost/image/${id}?v=1-1`;
 function setup(ids: number[], dirs: Record<number, string> = {}) {
   const view = render(<App />);
   act(() => {
-    useCatalog.getState().begin({ generation: 1, path: "/p", name: "p", recursive: true, focus: null });
+    useCatalog.getState().begin({ generation: 1, kind: "folder", path: "/p", name: "p", recursive: true, focus: null });
     useCatalog.getState().apply({
       type: "batch",
       generation: 1,

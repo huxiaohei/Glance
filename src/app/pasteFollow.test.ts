@@ -40,7 +40,7 @@ beforeEach(() => {
   useGridCtx.setState({ reveal });
   reveal.mockClear();
   toggle.mockClear();
-  useCatalog.getState().begin({ generation: 1, path: "/r", name: "r", recursive: true, focus: null });
+  useCatalog.getState().begin({ generation: 1, kind: "folder", path: "/r", name: "r", recursive: true, focus: null });
   batch(w(1), w(2));
   useCatalog.getState().apply({ type: "done", generation: 1, total: 2 });
 });

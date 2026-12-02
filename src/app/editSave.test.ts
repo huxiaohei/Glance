@@ -46,7 +46,7 @@ beforeEach(() => {
   vi.mocked(editSave).mockResolvedValue(report());
   useSettings.setState({ settings: DEFAULT_SETTINGS });
   useCatalog.getState().reset();
-  useCatalog.getState().begin({ generation: 1, path: "/p", name: "p", recursive: true, focus: null });
+  useCatalog.getState().begin({ generation: 1, kind: "folder", path: "/p", name: "p", recursive: true, focus: null });
   add(1, 2, 3);
   useNav.getState().reset();
   useNav.getState().openSingle(2);

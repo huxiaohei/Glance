@@ -101,7 +101,7 @@ describe("Filmstrip", () => {
   });
 
   it("已有当前版本、档位不低于 320 的缩略图的项不再登记", async () => {
-    useCatalog.getState().begin({ generation: 1, path: "/r", name: "r", recursive: true, focus: null });
+    useCatalog.getState().begin({ generation: 1, kind: "folder", path: "/r", name: "r", recursive: true, focus: null });
     useCatalog.getState().apply({
       type: "batch",
       generation: 1,
@@ -116,7 +116,7 @@ describe("Filmstrip", () => {
   });
 
   it("generation 变化时重新登记", async () => {
-    const root = (generation: number) => ({ generation, path: "/r", name: "r", recursive: true, focus: null });
+    const root = (generation: number) => ({ generation, kind: "folder" as const, path: "/r", name: "r", recursive: true, focus: null });
     useCatalog.getState().begin(root(1));
     render(<Filmstrip list={flat(5)} current={1} />);
     await act(() => vi.advanceTimersByTimeAsync(50));

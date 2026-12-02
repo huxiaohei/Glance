@@ -6,7 +6,7 @@ import { useListView } from "./listView";
 import { EMPTY_GRID_CTX, useGridCtx } from "./gridCtx";
 import { selectOnly, toggle } from "../lib/selection";
 
-const root = (generation: number, path = "/r"): RootInfo => ({ generation, path, name: "r", recursive: true, focus: null });
+const root = (generation: number, path = "/r"): RootInfo => ({ generation, kind: "folder", path, name: "r", recursive: true, focus: null });
 const w = (id: number) => ({ id, relPath: `${id}.png`, size: 1, mtimeMs: 1 });
 
 beforeEach(() => {

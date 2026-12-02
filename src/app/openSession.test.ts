@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { CatalogEvent, RootInfo } from "../ipc/types";
 import { createOpener } from "./openSession";
 
-const info = (generation: number): RootInfo => ({ generation, path: "/r", name: "r", recursive: true, focus: null });
+const info = (generation: number): RootInfo => ({ generation, kind: "folder", path: "/r", name: "r", recursive: true, focus: null });
 const OK = { superseded: false, error: null };
 const done = (generation: number): CatalogEvent => ({ type: "done", generation, total: 0 });
 

@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import type { RootInfo } from "../ipc/types";
 import { changedIds, useCatalog } from "./catalog";
 
-const root = (generation: number): RootInfo => ({ generation, path: "/r", name: "r", recursive: true, focus: null });
+const root = (generation: number): RootInfo => ({ generation, kind: "folder", path: "/r", name: "r", recursive: true, focus: null });
 beforeEach(() => useCatalog.getState().reset());
 
 describe("catalog store", () => {

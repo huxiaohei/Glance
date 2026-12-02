@@ -51,7 +51,7 @@ afterEach(() => setLanguage("zh-CN"));
 
 const openRoot = () => {
   const c = useCatalog.getState();
-  c.begin({ generation: 1, path: "/r", name: "r", recursive: true, focus: null });
+  c.begin({ generation: 1, kind: "folder", path: "/r", name: "r", recursive: true, focus: null });
   c.apply({ type: "batch", generation: 1, entries: [{ id: 42, relPath: "a/x.png", size: 1, mtimeMs: 1 }] });
 };
 

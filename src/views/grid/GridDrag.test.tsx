@@ -92,7 +92,7 @@ describe("GridView 缩略图拖拽", () => {
 
   const setup = (rel: (id: number) => string = (id) => `${id}.jpg`) => {
     act(() => {
-      useCatalog.getState().begin({ generation: 1, path: "/p", name: "p", recursive: true, focus: null }, { restored: false });
+      useCatalog.getState().begin({ generation: 1, kind: "folder", path: "/p", name: "p", recursive: true, focus: null }, { restored: false });
     });
     const view = render(<GridView />);
     act(() => {

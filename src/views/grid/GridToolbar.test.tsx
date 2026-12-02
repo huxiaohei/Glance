@@ -30,7 +30,7 @@ describe("GridToolbar", () => {
   beforeEach(() => {
     vi.mocked(openFolder).mockResolvedValue("unreadable");
     useCatalog.setState({
-      root: { generation: 1, path: "/p", name: "p", recursive: false, focus: null },
+      root: { generation: 1, kind: "folder", path: "/p", name: "p", recursive: false, focus: null },
     });
     useListView.setState({ includeSubdirs: false });
   });

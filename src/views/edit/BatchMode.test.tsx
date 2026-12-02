@@ -122,7 +122,7 @@ const settle = () => act(async () => {
 /** 打开目录（1..5 号图），选中 [1,3,5]，焦点 3，进入批量模式。 */
 async function startBatchMode(tab: "compress" | "convert" = "compress") {
   act(() => {
-    useCatalog.getState().begin({ generation: 1, path: "/p", name: "p", recursive: true, focus: null });
+    useCatalog.getState().begin({ generation: 1, kind: "folder", path: "/p", name: "p", recursive: true, focus: null });
   });
   const r = render(<App />);
   add(1, 2, 3, 4, 5);
@@ -176,7 +176,7 @@ describe("批量模式", () => {
 
   it("arrows_do_nothing_in_single_edit", async () => {
     act(() => {
-      useCatalog.getState().begin({ generation: 1, path: "/p", name: "p", recursive: true, focus: null });
+      useCatalog.getState().begin({ generation: 1, kind: "folder", path: "/p", name: "p", recursive: true, focus: null });
     });
     render(<App />);
     add(1, 2, 3);
@@ -347,7 +347,7 @@ describe("批量模式", () => {
 
   it("focus_outside_ids_falls_back_to_first", async () => {
     act(() => {
-      useCatalog.getState().begin({ generation: 1, path: "/p", name: "p", recursive: true, focus: null });
+      useCatalog.getState().begin({ generation: 1, kind: "folder", path: "/p", name: "p", recursive: true, focus: null });
     });
     render(<App />);
     add(1, 2, 3);

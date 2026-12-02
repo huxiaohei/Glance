@@ -36,7 +36,7 @@ describe("useVisibleThumbs", () => {
   });
 
   it("只有 generation 变化（刷新且布局未变）也会重新请求", async () => {
-    const root = (generation: number) => ({ generation, path: "/r", name: "r", recursive: true, focus: null });
+    const root = (generation: number) => ({ generation, kind: "folder" as const, path: "/r", name: "r", recursive: true, focus: null });
     useCatalog.getState().begin(root(1));
     renderHook(() => useVisibleThumbs(layout, 0, 600, 320));
     await vi.advanceTimersByTimeAsync(50);

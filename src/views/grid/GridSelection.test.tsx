@@ -151,7 +151,7 @@ describe("GridView", () => {
 
   const open = (focus: number | null, generation = 1, restored = false) => {
     act(() => {
-      useCatalog.getState().begin({ generation, path: "/p", name: "p", recursive: true, focus }, { restored });
+      useCatalog.getState().begin({ generation, kind: "folder", path: "/p", name: "p", recursive: true, focus }, { restored });
     });
   };
   const add = (generation: number, ...idList: number[]) => {

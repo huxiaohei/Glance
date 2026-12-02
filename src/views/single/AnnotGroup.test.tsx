@@ -26,7 +26,7 @@ beforeEach(() => {
   vi.mocked(libraryAdd).mockReset();
   vi.mocked(libraryAdd).mockResolvedValue({ id: 9, name: "p", path: "/p", count: null, state: "ready", isDefault: false });
   useCatalog.getState().reset();
-  useCatalog.getState().begin({ generation: 1, path: "/p", name: "p", recursive: true, focus: null });
+  useCatalog.getState().begin({ generation: 1, kind: "folder", path: "/p", name: "p", recursive: true, focus: null });
   useCatalog.getState().apply({ type: "batch", generation: 1, entries: [{ id: 1, relPath: "1.png", size: 1, mtimeMs: 1 }] });
   useLibrary.setState({ rootLibs: [{ id: 9, rel: "" }], tags: null });
   useAnnots.setState({ generation: 1, map: new Map([[1, { id: 1, tags: ["角色", "赛博朋克"], rating: 4, hasNote: true }]]) });

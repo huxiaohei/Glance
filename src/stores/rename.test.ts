@@ -14,7 +14,7 @@ const ENTRIES = [
 
 function open(path = "/r", generation = 1) {
   const c = useCatalog.getState();
-  c.begin({ generation, path, name: "r", recursive: true, focus: null });
+  c.begin({ generation, kind: "folder", path, name: "r", recursive: true, focus: null });
   c.apply({ type: "batch", generation, entries: ENTRIES.map((e) => ({ ...e, size: 1, mtimeMs: 1 })) });
 }
 

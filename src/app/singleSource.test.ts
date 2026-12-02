@@ -8,7 +8,7 @@ import { getImageList } from "./useImageList";
 
 function openDir(path: string, files: { id: number; relPath: string; w?: number; h?: number }[]) {
   const generation = (useCatalog.getState().root?.generation ?? 0) + 1;
-  useCatalog.getState().begin({ generation, path, name: path.slice(1), recursive: true, focus: null });
+  useCatalog.getState().begin({ generation, kind: "folder", path, name: path.slice(1), recursive: true, focus: null });
   useCatalog.getState().apply({
     type: "batch",
     generation,

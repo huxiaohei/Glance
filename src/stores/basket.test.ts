@@ -4,7 +4,7 @@ import { basketItem, useBasket } from "./basket";
 import { useCatalog } from "./catalog";
 import { useToast } from "./toast";
 
-const root = (generation: number, path = "/r"): RootInfo => ({ generation, path, name: "r", recursive: true, focus: null });
+const root = (generation: number, path = "/r"): RootInfo => ({ generation, kind: "folder", path, name: "r", recursive: true, focus: null });
 const w = (id: number, relPath = `${id}.png`) => ({ id, relPath, size: 1, mtimeMs: 1 });
 const load = (ids: number[], path = "/r", gen = 1) => {
   const c = useCatalog.getState();

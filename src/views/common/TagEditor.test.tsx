@@ -23,7 +23,7 @@ beforeEach(() => {
   vi.mocked(fsUndo).mockResolvedValue({ kind: "annotate", failed: [] } as never);
   useCatalog.getState().reset();
   useNav.getState().reset();
-  useCatalog.getState().begin({ generation: 1, path: "/p", name: "p", recursive: true, focus: null });
+  useCatalog.getState().begin({ generation: 1, kind: "folder", path: "/p", name: "p", recursive: true, focus: null });
   useCatalog.getState().apply({
     type: "batch",
     generation: 1,

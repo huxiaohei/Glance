@@ -44,7 +44,7 @@ beforeEach(() => {
   vi.mocked(editSave).mockResolvedValue({ id: 10, name: "2_compressed.jpg", bytes: 500, token: 7, outside: false });
   useSettings.setState({ settings: DEFAULT_SETTINGS });
   useCatalog.getState().reset();
-  useCatalog.getState().begin({ generation: 1, path: "/p", name: "p", recursive: true, focus: null });
+  useCatalog.getState().begin({ generation: 1, kind: "folder", path: "/p", name: "p", recursive: true, focus: null });
   useCatalog.getState().apply({ type: "batch", generation: 1, entries: [{ id: 2, size: 1000, mtimeMs: 1, relPath: "2.jpg" }] });
   useNav.getState().reset();
   useNav.getState().openSingle(2);

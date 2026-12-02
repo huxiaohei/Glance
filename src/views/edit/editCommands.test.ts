@@ -19,7 +19,7 @@ beforeEach(() => {
   vi.mocked(editPreview).mockResolvedValue(null);
   vi.mocked(editResultUrl).mockReturnValue("glance://x");
   useCatalog.getState().reset();
-  useCatalog.getState().begin({ generation: 1, path: "/p", name: "p", recursive: true, focus: null });
+  useCatalog.getState().begin({ generation: 1, kind: "folder", path: "/p", name: "p", recursive: true, focus: null });
   useNav.getState().reset();
   useNav.getState().openSingle(2);
   off = registerEditCommands();

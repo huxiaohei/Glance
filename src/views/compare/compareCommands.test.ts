@@ -210,7 +210,7 @@ describe("对比视图命令", () => {
 describe("添加面板的键盘（按焦点区域分派）", () => {
   // 面板来源：当前文件夹里的 7 张（id 101..107，按文件名排序）
   function openRoot() {
-    useCatalog.getState().begin({ generation: 1, path: "/三国", name: "三国", recursive: true, focus: null });
+    useCatalog.getState().begin({ generation: 1, kind: "folder", path: "/三国", name: "三国", recursive: true, focus: null });
     useCatalog.getState().apply({
       type: "batch",
       generation: 1,

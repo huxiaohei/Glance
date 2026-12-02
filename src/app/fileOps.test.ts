@@ -47,7 +47,7 @@ beforeEach(() => {
   useListView.getState().resetForNewRoot(true);
   useToast.setState({ current: null });
   const c = useCatalog.getState();
-  c.begin({ generation: 1, path: "/r", name: "r", recursive: true, focus: null });
+  c.begin({ generation: 1, kind: "folder", path: "/r", name: "r", recursive: true, focus: null });
   c.apply({ type: "batch", generation: 1, entries: ENTRIES.map((e) => ({ ...e, size: 1, mtimeMs: 1 })) });
 });
 afterEach(() => vi.clearAllMocks());

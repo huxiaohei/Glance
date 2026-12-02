@@ -66,7 +66,7 @@ describe("App", () => {
       useSettings.setState({ settings: { ...DEFAULT_SETTINGS, language: "zh-CN" } });
       stop = startApplyingSettings();
       act(() => {
-        useCatalog.getState().begin({ generation: 1, path: "/p", name: "p", recursive: true, focus: 3 });
+        useCatalog.getState().begin({ generation: 1, kind: "folder", path: "/p", name: "p", recursive: true, focus: 3 });
         useCatalog.getState().apply({
           type: "batch",
           generation: 1,
@@ -91,7 +91,7 @@ describe("App 对比视图", () => {
 
   it("栈顶为 compare 时显示对比视图、网格隐藏；其上压入对比篮来源的单张时对比视图只隐藏不卸载", () => {
     act(() => {
-      useCatalog.getState().begin({ generation: 1, path: "/p", name: "p", recursive: true, focus: null });
+      useCatalog.getState().begin({ generation: 1, kind: "folder", path: "/p", name: "p", recursive: true, focus: null });
       useCatalog.getState().apply({
         type: "batch", generation: 1, entries: [1, 2].map((id) => ({ id, relPath: `${id}.jpg`, size: 1, mtimeMs: 1 })),
       });

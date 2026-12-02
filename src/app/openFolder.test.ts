@@ -30,7 +30,7 @@ const { DEFAULT_SETTINGS, useSettings } = await import("../stores/settings");
 const { useToast } = await import("../stores/toast");
 const { t } = await import("../i18n");
 
-const info = (generation: number, name: string): RootInfo => ({ generation, path: "/real/dir", name, recursive: true, focus: null });
+const info = (generation: number, name: string): RootInfo => ({ generation, kind: "folder", path: "/real/dir", name, recursive: true, focus: null });
 
 beforeEach(() => {
   useCatalog.getState().reset();

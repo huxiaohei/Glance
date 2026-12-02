@@ -16,7 +16,7 @@ import ComparePanel from "./ComparePanel";
 vi.mock("../../ipc/api");
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
 
-const ROOT: RootInfo = { generation: 1, path: "/三国", name: "三国", recursive: true, focus: null };
+const ROOT: RootInfo = { generation: 1, kind: "folder", path: "/三国", name: "三国", recursive: true, focus: null };
 
 function openRoot(relPaths: string[]) {
   useCatalog.getState().begin(ROOT);

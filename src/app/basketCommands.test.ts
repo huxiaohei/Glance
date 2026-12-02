@@ -25,7 +25,7 @@ beforeEach(() => {
   useBasket.setState({ order: [], items: new Map(), missing: new Set() });
   useSelection.getState().clear();
   const c = useCatalog.getState();
-  c.begin({ generation: 1, path: "/r", name: "r", recursive: false, focus: null });
+  c.begin({ generation: 1, kind: "folder", path: "/r", name: "r", recursive: false, focus: null });
   c.apply({
     type: "batch", generation: 1,
     entries: [1, 2, 3].map((i) => ({ id: i, relPath: `${i}.png`, size: 1, mtimeMs: 1 })),

@@ -32,7 +32,7 @@ beforeEach(() => {
   input = document.createElement("input");
   document.body.append(input);
   const c = useCatalog.getState();
-  c.begin({ generation: 1, path: "/r", name: "r", recursive: true, focus: null });
+  c.begin({ generation: 1, kind: "folder", path: "/r", name: "r", recursive: true, focus: null });
 });
 afterEach(() => {
   off();

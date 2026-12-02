@@ -12,7 +12,7 @@ beforeEach(() => {
   useCatalog.getState().reset();
   useBasket.setState({ order: [], items: new Map(), missing: new Set() });
   const c = useCatalog.getState();
-  c.begin({ generation: 1, path: "/r", name: "r", recursive: false, focus: null });
+  c.begin({ generation: 1, kind: "folder", path: "/r", name: "r", recursive: false, focus: null });
   c.apply({ type: "batch", generation: 1, entries: [{ id: 1, relPath: "a.png", size: 1, mtimeMs: 1 }] });
 });
 

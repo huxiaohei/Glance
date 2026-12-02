@@ -84,7 +84,7 @@ beforeEach(async () => {
   useNav.getState().reset();
   useSettings.setState({ settings: DEFAULT_SETTINGS });
   act(() => {
-    useCatalog.getState().begin({ generation: 1, path: "/p", name: "p", recursive: true, focus: null });
+    useCatalog.getState().begin({ generation: 1, kind: "folder", path: "/p", name: "p", recursive: true, focus: null });
     useCatalog.getState().apply({
       type: "batch",
       generation: 1,
