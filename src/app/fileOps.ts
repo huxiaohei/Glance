@@ -4,6 +4,7 @@ import { clipboardCopyImage, clipboardCopyPaths, fsCopy, fsMove, fsRename, fsTra
 import type { Dest, FileId, FsErrorCode, OpKind, OpReport, UndoReport } from "../ipc/types";
 import type { MessageKey } from "../i18n";
 import { lastSegment } from "../lib/lastSegment";
+import { isSearchRoot } from "../lib/rootKind";
 import { useBasket } from "../stores/basket";
 import { useCatalog } from "../stores/catalog";
 import { useCompareUi } from "../stores/compareUi";
@@ -182,12 +183,18 @@ export async function call<T>(busyText: string, work: () => Promise<T>): Promise
   }
 }
 
+/** 对话框的默认位置：当前根目录；搜索会话没有路径，不传。 */
+function dialogDefaultPath(): string | undefined {
+  const root = useCatalog.getState().root;
+  return isSearchRoot(root) ? undefined : root?.path;
+}
+
 /** 弹系统的选目录对话框（只选目录）；取消、已有对话框或操作在途、对话框出错都返回 null（出错时提示）。 */
 export async function pickDirectory(): Promise<string | null> {
   if (prompting || isBusy()) return null;
   prompting = true;
   try {
-    const picked = await openDialog({ directory: true, multiple: false, defaultPath: useCatalog.getState().root?.path });
+    const picked = await openDialog({ directory: true, multiple: false, defaultPath: dialogDefaultPath() });
     return typeof picked === "string" ? picked : null;
   } catch {
     showToast({ text: errorText("other") });
@@ -298,7 +305,7 @@ export async function pickAndTransfer(kind: TransferKind): Promise<void> {
     picked = await openDialog({
       directory: true,
       multiple: false,
-      defaultPath: useCatalog.getState().root?.path,
+      defaultPath: dialogDefaultPath(),
       title: t(TRANSFER[kind].pick),
     });
   } catch {

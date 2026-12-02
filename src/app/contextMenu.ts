@@ -2,6 +2,7 @@ import { t } from "../i18n";
 import { fsRecentTargets } from "../ipc/api";
 import { allNoCompressNames } from "../lib/editAvailability";
 import { lastSegment } from "../lib/lastSegment";
+import { isSearchRoot } from "../lib/rootKind";
 import { useAnimated } from "../stores/animated";
 import { useBasket } from "../stores/basket";
 import { useCatalog } from "../stores/catalog";
@@ -198,12 +199,15 @@ function popupQuietly(nodes: MenuNode[]): void {
 
 /** 目录树里一行的右键菜单：“设为素材库”。rel 为 "" 是“全部图片”一行，即当前根目录。 */
 export function buildDirMenu(rel: string): MenuNode[] {
+  // 搜索会话里的目录树是虚拟的，没有可登记的真实目录
+  if (isSearchRoot(useCatalog.getState().root)) return [];
   const target = rel === "" ? ({ kind: "root" } as const) : ({ kind: "dir", rel } as const);
   return [{ kind: "item", label: t("annot.makeLibrary"), enabled: true, run: () => void addLibrary(target) }];
 }
 
 export function showDirMenu(rel: string): void {
-  popupQuietly(buildDirMenu(rel));
+  const nodes = buildDirMenu(rel);
+  if (nodes.length > 0) popupQuietly(nodes);
 }
 
 /** 侧栏素材库一行的右键菜单：设为默认（已是默认时置灰）、移除素材库。 */

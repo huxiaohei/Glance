@@ -1,7 +1,9 @@
 import { t } from "../i18n";
 import { paste, pasteOpen } from "../ipc/api";
 import type { FileId, PasteReport, PasteTarget } from "../ipc/types";
+import { isSearchRoot } from "../lib/rootKind";
 import { pasteStamp } from "../lib/pasteStamp";
+import { useCatalog } from "../stores/catalog";
 import { useListView } from "../stores/listView";
 import { topView } from "../stores/nav";
 import { useSettings } from "../stores/settings";
@@ -17,6 +19,8 @@ type PasteView = "grid" | "single";
  *  设置对话框打开时也不行：useKeyboard 在设置打开的分支里会拦下命中的 Mod 组合键，不挡的话文字框里的粘贴会被吞掉。 */
 export function canPaste(): boolean {
   if (useSettings.getState().open) return false;
+  // 搜索会话没有可写入的目录
+  if (isSearchRoot(useCatalog.getState().root)) return false;
   const view = activeView();
   return view === "start" || view === "grid" || (view === "single" && singleSource() === "folder");
 }

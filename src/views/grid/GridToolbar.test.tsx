@@ -17,10 +17,12 @@ import { registerCommands } from "../../app/commands";
 import { useGridCtx } from "../../stores/gridCtx";
 import { useSelection } from "../../stores/selection";
 import { useBatch } from "../../stores/batch";
+import { useSearch } from "../../stores/search";
 
 vi.mock("../../app/openFolder", () => ({
   openFolder: vi.fn(),
   pickAndOpenFolder: vi.fn(),
+  openRecent: vi.fn(),
 }));
 
 vi.mock("../../app/nativeMenu", () => ({ popup: vi.fn() }));
@@ -268,5 +270,45 @@ describe("GridToolbar", () => {
         setLanguage(prev);
       }
     });
+  });
+});
+
+describe("GridToolbar 在搜索会话里", () => {
+  beforeEach(() => {
+    vi.mocked(popup).mockReset();
+    vi.mocked(popup).mockResolvedValue(undefined);
+    vi.mocked(recentsList).mockReturnValue(new Promise(() => {}));
+    useSearch.getState().reset();
+    useCatalog.setState({
+      root: { generation: 2, kind: "search", path: "", name: "搜索结果", recursive: true, focus: null },
+    });
+  });
+  afterEach(() => useSearch.getState().reset());
+
+  it("没有“包含子目录”复选框", () => {
+    render(<GridToolbar />);
+    expect(screen.queryByRole("checkbox")).toBeNull();
+  });
+
+  it("根按钮显示暂存的文件夹名", () => {
+    useSearch.setState({ stash: { root: { generation: 1, kind: "folder", path: "/p", name: "原文件夹", recursive: false, focus: null } } });
+    render(<GridToolbar />);
+    expect(screen.getByRole("button", { name: "原文件夹" }).className).toContain("grid-root");
+  });
+
+  it("菜单里没有“设为素材库”，选菜单项先清空搜索再打开", async () => {
+    const other = { path: "/q", name: "q", count: null, thumbs: [], pinned: false, exists: true, sort: null, includeSubdirs: null, groupBy: null };
+    useRecents.setState({ list: [other] });
+    const clear = vi.spyOn(useSearch.getState(), "clear");
+    useSearch.setState({ clear });
+    render(<GridToolbar />);
+    fireEvent.click(screen.getByRole("button", { name: "搜索结果" }));
+    await waitFor(() => expect(popup).toHaveBeenCalled());
+    const nodes = vi.mocked(popup).mock.calls[0][0];
+    const labels = nodes.map((n) => (n.kind === "item" ? n.label : "|"));
+    expect(labels).not.toContain(t("annot.makeLibrary"));
+    const first = nodes[0] as { run(): void };
+    first.run();
+    expect(clear).toHaveBeenCalledTimes(1);
   });
 });

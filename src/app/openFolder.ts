@@ -10,8 +10,10 @@ import { useSettings } from "../stores/settings";
 import { useThumbs } from "../stores/thumbs";
 import { showToast } from "../stores/toast";
 import { t } from "../i18n";
+import { isSearchRoot } from "../lib/rootKind";
 import { createOpener, type OpenResult } from "./openSession";
 import { flushRecents } from "./recentsSync";
+import { refreshSearch } from "./searchActions";
 
 /**
  * keepView：刷新同一目录；sort、groupBy：新目录开始时就采用的排序与分组方式（打开最近目录时恢复）；
@@ -104,6 +106,8 @@ export async function openRecent(entry: RecentEntry): Promise<void> {
 export async function refreshFolder(): Promise<void> {
   const root = useCatalog.getState().root;
   if (!root) return;
+  // 搜索会话没有路径可打开：重新求值当前查询（Task 27 起在会话中改发 searchUpdate）
+  if (isSearchRoot(root)) return refreshSearch();
   await openFolder(root.path, root.recursive, { keepView: true });
 }
 

@@ -1,4 +1,5 @@
 import { isScoreSort } from "../lib/deriveList";
+import { isSearchRoot } from "../lib/rootKind";
 import { recentsNote, thumbsWant } from "../ipc/api";
 import { useCatalog } from "../stores/catalog";
 import { useListView } from "../stores/listView";
@@ -33,7 +34,8 @@ function settle(call: () => Promise<unknown>): Promise<void> {
 /** 当前根目录的浏览状态；没有根目录或扫描未结束时为 null。 */
 function currentNote(): Note | null {
   const { root, scanning, entries } = useCatalog.getState();
-  if (!root || scanning) return null;
+  // 搜索会话没有路径，不进最近目录（设计 9.3）
+  if (!root || scanning || isSearchRoot(root)) return null;
   const view = topView();
   const last = view.kind === "single" ? view.id : useSelection.getState().focus;
   const { sort: listSort, includeSubdirs, groupBy: listGroup, sortBeforeSearch } = useListView.getState();

@@ -5,6 +5,7 @@ import { startNativeDrag } from "../../app/nativeDrag";
 import type { FileId } from "../../ipc/types";
 import { isLeavingWindow, isOutsideWindow } from "../../lib/dragOut";
 import { edgeScroll } from "../../lib/marquee";
+import { isSearchRoot } from "../../lib/rootKind";
 import { selectOnly } from "../../lib/selection";
 import { copyModifier, dragIds, selectModifier, transferPlan } from "../../lib/thumbDrag";
 import { useCatalog } from "../../stores/catalog";
@@ -35,6 +36,8 @@ interface Press {
 
 /** 指针下目录树的行所代表的相对目录（"" 为根目录）；不在任何行上为 null。 */
 function dropDirAt(x: number, y: number): string | null {
+  // 搜索会话里的目录树是虚拟的，不产生落点（DirTree 也不渲染 data-drop-dir，这里再兜一层）
+  if (isSearchRoot(useCatalog.getState().root)) return null;
   const row = document.elementFromPoint(x, y)?.closest<HTMLElement>("[data-drop-dir]");
   return row?.dataset.dropDir ?? null;
 }

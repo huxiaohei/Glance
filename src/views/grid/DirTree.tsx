@@ -2,6 +2,8 @@ import { memo } from "react";
 import { showDirMenu } from "../../app/contextMenu";
 import { t } from "../../i18n";
 import type { DirNode } from "../../lib/deriveList";
+import { isSearchRoot } from "../../lib/rootKind";
+import { useCatalog } from "../../stores/catalog";
 import { useDrag } from "../../stores/drag";
 import { useListView } from "../../stores/listView";
 
@@ -16,10 +18,13 @@ function DirTree({ nodes, total }: Props) {
   const filter = useListView((s) => s.dirFilter);
   const collapsed = useListView((s) => s.sidebarCollapsed.tree);
   const dropTarget = useDrag((s) => s.target); // 拖拽中的有效落点（相对目录，"" 为根目录）
+  // 搜索会话里目录树只用来筛选：不是拖放移动的目标，也没有“设为素材库”
+  const virtual = useCatalog((s) => isSearchRoot(s.root));
+  const dropAttr = (dir: string) => (virtual ? {} : { "data-drop-dir": dir });
   const select = (dir: string | null) => useListView.getState().setDirFilter(dir);
   const onMenu = (rel: string) => (e: React.MouseEvent) => {
     e.preventDefault();
-    showDirMenu(rel);
+    if (!virtual) showDirMenu(rel);
   };
 
   return (
@@ -37,7 +42,7 @@ function DirTree({ nodes, total }: Props) {
           <button
             type="button"
             className={itemClass(filter === null, dropTarget === "")}
-            data-drop-dir=""
+            {...dropAttr("")}
             onClick={() => select(null)}
             onContextMenu={onMenu("")}
           >
@@ -49,7 +54,7 @@ function DirTree({ nodes, total }: Props) {
               key={n.dir}
               type="button"
               className={itemClass(filter === n.dir, dropTarget === n.dir)}
-              data-drop-dir={n.dir}
+              {...dropAttr(n.dir)}
               style={{ paddingLeft: 16 + n.depth * 16 }}
               title={n.dir}
               onClick={() => select(n.dir)}
