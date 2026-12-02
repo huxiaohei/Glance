@@ -4,6 +4,7 @@
 pub mod mirror;
 pub mod model;
 pub mod query;
+pub mod store;
 pub mod text;
 
 #[allow(unused_imports)]
