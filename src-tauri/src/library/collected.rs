@@ -562,7 +562,7 @@ mod tests {
         fx.h.collected(vec![item], LIVE);
         fx.h.flush(SEC2);
         assert!(!q.exists());
-        assert!(fx.items(&lib).get("gone.png").is_none());
+        assert!(!fx.items(&lib).contains_key("gone.png"));
     }
 
     #[test]

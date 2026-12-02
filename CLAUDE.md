@@ -24,7 +24,7 @@ Glance 是 Tauri 2 + Rust + React 的本地看图工具（macOS 与 Windows）�
 npm run tauri dev                              # 开发模式启动
 npm run tauri build -- --bundles app           # 本机打 macOS 应用包（不需要签名密钥）
 cargo test --workspace                         # Rust 测试
-cargo clippy --workspace -- -D warnings        # Rust 静态检查
+cargo clippy --workspace --all-targets -- -D warnings  # Rust 静态检查（与 CI 一致）
 npm test                                       # 前端测试（Vitest）
 npm run ext:check                              # 浏览器扩展（extension/）类型检查
 npm run ext:build                              # 构建浏览器扩展到 extension/dist/（开发版用 ext:build:dev）

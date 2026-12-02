@@ -595,7 +595,7 @@ mod tests {
         let mut libs = [lib(1, "/X", &[("a.png", gone.clone())])];
         apply(
             &mut libs,
-            &[ap.clone()],
+            std::slice::from_ref(&ap),
             NOW,
             &FakeDisk::default().with("/X/a.png", 10, 1),
         );
@@ -794,7 +794,7 @@ mod tests {
             from: "/X/a.png".into(),
             to: "/X/b.png".into(),
         };
-        apply(&mut libs, &[cp.clone()], NOW, &d);
+        apply(&mut libs, std::slice::from_ref(&cp), NOW, &d);
         assert_eq!(libs[0].items["b.png"].tags, vec!["a"]);
         assert_eq!(libs[0].items["b.png~gone-77"].tags, vec!["乙"]);
         let snap = libs[0].items.clone();
@@ -818,7 +818,7 @@ mod tests {
             path: "/X/b.png".into(),
             restored: false,
         };
-        apply(&mut libs, &[ap.clone()], NOW, &disk);
+        apply(&mut libs, std::slice::from_ref(&ap), NOW, &disk);
         let it = &libs[0].items;
         assert_eq!(it["b.png"].tags, vec!["丁"]);
         assert_eq!(it["b.png~gone-77"].tags, vec!["乙"]);

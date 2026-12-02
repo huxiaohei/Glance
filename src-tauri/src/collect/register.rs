@@ -113,6 +113,8 @@ fn is_transient(exe: &Path) -> bool {
 }
 
 enum Inspect {
+    // 只在 macOS 上构造：Windows 上永远不报 NoBrowser
+    #[cfg_attr(windows, allow(dead_code))]
     NoBrowser,
     Ok,
     Bad(RepairReason),
