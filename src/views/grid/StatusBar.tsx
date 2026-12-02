@@ -9,6 +9,7 @@ import { useCatalog } from "../../stores/catalog";
 import { allNoCompressNames } from "../../lib/editAvailability";
 import { gridHints } from "../../lib/keyHints";
 import { useSearch } from "../../stores/search";
+import { searchCounts } from "../../lib/searchStatus";
 import { useSelection } from "../../stores/selection";
 import { unavailableTip } from "../../lib/unavailableTip";
 import { allUnavailable, useThumbs } from "../../stores/thumbs";
@@ -89,7 +90,8 @@ function useSelectedInLibrary(): boolean {
   }, [ids, entries, rootLibs]);
 }
 
-export default function StatusBar({ total }: { total: number }) {
+/** libs：搜索结果涉及的素材库数（由 GridView 按当前列表算）。 */
+export default function StatusBar({ total, libs = 0 }: { total: number; libs?: number }) {
   const watchFailed = useCatalog((s) => s.watchFailed);
   const selected = useSelection((s) => s.ids.size);
   const inBasket = useBasket((s) => s.order.length);
@@ -100,15 +102,30 @@ export default function StatusBar({ total }: { total: number }) {
   const codecTip = useUnavailableTip();
   const selectedInLibrary = useSelectedInLibrary();
   const searching = useSearch((s) => s.active || s.mode !== "idle");
+  const pending = useSearch((s) => searchCounts(s).pending);
+  const offline = useSearch((s) => searchCounts(s).offline);
+  const progress = useSearch((s) => s.progress);
+  const sep = <span aria-hidden="true">{t("status.sep")}</span>;
   return (
     <div className="status-bar">
       <span className="status-counts">
-        <span>{t("grid.total", { n: total })}</span>
+        {searching ? <span>{t("search.status.found", { n: total })}</span> : <span>{t("grid.total", { n: total })}</span>}
+        {searching && libs > 0 && sep}
+        {searching && libs > 0 && <span>{t("search.status.inLibs", { n: libs })}</span>}
+        {searching && pending > 0 && sep}
+        {searching && pending > 0 && <span>{t("search.status.pending", { n: pending })}</span>}
+        {searching && offline > 0 && sep}
+        {searching && offline > 0 && <span>{t("search.status.offline", { n: offline })}</span>}
         {selected > 0 && <span aria-hidden="true">{t("status.sep")}</span>}
         {selected > 0 && <span>{t("status.selected", { n: selected })}</span>}
         {inBasket > 0 && <span aria-hidden="true">{t("status.sep")}</span>}
         {inBasket > 0 && <span>{t("basket.status", { n: inBasket })}</span>}
       </span>
+      {!searching && progress && (
+        <span role="status">
+          {t("search.status.indexing", { done: progress.done.toLocaleString(), total: progress.total.toLocaleString() })}
+        </span>
+      )}
       {watchFailed && <span className="status-warn">{t("status.watchFailed")}</span>}
       {showHints && <KeyHints hints={gridHints({ selected, selectedNotInBasket: notInBasket, basket: inBasket, selectedInLibrary, searching, canSearch: true })} />}
       {selected > 0 && <BatchButton id="grid.batchCompress" label={t("status.compress")} busy={busy} blocked={codecTip ?? (noneCompressible ? t("edit.compress.unsupported") : null)} />}

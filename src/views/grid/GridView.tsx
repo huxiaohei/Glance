@@ -23,6 +23,10 @@ import GridToolbar from "./GridToolbar";
 import GroupHeader from "./GroupHeader";
 import { registerGridCommands } from "./gridCommands";
 import StatusBar from "./StatusBar";
+import NoResults from "../search/NoResults";
+import { libsInvolved } from "../../lib/searchStatus";
+import { useLibrary } from "../../stores/library";
+import { useSearch } from "../../stores/search";
 import ThumbCell from "./ThumbCell";
 import { onEyedropperClick, onEyedropperDoubleClick, onEyedropperPointerDown, useEyedropper } from "../../app/eyedropper";
 import { useMarquee } from "./useMarquee";
@@ -238,6 +242,10 @@ export default function GridView({ hidden = false }: { hidden?: boolean }) {
   // 根目录已不在：剩下的条目也都指向不存在的文件，直接显示空状态
   const empty = rootGone || (!scanning && list.groups.length === 0);
   const total = list.groups.reduce((n, g) => n + g.total, 0);
+  const searching = useSearch((s) => s.active || s.mode !== "idle");
+  const rootLibs = useLibrary((s) => s.rootLibs);
+  // 库数取当前列表里可见的图（含目录筛选；折叠的组里的图不算）；张数取各组总数
+  const libs = useMemo(() => (searching ? libsInvolved(list.ids, entries, rootLibs) : 0), [searching, list, entries, rootLibs]);
   // 不含子目录时列表为空，但当前范围内其实有下级图片：提示打开“包含子目录”
   const hintSubdirs = empty && !rootGone && !includeSubdirs &&
     (dirFilter === null ? tree.length > 0 : tree.some((n) => n.dir === dirFilter && n.total > n.count));
@@ -250,7 +258,9 @@ export default function GridView({ hidden = false }: { hidden?: boolean }) {
       <div className="grid-body">
         <Sidebar nodes={tree} total={entries.size} />
         <div className="grid-main" onContextMenu={onBlankContextMenu}>
-          {empty ? (
+          {empty && searching && !rootGone ? (
+            <NoResults />
+          ) : empty ? (
             <div className="grid-empty">
               <div>{t(rootGone ? "grid.rootGone" : "grid.empty")}</div>
               {hintSubdirs && <div>{t("grid.emptyHintSubdirs")}</div>}
@@ -317,7 +327,7 @@ export default function GridView({ hidden = false }: { hidden?: boolean }) {
           )}
         </div>
       </div>
-      <StatusBar total={total} />
+      <StatusBar total={total} libs={libs} />
       <DragBadge />
     </div>
   );

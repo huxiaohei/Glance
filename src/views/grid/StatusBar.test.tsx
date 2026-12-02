@@ -7,6 +7,7 @@ import { formatKey } from "../../app/keys";
 import { t } from "../../i18n";
 import { useCatalog } from "../../stores/catalog";
 import { useSelection } from "../../stores/selection";
+import { useSearch } from "../../stores/search";
 import { selectOnly, toggle } from "../../lib/selection";
 import { useBasket } from "../../stores/basket";
 import { registerBasketCommands } from "../../app/basketCommands";
@@ -209,5 +210,50 @@ describe("StatusBar", () => {
       act(() => useBatch.setState({ job: null, progress: null }));
       expect(btn.disabled).toBe(false);
     });
+  });
+});
+
+describe("StatusBar 搜索状态", () => {
+  beforeEach(() => {
+    useCatalog.getState().reset();
+    useSelection.getState().clear();
+    useBasket.setState({ order: [], items: new Map(), missing: new Set() });
+    useSearch.getState().reset();
+  });
+
+  it("搜索中显示结果计数与库数，不显示“共 N 张”", () => {
+    useSearch.getState().setMode("session");
+    useSearch.getState().setSession({ pending: 0, offline: 0 }, 1);
+    render(<StatusBar total={48} libs={2} />);
+    expect(screen.getByText(t("search.status.found", { n: 48 }))).toBeTruthy();
+    expect(screen.getByText(t("search.status.inLibs", { n: 2 }))).toBeTruthy();
+    expect(screen.queryByText(t("grid.total", { n: 48 }))).toBeNull();
+    expect(screen.queryByText(t("search.status.pending", { n: 3 }))).toBeNull();
+  });
+
+  it("pending 与 offline 大于 0 时追加说明", () => {
+    useSearch.getState().setMode("session");
+    useSearch.getState().setSession({ pending: 3, offline: 1 }, 1);
+    render(<StatusBar total={4} libs={1} />);
+    expect(screen.getByText(t("search.status.pending", { n: 3 }))).toBeTruthy();
+    expect(screen.getByText(t("search.status.offline", { n: 1 }))).toBeTruthy();
+  });
+
+  it("原地过滤用 inPlace 的 pending", () => {
+    useSearch.getState().setMode("inPlace");
+    useSearch.getState().setInPlace({ ids: new Set([1]), score: new Map(), pending: 2, offline: 0 });
+    render(<StatusBar total={1} libs={0} />);
+    expect(screen.getByText(t("search.status.pending", { n: 2 }))).toBeTruthy();
+    expect(screen.queryByText(t("search.status.inLibs", { n: 0 }))).toBeNull();
+  });
+
+  it("非搜索时建索引中显示进度，建完（done == total）消失", () => {
+    useSearch.getState().apply({ type: "progress", done: 3210, total: 10000 } as never);
+    const { rerender } = render(<StatusBar total={5} />);
+    expect(screen.getByText(t("search.status.indexing", { done: (3210).toLocaleString(), total: (10000).toLocaleString() }))).toBeTruthy();
+    useSearch.getState().apply({ type: "progress", done: 10000, total: 10000 } as never);
+    rerender(<StatusBar total={5} />);
+    expect(screen.queryByText(/3,210|3210/)).toBeNull();
+    expect(screen.getByText(t("grid.total", { n: 5 }))).toBeTruthy();
   });
 });

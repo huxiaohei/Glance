@@ -385,4 +385,14 @@ describe("GridView 搜索会话的进入与恢复", () => {
     expect(top).toBe(420);
     expect(useNav.getState().stack).toEqual([{ kind: "grid" }]);
   });
+
+  it("搜索结果为空时显示“没有找到”，不显示“打开其他文件夹”", () => {
+    const c = useCatalog.getState();
+    c.begin({ generation: 1, kind: "folder", path: "/p", name: "p", recursive: true, focus: null });
+    c.apply({ type: "done", generation: 1, total: 0 });
+    useSearch.getState().setQuery({ text: "zzz", scope: { kind: "folder" } });
+    render(<GridView />);
+    expect(screen.getByText(t("search.status.none"))).toBeTruthy();
+    expect(screen.queryByText(t("grid.empty"))).toBeNull();
+  });
 });
