@@ -12,6 +12,7 @@ vi.mock("../../app/searchActions", () => ({
 vi.mock("../../app/openFolder", () => ({ openFolder: vi.fn(async () => null) }));
 
 import { openSmartFolder } from "../../app/searchActions";
+import { tagsList } from "../../ipc/api";
 import { popup } from "../../app/nativeMenu";
 import { setLanguage, t } from "../../i18n";
 import type { SearchQuery } from "../../ipc/types";
@@ -94,11 +95,10 @@ describe("侧栏的智能文件夹与标签两段", () => {
     expect(names(container)).not.toContain(t("sidebar.smart"));
   });
 
-  it("标签段只显示计数最多的 8 个，末行“全部标签…”打开标签管理", () => {
-    useLibrary.setState({
-      tags: Array.from({ length: 11 }, (_, i) => ({ name: `标${i}`, count: i + 1, depth: 0 })),
-    });
+  it("标签段只显示计数最多的 8 个，末行“全部标签…”打开标签管理", async () => {
+    vi.mocked(tagsList).mockResolvedValue(Array.from({ length: 11 }, (_, i) => ({ name: `标${i}`, count: i + 1, depth: 0 })));
     render(<Sidebar nodes={[]} total={0} />);
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
     const rows = document.querySelectorAll(".tag-row");
     expect(rows.length).toBe(8);
     expect(rows[0].textContent).toContain("标10");
@@ -107,9 +107,10 @@ describe("侧栏的智能文件夹与标签两段", () => {
     expect(useTagManager.getState().open).toBe(true);
   });
 
-  it("点标签：查询里加上该标签，范围按默认（素材库里是全部素材库）", () => {
-    useLibrary.setState({ tags: [{ name: "角色", count: 3, depth: 0 }] });
+  it("点标签：查询里加上该标签，范围按默认（素材库里是全部素材库）", async () => {
+    vi.mocked(tagsList).mockResolvedValue([{ name: "角色", count: 3, depth: 0 }]);
     render(<Sidebar nodes={[]} total={0} />);
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
     fireEvent.click(screen.getByRole("button", { name: /角色/ }));
     const q = useSearch.getState().query;
     expect(q.tags).toEqual({ names: ["角色"], mode: "all" });
@@ -123,5 +124,32 @@ describe("侧栏的智能文件夹与标签两段", () => {
     expect(container.querySelector(".smart-list")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: t("sidebar.tags") }));
     expect(useListView.getState().sidebarCollapsed.tags).toBe(true);
+  });
+});
+
+describe("标签段按当前范围取", () => {
+  const flush = () => act(async () => { await Promise.resolve(); await Promise.resolve(); });
+
+  it("根只在一个库里：取该库的标签（不碰全局缓存），tags 事件后重取", async () => {
+    useLibrary.setState({ rootLibs: [{ id: 3, rel: "" }], tags: [{ name: "全局", count: 99, depth: 0 }] });
+    vi.mocked(tagsList).mockResolvedValue([{ name: "本库", count: 2, depth: 0 }]);
+    render(<Sidebar nodes={[]} total={0} />);
+    await flush();
+    expect(tagsList).toHaveBeenCalledWith(3);
+    expect(screen.getByRole("button", { name: /本库/ })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /全局/ })).toBeNull();
+    expect(useLibrary.getState().tags).toEqual([{ name: "全局", count: 99, depth: 0 }]);
+    vi.mocked(tagsList).mockResolvedValue([{ name: "新的", count: 5, depth: 0 }]);
+    act(() => useLibrary.getState().apply({ type: "tags" }));
+    await flush();
+    expect(screen.getByRole("button", { name: /新的/ })).toBeTruthy();
+  });
+
+  it("搜索会话或多个库：用全局列表", async () => {
+    useLibrary.setState({ rootLibs: [{ id: 3, rel: "" }, { id: 4, rel: "x" }], tags: [{ name: "全局", count: 9, depth: 0 }] });
+    render(<Sidebar nodes={[]} total={0} />);
+    await flush();
+    expect(tagsList).not.toHaveBeenCalledWith(3);
+    expect(screen.getByRole("button", { name: /全局/ })).toBeTruthy();
   });
 });

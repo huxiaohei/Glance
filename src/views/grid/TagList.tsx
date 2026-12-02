@@ -1,6 +1,9 @@
-import { memo, useEffect, useMemo } from "react";
+import { memo, useEffect, useMemo, useState } from "react";
 import { ensureTags } from "../../app/annotActions";
 import { t } from "../../i18n";
+import { tagsList } from "../../ipc/api";
+import type { TagInfo } from "../../ipc/types";
+import { isSearchRoot } from "../../lib/rootKind";
 import { defaultScope, setCond } from "../../lib/searchQuery";
 import { tagKey } from "../../lib/tagSuggest";
 import { useCatalog } from "../../stores/catalog";
@@ -28,9 +31,29 @@ function searchTag(name: string): void {
  * 侧栏的标签一段（设计 10.4）：计数最多的 8 个，点一下按标签搜索；末行“全部标签…”打开标签管理。
  */
 function TagList() {
-  const all = useLibrary((s) => s.tags);
+  const globalTags = useLibrary((s) => s.tags);
+  const rootLibs = useLibrary((s) => s.rootLibs);
+  const rev = useLibrary((s) => s.tagsRev);
+  const inSearch = useCatalog((s) => isSearchRoot(s.root));
   const collapsed = useListView((s) => s.sidebarCollapsed.tags);
-  useEffect(() => ensureTags(), [all]);
+  // 根只属于一个库（且不是搜索会话）时取这个库自己的标签，放在本地状态里，不动 TagManager 共用的全局缓存
+  const libId = !inSearch && rootLibs.length === 1 ? rootLibs[0].id : null;
+  const [local, setLocal] = useState<{ id: number; tags: TagInfo[] } | null>(null);
+  useEffect(() => {
+    if (libId === null) return;
+    let live = true;
+    Promise.resolve()
+      .then(() => tagsList(libId))
+      .then((tags) => live && setLocal({ id: libId, tags: tags ?? [] }))
+      .catch(() => live && setLocal({ id: libId, tags: [] }));
+    return () => {
+      live = false;
+    };
+  }, [libId, rev]);
+  useEffect(() => {
+    if (libId === null) ensureTags();
+  }, [libId, globalTags]);
+  const all = libId !== null ? (local?.id === libId ? local.tags : null) : globalTags;
   const top = useMemo(
     () => [...(all ?? [])].sort((a, b) => b.count - a.count || a.name.localeCompare(b.name)).slice(0, SIDEBAR_TAGS),
     [all],

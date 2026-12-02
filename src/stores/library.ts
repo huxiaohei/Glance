@@ -8,6 +8,8 @@ export interface LibraryState {
   rootLibs: RootLib[];
   /** null 表示还没取或已失效，用到时再向后端要 */
   tags: TagInfo[] | null;
+  /** 每收到一次 tags 事件加一（全局缓存已失效时也变），按范围自取标签的地方据此重取 */
+  tagsRev: number;
   /** keep（刷新）时保留 rootLibs，等新代号的第一条 RootLibs 替换；先于 begin 到达的新代号 RootLibs 在这里补上。 */
   begin(generation: number, keep?: boolean): void;
   setTags(t: TagInfo[] | null): void;
@@ -22,6 +24,7 @@ export const useLibrary = create<LibraryState>((set) => ({
   generation: 0,
   rootLibs: [],
   tags: null,
+  tagsRev: 0,
   begin: (generation, keep) => {
     const mine = pending && pending.generation === generation ? pending.items : null;
     if (pending && pending.generation <= generation) pending = null;
@@ -40,7 +43,7 @@ export const useLibrary = create<LibraryState>((set) => ({
           }
           return e.generation === s.generation ? { rootLibs: e.items } : s;
         case "tags":
-          return s.tags === null ? s : { tags: null };
+          return { tags: null, tagsRev: s.tagsRev + 1 };
         default:
           return s;
       }

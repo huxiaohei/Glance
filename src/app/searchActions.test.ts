@@ -317,6 +317,15 @@ describe("搜索会话：进入与恢复", () => {
     expect(searchUpdate).not.toHaveBeenCalled();
   });
 
+  it("智能文件夹还没进完就打开别的文件夹：editingSmart 清掉", async () => {
+    useSearch.getState().setEditingSmart(4);
+    openPath.mockImplementationOnce(async (path: string, recursive: boolean) => ({
+      generation: 9, kind: "folder", path, name: "z", recursive, focus: null,
+    }));
+    await openFolder("/z");
+    expect(useSearch.getState().editingSmart).toBeNull();
+  });
+
   it("进入：根换成搜索根、条目是结果，暂存记下原文件夹，计数按代号记下", async () => {
     openWith(5, [10, 11]);
     const before = listSnapshot();

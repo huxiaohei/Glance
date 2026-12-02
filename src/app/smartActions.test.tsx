@@ -12,6 +12,7 @@ import { useCatalog } from "../stores/catalog";
 import { useLibrary } from "../stores/library";
 import { useSearch } from "../stores/search";
 import { useSmart } from "../stores/smart";
+import { useToast } from "../stores/toast";
 import ConfirmPrompt from "../views/common/ConfirmPrompt";
 import NamePrompt from "../views/common/NamePrompt";
 import { openSmartFolder } from "./searchActions";
@@ -117,5 +118,30 @@ describe("打开", () => {
     await editSmart({ id: 4, name: "封面", query: Q });
     expect(openSmartFolder).toHaveBeenCalledWith(expect.objectContaining({ id: 4 }));
     expect(useSearch.getState().barOpen).toBe(true);
+  });
+});
+
+describe("名字不合格", () => {
+  it("保存被后端以 badName 拒绝：提示名字长度", async () => {
+    vi.mocked(smartSave).mockRejectedValue("badName");
+    render(<NamePrompt />);
+    act(() => useSearch.getState().setQuery(Q));
+    let done!: Promise<void>;
+    act(() => { done = saveSmart(); });
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "x".repeat(65) } });
+    fireEvent.click(screen.getByRole("button", { name: t("smart.save") }));
+    await act(async () => { await done; });
+    expect(useToast.getState().current?.text).toBe(t("smart.badName"));
+  });
+
+  it("改名被拒绝：同样提示", async () => {
+    vi.mocked(smartRename).mockRejectedValue("badName");
+    render(<NamePrompt />);
+    let done!: Promise<void>;
+    act(() => { done = renameSmart({ id: 4, name: "封面", query: Q }); });
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "x".repeat(65) } });
+    fireEvent.click(screen.getByRole("button", { name: t("smart.rename") }));
+    await act(async () => { await done; });
+    expect(useToast.getState().current?.text).toBe(t("smart.badName"));
   });
 });

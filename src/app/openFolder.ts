@@ -12,7 +12,7 @@ import { showToast } from "../stores/toast";
 import { t } from "../i18n";
 import { isSearchRoot } from "../lib/rootKind";
 import { clockNow } from "../lib/searchQuery";
-import type { Stash } from "../stores/search";
+import { useSearch, type Stash } from "../stores/search";
 import { createOpener, type OpenResult } from "./openSession";
 import { flushRecents } from "./recentsSync";
 import { refreshSearch } from "./searchActions";
@@ -56,6 +56,8 @@ const opener = createOpener<OpenTag>({
     }
     // 搜索会话中打开别的文件夹：暂存与搜索一并丢弃
     discardSearchSession();
+    // 智能文件夹的进入还没完成时就打开别的文件夹：discardSearchSession 不会清，这里补清编辑状态
+    useSearch.getState().setEditingSmart(null);
     useThumbs.getState().reset();
     // 在条目到达之前定下排序与分组方式，网格不会先按旧的显示、定位后再重排
     useListView.getState().resetForNewRoot(info.recursive, tag?.sort);
