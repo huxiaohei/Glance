@@ -9,6 +9,7 @@ pub mod heif;
 pub mod psd;
 mod oklab;
 mod palette;
+mod phash;
 mod quantize;
 pub mod raster;
 mod removebg;
@@ -31,6 +32,7 @@ pub use oklab::{Lab, delta_e, oklab_to_srgb, pack_lab, srgb_to_oklab, unpack_lab
 pub use palette::{
     ColorTarget, Palette, Preset, Swatch, color_matches, color_score, dominant_colors,
 };
+pub use phash::{hamming, pair_distance, phash, phash_center};
 pub use quantize::quantize;
 pub use removebg::{RemoveBg, pick, remove_bg};
 pub use error::ImagingError;
