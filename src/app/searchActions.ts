@@ -405,11 +405,15 @@ export function startInPlaceSync(): () => void {
   });
   const offCatalog = useCatalog.subscribe((s, prev) => {
     if (s.root?.generation !== prev.root?.generation) {
-      // 换根：旧结果立即作废（不留在新条目上闪现），整份重查
       if (useSearch.getState().mode !== "inPlace") return;
       seq++;
       resultGen = null;
-      useSearch.getState().setInPlace({ ids: new Set(), score: new Map(), pending: 0, offline: 0 });
+      // 换根：旧结果立即作废（不留在新条目上闪现），整份重查。
+      // 同一路径重开（Mod+R 刷新、切换包含子目录、进入失败后保留视图重开）：同路径的 FileId 不变，
+      // 旧结果留着继续过滤，等整份重查的结果到达再替换，网格不闪空、滚动位置不被夹回顶部
+      if (!s.root || !prev.root || s.root.path !== prev.root.path) {
+        useSearch.getState().setInPlace({ ids: new Set(), score: new Map(), pending: 0, offline: 0 });
+      }
       schedule(true);
       return;
     }

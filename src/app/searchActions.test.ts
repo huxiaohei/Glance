@@ -195,13 +195,40 @@ describe("换根", () => {
     searchQuery.mockResolvedValue(result([1, 2]));
     useSearch.getState().setQuery(q("a"));
     await flush();
-    useCatalog.getState().begin(root(2));
+    useCatalog.getState().begin({ ...root(2), path: "/q", name: "q" });
     setEntries([1, 2, 3]);
     expect(useSearch.getState().inPlace!.ids.size).toBe(0);
     searchQuery.mockResolvedValue(result([3]));
     await vi.advanceTimersByTimeAsync(300);
     expect([...useSearch.getState().inPlace!.ids]).toEqual([3]);
     expect(searchQuery.mock.calls[searchQuery.mock.calls.length - 1][2]).toBe(2);
+  });
+});
+
+describe("原地过滤中刷新（同一路径换会话代号）", () => {
+  it("旧结果留着直到新结果到达再换，不先清空；过期的返回照样丢弃", async () => {
+    searchQuery.mockResolvedValue(result([1, 2]));
+    useSearch.getState().setQuery(q("a"));
+    await flush();
+    let resolve!: (r: SearchQueryResult) => void;
+    searchQuery.mockReturnValue(new Promise<SearchQueryResult>((r) => { resolve = r; }));
+    openPath.mockImplementationOnce(async (path: string, recursive: boolean, _seq, _restore, onEvent: (e: unknown) => void) => {
+      onEvent({ type: "batch", generation: 2, entries: [1, 2, 3, 4].map((id) => ({ id, relPath: `${id}.png`, size: 1, mtimeMs: 1 })) });
+      onEvent({ type: "done", generation: 2, total: 4 });
+      return { generation: 2, kind: "folder", path, name: "r", recursive, focus: null };
+    });
+    await refreshFolder();
+    expect(useCatalog.getState().root?.generation).toBe(2);
+    // 网格不闪空：上一份结果（同路径的 FileId 不变）在新结果到达前照常过滤
+    expect(useSearch.getState().mode).toBe("inPlace");
+    expect([...useSearch.getState().inPlace!.ids]).toEqual([1, 2]);
+    await vi.advanceTimersByTimeAsync(300);
+    expect(searchQuery.mock.calls[searchQuery.mock.calls.length - 1][2]).toBe(2);
+    expect([...useSearch.getState().inPlace!.ids]).toEqual([1, 2]);
+    // 新结果整份替换，不并入旧结果（刷新是整份重算）
+    resolve(result([2]));
+    await flush();
+    expect([...useSearch.getState().inPlace!.ids]).toEqual([2]);
   });
 });
 
