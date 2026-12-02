@@ -2,6 +2,7 @@
 //! `cargo run --release -p gen-fixtures -- photos --out fixtures/photos`
 //! `cargo test --release -p glance --test index_build -- --ignored --nocapture`
 //!
+//! 没有 `fixtures/photos` 时测试失败（不是跳过）。
 //! 用正式的 `Handle::start`（工作线程数与正式相同）对 `fixtures/photos` 建索引，空缩略图缓存，
 //! 文件刚生成过、多半在系统文件缓存里（冷缓存不测）。打印每张平均耗时与外推到 1 万张的时间，
 //! 另在单线程上逐段计时（元数据、特征、其中的缩小解码与主色）。
@@ -35,13 +36,12 @@ fn median(mut v: Vec<Duration>) -> Duration {
 #[ignore]
 fn index_build() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../fixtures/photos");
-    if !root.exists() {
-        println!(
-            "跳过：{} 不存在，先运行 gen-fixtures photos --out fixtures/photos",
-            root.display()
-        );
-        return;
-    }
+    // 没有样张不能算通过：明确失败，免得计时没跑也显示 ok。
+    assert!(
+        root.exists(),
+        "{} 不存在：先运行 cargo run --release -p gen-fixtures -- photos --out fixtures/photos",
+        root.display()
+    );
     let root = root.canonicalize().unwrap();
     let mut files: Vec<PathBuf> = std::fs::read_dir(&root)
         .unwrap()
