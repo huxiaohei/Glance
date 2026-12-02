@@ -9,10 +9,11 @@ use std::sync::{Arc, Mutex};
 use super::details::file_meta;
 use super::events::{CatalogEvent, Dim, Entry, OpenError};
 use super::reconcile::FsHint;
-use super::registry::Registry;
+use super::registry::{FileId, Registry};
 use super::scan::{Stamp, is_image_path, scan};
 use super::watch::SessionMsg;
 use crate::decode::{CodecState, Decoder};
+use crate::search::worker::EntryMeta;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct OpenTarget {
@@ -230,6 +231,73 @@ pub fn run(
     known
 }
 
+/// 当前目录会话已推给前端的条目（与前端看到的一致，随事件更新）：“当前文件夹”搜索懒建索引时用。
+#[derive(Default)]
+pub struct Known {
+    generation: u32,
+    root: PathBuf,
+    recursive: bool,
+    /// FileId → （相对根的 `/` 分隔路径，大小、修改时间、尺寸、拍摄时间）。
+    items: HashMap<u32, (String, EntryMeta)>,
+}
+
+impl Known {
+    fn reset(&mut self, generation: u32, root: PathBuf, recursive: bool) {
+        *self = Known {
+            generation,
+            root,
+            recursive,
+            items: HashMap::new(),
+        };
+    }
+
+    /// 按会话推给前端的事件更新；别的会话的事件不管。
+    pub fn apply(&mut self, ev: &CatalogEvent) {
+        match ev {
+            CatalogEvent::Batch {
+                generation,
+                entries,
+            } if *generation == self.generation => {
+                for e in entries {
+                    let it = self
+                        .items
+                        .entry(e.id)
+                        .or_insert_with(|| (String::new(), EntryMeta::default()));
+                    it.0.clone_from(&e.rel_path);
+                    it.1.size = e.size;
+                    it.1.mtime_ms = e.mtime_ms;
+                }
+            }
+            CatalogEvent::Dims { generation, items } if *generation == self.generation => {
+                for d in items {
+                    if let Some(it) = self.items.get_mut(&d.id) {
+                        if let (Some(w), Some(h)) = (d.w, d.h) {
+                            (it.1.w, it.1.h) = (w, h);
+                        }
+                        it.1.shot_ms = d.shot;
+                    }
+                }
+            }
+            CatalogEvent::Removed { generation, ids } if *generation == self.generation => {
+                for id in ids {
+                    self.items.remove(id);
+                }
+            }
+            CatalogEvent::Renamed { generation, items } if *generation == self.generation => {
+                for r in items {
+                    if let Some(it) = self.items.get_mut(&r.id) {
+                        it.0.clone_from(&r.rel_path);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// 当前会话的根、是否含子目录与条目（绝对路径）。
+pub type KnownSnapshot = (PathBuf, bool, Vec<(FileId, PathBuf, EntryMeta)>);
+
 struct Current {
     generation: u32,
     /// 见过的最大请求序号。
@@ -248,6 +316,8 @@ pub struct Sessions {
     codecs: &'static CodecState,
     /// 搜索索引线程：文件操作的提示也转给它（没有会话时照样转）。
     index: Mutex<Option<crate::search::Handle>>,
+    /// 当前会话的条目快照：`attach_scoped` 时清空，会话线程发事件时更新。
+    known: Arc<Mutex<Known>>,
 }
 
 impl Default for Sessions {
@@ -269,6 +339,7 @@ impl Sessions {
             }),
             codecs,
             index: Mutex::new(None),
+            known: Arc::default(),
         }
     }
 
@@ -315,9 +386,40 @@ impl Sessions {
     ) {
         let mut cur = self.current.lock().unwrap();
         if cur.generation == generation && cur.cancel.is_some() {
+            self.known.lock().unwrap_or_else(|e| e.into_inner()).reset(
+                generation,
+                root.clone(),
+                recursive,
+            );
             cur.attached = Some((root, tx));
             cur.recursive = recursive;
         }
+    }
+
+    /// 条目快照的写入端：会话线程把发给前端的每条事件也交给它（[`Known::apply`]）。
+    pub fn known_sink(&self) -> Arc<Mutex<Known>> {
+        self.known.clone()
+    }
+
+    /// `generation` 是当前会话时，取它的根、是否含子目录与全部条目；否则 `None`。
+    pub fn known_of(&self, generation: u32) -> Option<KnownSnapshot> {
+        if self.current().map(|c| c.0) != Some(generation) {
+            return None;
+        }
+        let k = self.known.lock().unwrap_or_else(|e| e.into_inner());
+        if k.generation != generation {
+            return None;
+        }
+        let items = k
+            .items
+            .iter()
+            .map(|(&id, (rel, m))| {
+                let mut p = k.root.clone();
+                p.extend(rel.split('/'));
+                (FileId(id), p, *m)
+            })
+            .collect();
+        Some((k.root.clone(), k.recursive, items))
     }
 
     /// 测试用：含子目录的 [`attach_scoped`](Self::attach_scoped)。
@@ -923,6 +1025,88 @@ mod tests {
         s.note(7);
         assert!(s.begin(6).is_none());
         assert!(!cancel.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn known_snapshot_follows_the_session_events() {
+        use crate::catalog::events::RenamedItem;
+        let s = Sessions::default();
+        s.note(1);
+        let (g, _) = s.begin(1).unwrap();
+        let (tx, _rx) = std::sync::mpsc::channel();
+        s.attach_scoped(g, PathBuf::from("/r"), false, tx);
+        let sink = s.known_sink();
+        let entry = |id, rel: &str| Entry {
+            id,
+            rel_path: rel.into(),
+            size: 10,
+            mtime_ms: 20,
+        };
+        {
+            let mut k = sink.lock().unwrap();
+            k.apply(&CatalogEvent::Batch {
+                generation: g,
+                entries: vec![entry(1, "a.png"), entry(2, "b.png"), entry(3, "c.png")],
+            });
+            // 别的会话的事件不算。
+            k.apply(&CatalogEvent::Batch {
+                generation: g + 1,
+                entries: vec![entry(9, "x.png")],
+            });
+            k.apply(&CatalogEvent::Dims {
+                generation: g,
+                items: vec![Dim {
+                    id: 1,
+                    w: Some(4),
+                    h: Some(3),
+                    shot: Some(7),
+                }],
+            });
+            k.apply(&CatalogEvent::Removed {
+                generation: g,
+                ids: vec![2],
+            });
+            k.apply(&CatalogEvent::Renamed {
+                generation: g,
+                items: vec![RenamedItem {
+                    id: 3,
+                    rel_path: "d/c2.png".into(),
+                }],
+            });
+        }
+        let (root, recursive, mut items) = s.known_of(g).unwrap();
+        assert_eq!((root, recursive), (PathBuf::from("/r"), false));
+        items.sort_by_key(|x| x.0.0);
+        let meta = EntryMeta {
+            size: 10,
+            mtime_ms: 20,
+            w: 4,
+            h: 3,
+            shot_ms: Some(7),
+        };
+        assert_eq!(
+            items,
+            vec![
+                (FileId(1), PathBuf::from("/r/a.png"), meta),
+                (
+                    FileId(3),
+                    PathBuf::from("/r/d/c2.png"),
+                    EntryMeta {
+                        size: 10,
+                        mtime_ms: 20,
+                        ..Default::default()
+                    }
+                ),
+            ]
+        );
+        assert!(s.known_of(g + 1).is_none());
+        // 下一次打开清掉快照。
+        s.note(2);
+        let (g2, _) = s.begin(2).unwrap();
+        assert!(s.known_of(g).is_none());
+        let (tx, _rx) = std::sync::mpsc::channel();
+        s.attach_scoped(g2, PathBuf::from("/q"), true, tx);
+        assert_eq!(s.known_of(g2).unwrap().2.len(), 0);
     }
 
     #[test]

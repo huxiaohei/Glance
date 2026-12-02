@@ -78,6 +78,8 @@ pub async fn open_path(
     // 也不占主线程或异步运行时的核心线程。
     let registry = Arc::clone(&registry);
     let library = app.state::<crate::library::Handle>().inner().clone();
+    // 发给前端的条目同时记进会话快照，供“当前文件夹”搜索取用。
+    let known = sessions.known_sink();
     std::thread::Builder::new()
         .name("glance-session".into())
         .spawn(move || {
@@ -89,6 +91,10 @@ pub async fn open_path(
                 (tx, rx),
                 library,
                 Box::new(move |event| {
+                    known
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .apply(&event);
                     // webview 可能已经消失，发送失败不是错误。
                     let _ = on_event.send(event);
                 }),

@@ -367,7 +367,7 @@ fn in_range<T: PartialOrd + Copy>(v: T, r: &[Option<T>; 2]) -> bool {
     r[0].is_none_or(|lo| v >= lo) && r[1].is_none_or(|hi| v <= hi)
 }
 
-fn under(rel: &str, prefix: &str) -> bool {
+pub(super) fn under(rel: &str, prefix: &str) -> bool {
     let p = prefix.trim_end_matches('/');
     p.is_empty() || (rel.len() > p.len() && rel.starts_with(p) && rel.as_bytes()[p.len()] == b'/')
 }
@@ -582,7 +582,19 @@ fn text_score(c: &Compiled, f: &Folded) -> Option<u32> {
 }
 
 pub fn eval_index(ix: &Index, c: &Compiled, dir_prefix: Option<&str>, exclude: &[String]) -> Eval {
+    eval_scoped(ix, c, dir_prefix, exclude, false)
+}
+
+/// 同 [`eval_index`]；`direct` 为真时只看前缀（没有前缀时是根）的直接下级。
+pub fn eval_scoped(
+    ix: &Index,
+    c: &Compiled,
+    dir_prefix: Option<&str>,
+    exclude: &[String],
+    direct: bool,
+) -> Eval {
     let mut out = Eval::default();
+    let parent = dir_prefix.unwrap_or("").trim_end_matches('/');
     if c.needs_annot && matches!(ix.kind, RootKind::Dir) {
         // 库外的图没有标注：任何标注条件（含“没有标签”）都不命中。
         return out;
@@ -608,6 +620,9 @@ pub fn eval_index(ix: &Index, c: &Compiled, dir_prefix: Option<&str>, exclude: &
             continue;
         }
         if exclude.iter().any(|p| under(&rec.rel, p)) {
+            continue;
+        }
+        if direct && rec.rel.rsplit_once('/').map_or("", |(d, _)| d) != parent {
             continue;
         }
         if c.similar.as_ref().and_then(|s| s.exclude_rel.as_deref()) == Some(rec.rel.as_str()) {

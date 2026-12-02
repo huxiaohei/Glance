@@ -2,6 +2,7 @@
 #![allow(dead_code)]
 
 pub mod build;
+pub mod commands;
 pub mod events;
 pub mod mirror;
 pub mod model;
