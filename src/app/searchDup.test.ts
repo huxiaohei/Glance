@@ -6,13 +6,15 @@ import { toImageEntry } from "../lib/deriveList";
 const searchDup = vi.fn();
 const searchDupCancel = vi.fn();
 const searchOpen = vi.fn();
+const searchQuery = vi.fn();
+const searchUpdate = vi.fn();
 const openPath = vi.fn();
 vi.mock("../ipc/api", () => ({
   searchDup: (...a: unknown[]) => searchDup(...a),
   searchDupCancel: (...a: unknown[]) => searchDupCancel(...a),
   searchOpen: (...a: unknown[]) => searchOpen(...a),
-  searchQuery: vi.fn(),
-  searchUpdate: vi.fn(),
+  searchQuery: (...a: unknown[]) => searchQuery(...a),
+  searchUpdate: (...a: unknown[]) => searchUpdate(...a),
   openPath: (...a: unknown[]) => openPath(...a),
   recentsList: () => Promise.resolve([]),
   recentsNote: () => Promise.resolve(),
@@ -58,7 +60,7 @@ function dupRoot(onEvent: Ev, opts: { emit?: boolean } = {}): RootInfo {
 let stop: () => void;
 beforeEach(() => {
   vi.useFakeTimers();
-  for (const m of [searchDup, searchDupCancel, searchOpen, openPath]) m.mockReset();
+  for (const m of [searchDup, searchDupCancel, searchOpen, searchQuery, searchUpdate, openPath]) m.mockReset();
   searchDupCancel.mockResolvedValue(undefined);
   useSearch.getState().reset();
   useCatalog.getState().reset();
@@ -190,5 +192,43 @@ describe("enterDupSession", () => {
     openPath.mockImplementationOnce(async (path: string, recursive: boolean) => ({ generation: 9, kind: "folder", path, name: "z", recursive, focus: null }));
     await openFolder("/z");
     expect(searchDupCancel).not.toHaveBeenCalled();
+  });
+
+  it("再次查重：不发 searchDupCancel，旧运行的进度与被取代的结果不影响新的一次", async () => {
+    let rejectOld!: (e: unknown) => void;
+    searchDup.mockImplementationOnce(() => new Promise<RootInfo>((_r, rej) => { rejectOld = rej; }));
+    const first = actions.enterDupSession(3, "exact");
+    await vi.advanceTimersByTimeAsync(0);
+    searchDup.mockImplementationOnce(async (_l, _m, _n, _s, onEvent: Ev) => dupRoot(onEvent));
+    const second = actions.enterDupSession(3, "near");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(searchDupCancel).not.toHaveBeenCalled();
+    rejectOld({ code: "superseded" });
+    await Promise.all([first, second]);
+    expect(useCatalog.getState().root?.kind).toBe("search");
+    expect(useSearch.getState().dup).toBe(true);
+    expect(useSearch.getState().dupRunning).toBe(false);
+    expect(useToast.getState().current).toBeNull();
+  });
+
+  it("进入前有查询与筛选条：进入后查询为空、筛选条收起；F5 不发 searchUpdate、不改排序", async () => {
+    searchQuery.mockResolvedValue({ items: [], pending: 0, offline: 0 });
+    useSearch.getState().setQuery({ text: "cat", scope: { kind: "folder" } } as never);
+    searchDup.mockImplementation(async (_l, _m, _n, _s, onEvent: Ev) => dupRoot(onEvent));
+    await actions.enterDupSession(3, "exact");
+    const s = useSearch.getState();
+    expect(s.query.text).toBe("");
+    expect(s.active).toBe(false);
+    expect(s.barOpen).toBe(false);
+    expect(s.mode).toBe("session");
+    expect(useCatalog.getState().root?.kind).toBe("search");
+    const sortBefore = useListView.getState().sort;
+    await actions.refreshSearch();
+    expect(searchUpdate).not.toHaveBeenCalled();
+    expect(useListView.getState().sort).toBe(sortBefore);
+    // 清除仍回到原文件夹
+    openPath.mockImplementationOnce(async (path: string, recursive: boolean) => ({ generation: 8, kind: "folder", path, name: "r", recursive, focus: null }));
+    await actions.clearSearch();
+    expect(useCatalog.getState().root?.path).toBe("/r");
   });
 });

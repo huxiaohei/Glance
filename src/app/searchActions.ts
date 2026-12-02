@@ -110,6 +110,8 @@ export function runSearch(q: SearchQuery, opts: { keep?: boolean } = {}): void {
 /** Mod+R：按当前条件整份重算，粘住的图这时才离开（原地过滤重查；搜索会话发 searchUpdate(refresh)）。 */
 export async function refreshSearch(): Promise<void> {
   const s = useSearch.getState();
+  // 查重结果是快照，没有查询可重算
+  if (s.dup && s.mode === "session") return;
   if (s.mode === "inPlace") runSearch(s.query);
   else if (inSession()) await updateSession(s.query, true);
 }
@@ -201,7 +203,8 @@ async function openAndSettle(q: SearchQuery, name: string): Promise<void> {
  * 取消或被取代不开会话也不提示；失败走 enterFailed。
  */
 export async function enterDupSession(lib: LibraryId, mode: DupMode): Promise<void> {
-  cancelDupRun();
+  // 不发 searchDupCancel：后端 DupState::begin 自己会取消上一次，先发取消反而可能晚于新的 begin 把新的杀掉；
+  // startDupRun 换了运行号，旧运行的收尾与进度不再生效，旧结果由打开序号判为被取代
   seq++;
   cancelPending();
   const run = startDupRun();
@@ -210,7 +213,10 @@ export async function enterDupSession(lib: LibraryId, mode: DupMode): Promise<vo
     const res = await openDupSession(lib, mode, t(mode === "exact" ? "dup.session.exact" : "dup.session.near"), emptyQuery({ kind: "folder" }));
     if (res.superseded) return;
     if (res.error) await enterFailed(res.error);
-    else preselectExtras();
+    else {
+      clearQueryForDup();
+      preselectExtras();
+    }
   })();
   entering = p;
   try {
@@ -219,6 +225,17 @@ export async function enterDupSession(lib: LibraryId, mode: DupMode): Promise<vo
     if (entering === p) entering = null;
     toast.stop();
     endDupRun(run);
+  }
+}
+
+/** 查重会话是快照，不属于任何查询：清掉进入前留下的查询与筛选条（resetting 保护，订阅不当作“用户删光查询”）。 */
+function clearQueryForDup(): void {
+  resetting = true;
+  try {
+    const s = useSearch.getState();
+    useSearch.setState({ query: emptyQuery(s.query.scope), active: false, barOpen: false, editingSmart: null });
+  } finally {
+    resetting = false;
   }
 }
 
