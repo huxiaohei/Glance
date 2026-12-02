@@ -53,37 +53,105 @@ pub struct ImageDetails {
     pub ai: Option<glance_imaging::AiInfo>,
 }
 
-/// AI 生图信息只在 PNG / JPEG / WebP 里找；文件不超过这个大小才整个读进内存。
-const AI_MAX_FILE: u64 = 64 << 20;
+/// PNG 文本块：总共最多读这么多字节的正文、最多这么多个块；检查的块头总数也有上限。
+const AI_PNG_TEXT_TOTAL: u64 = 4 * glance_imaging::aiinfo::MAX_TEXT as u64;
+const AI_PNG_TEXT_CHUNKS: usize = 64;
+const AI_PNG_CHUNK_HEADERS: usize = 100_000;
 
-/// 打开文件读详情：PNG / JPEG / WebP 且不大时一次读进内存，文件头与 AI 信息共用这份字节；
-/// 其余按流读文件头，不读 AI 信息。
-fn read_head_and_ai(path: &Path) -> (Head, Option<glance_imaging::AiInfo>) {
-    let Ok(mut file) = File::open(path) else {
-        return (Head::default(), None);
-    };
-    let len = file.metadata().map(|m| m.len()).unwrap_or(u64::MAX);
-    let mut sig = [0u8; 12];
-    let n = file.read(&mut sig).unwrap_or(0);
-    let ai_format = sig[..n].starts_with(b"\x89PNG\r\n\x1a\n")
-        || sig[..n].starts_with(&[0xFF, 0xD8])
-        || (n == 12 && &sig[..4] == b"RIFF" && &sig[8..12] == b"WEBP");
-    if file.seek(std::io::SeekFrom::Start(0)).is_err() {
-        return (Head::default(), None);
-    }
-    if ai_format && len <= AI_MAX_FILE {
-        let mut bytes = Vec::with_capacity(len as usize);
-        if file.read_to_end(&mut bytes).is_ok() {
-            let head = read_head(&mut BufReader::new(std::io::Cursor::new(&bytes)));
-            // aiinfo::read 自带 catch_unwind；这里再包一层，与别处一致。
-            let ai = catch_unwind(AssertUnwindSafe(|| glance_imaging::aiinfo::read(&bytes)))
-                .ok()
-                .flatten();
-            return (head, ai);
+fn crc32(bytes: &[u8]) -> u32 {
+    let mut c = !0u32;
+    for &b in bytes {
+        c ^= b as u32;
+        for _ in 0..8 {
+            c = if c & 1 != 0 {
+                0xEDB8_8320 ^ (c >> 1)
+            } else {
+                c >> 1
+            };
         }
-        return (Head::default(), None);
     }
-    (read_head(&mut BufReader::new(file)), None)
+    !c
+}
+
+/// 按块跳读 PNG：只读 `tEXt` / `zTXt` / `iTXt` 的正文（含 IDAT 之后的），其余块读完块头就 seek 过去，
+/// 文件多大都只花有限的读取。拼成“签名 + IHDR + 文本块 + 空 IDAT + IEND”的最小 PNG 交给
+/// `aiinfo::read`（解析仍只在那里）。不是 PNG、没有文本块返回 None。
+fn png_text_stream(r: &mut (impl Read + Seek)) -> Option<Vec<u8>> {
+    const SIG: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
+    let mut sig = [0u8; 8];
+    r.read_exact(&mut sig).ok()?;
+    if &sig != SIG {
+        return None;
+    }
+    let mut ihdr: Option<Vec<u8>> = None;
+    let mut texts: Vec<u8> = Vec::new();
+    let (mut n_text, mut total) = (0usize, 0u64);
+    for _ in 0..AI_PNG_CHUNK_HEADERS {
+        let mut h = [0u8; 8];
+        if r.read_exact(&mut h).is_err() {
+            break;
+        }
+        let len = u32::from_be_bytes([h[0], h[1], h[2], h[3]]) as u64;
+        let kind = [h[4], h[5], h[6], h[7]];
+        let keep = match &kind {
+            b"IHDR" => ihdr.is_none() && len == 13,
+            b"tEXt" | b"zTXt" | b"iTXt" => {
+                len <= glance_imaging::aiinfo::MAX_TEXT as u64
+                    && n_text < AI_PNG_TEXT_CHUNKS
+                    && total + len <= AI_PNG_TEXT_TOTAL
+            }
+            _ => false,
+        };
+        if keep {
+            let mut chunk = h.to_vec();
+            let mut body = vec![0u8; len as usize + 4]; // 正文 + CRC
+            r.read_exact(&mut body).ok()?;
+            chunk.extend(body);
+            if &kind == b"IHDR" {
+                ihdr = Some(chunk);
+            } else {
+                n_text += 1;
+                total += len;
+                texts.extend(chunk);
+            }
+        } else {
+            if &kind == b"IEND" {
+                break;
+            }
+            r.seek(SeekFrom::Current(len as i64 + 4)).ok()?;
+        }
+    }
+    if texts.is_empty() {
+        return None;
+    }
+    let mut out = SIG.to_vec();
+    out.extend(ihdr?);
+    out.extend(texts);
+    // 空 IDAT 让解码器在此停下读完信息块
+    out.extend(0u32.to_be_bytes());
+    out.extend(b"IDAT");
+    out.extend(crc32(b"IDAT").to_be_bytes());
+    Some(out)
+}
+
+/// JPEG / WebP：用文件头已读出的 EXIF（TIFF 部分）包成最小 JPEG 交给 `aiinfo::read`。
+fn exif_as_jpeg(tiff: &[u8]) -> Option<Vec<u8>> {
+    let len = u16::try_from(tiff.len() + 6 + 2).ok()?;
+    let mut out = vec![0xFF, 0xD8, 0xFF, 0xE1];
+    out.extend(len.to_be_bytes());
+    out.extend(b"Exif\0\0");
+    out.extend(tiff);
+    out.extend([0xFF, 0xD9]);
+    Some(out)
+}
+
+/// 详情面板用：读 AI 生图信息。PNG 按块跳读文件，其余用文件头已读出的 EXIF，不整读文件。
+fn ai_info_of(path: &Path, head: &Head) -> Option<glance_imaging::AiInfo> {
+    let bytes = File::open(path)
+        .ok()
+        .and_then(|f| png_text_stream(&mut BufReader::new(f)))
+        .or_else(|| head.exif.as_deref().and_then(exif_as_jpeg))?;
+    glance_imaging::aiinfo::read(&bytes) // 自带 catch_unwind
 }
 
 /// 详情里显示的拍摄位置（已格式化）。
@@ -468,8 +536,25 @@ pub(crate) fn head_flags(bytes: &[u8]) -> HeadFlags {
 
 /// 文件不存在（或读不出元数据）返回 None；格式认不出时各项为 None。
 pub fn image_details(path: &Path) -> Option<ImageDetails> {
+    details_inner(path, false)
+}
+
+/// 详情面板用：在 [`image_details`] 之上多读 AI 生图信息。批量与编辑不走这里。
+pub fn image_details_with_ai(path: &Path) -> Option<ImageDetails> {
+    details_inner(path, true)
+}
+
+fn details_inner(path: &Path, want_ai: bool) -> Option<ImageDetails> {
     let stamp = stamp_of(path)?;
-    let (head, ai) = read_head_and_ai(path);
+    let head = match File::open(path) {
+        Ok(file) => read_head(&mut BufReader::new(file)),
+        Err(_) => Head::default(),
+    };
+    let ai = if want_ai {
+        ai_info_of(path, &head)
+    } else {
+        None
+    };
     let exif = head.exif.as_deref().and_then(parse_exif);
     let dpi = head.dpi.or_else(|| exif.as_ref().and_then(exif_dpi));
     // gps::read 万一 panic，当作没有位置
@@ -518,7 +603,7 @@ pub fn details_by_id(registry: &Registry, id: FileId) -> Result<ImageDetails, St
     let path = registry
         .path(id)
         .ok_or_else(|| format!("unknown file id: {}", id.0))?;
-    image_details(&path).ok_or_else(|| format!("file not readable: {}", id.0))
+    image_details_with_ai(&path).ok_or_else(|| format!("file not readable: {}", id.0))
 }
 
 /// 一张图加载失败后的原因：系统解码组件缺失、确实读不出来，或者其实能读（之前的失败是一时的）。
@@ -1585,23 +1670,103 @@ mod tests {
         assert_eq!(image_details(&p).unwrap().dpi, Some((127.0, 254.0)));
     }
 
+    const WEBUI: &[u8] =
+        b"parameters\0a cat, masterpiece\nNegative prompt: blurry\nSteps: 20, Sampler: Euler";
+
     #[test]
     fn details_reads_ai_info() {
         let tmp = tempfile::tempdir().unwrap();
-        let text =
-            b"parameters\0a cat, masterpiece\nNegative prompt: blurry\nSteps: 20, Sampler: Euler";
-        let p = write(tmp.path(), "ai.png", &png_with_chunk(2, 2, b"tEXt", text));
-        let d = image_details(&p).unwrap();
+        let p = write(tmp.path(), "ai.png", &png_with_chunk(2, 2, b"tEXt", WEBUI));
+        let d = image_details_with_ai(&p).unwrap();
         let ai = d.ai.as_ref().expect("ai");
         assert_eq!(ai.tool, glance_imaging::AiTool::WebUi);
         assert_eq!(ai.prompt, "a cat, masterpiece");
         let plain = write(tmp.path(), "plain.png", &png(2, 2));
-        let d = image_details(&plain).unwrap();
+        let d = image_details_with_ai(&plain).unwrap();
         assert!(d.ai.is_none());
-        let v = serde_json::to_value(&d).unwrap();
-        assert!(v.get("ai").is_none());
-        let v = serde_json::to_value(image_details(&p).unwrap()).unwrap();
+        assert!(serde_json::to_value(&d).unwrap().get("ai").is_none());
+        let v = serde_json::to_value(image_details_with_ai(&p).unwrap()).unwrap();
         assert_eq!(v["ai"]["tool"], "webui");
+    }
+
+    #[test]
+    fn shared_image_details_never_reads_ai() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = write(tmp.path(), "ai.png", &png_with_chunk(2, 2, b"tEXt", WEBUI));
+        assert!(image_details(&p).unwrap().ai.is_none());
+    }
+
+    /// 在 IDAT 之后、IEND 之前插入一个块，并把 IDAT 之前垫上大块 `pad` 字节的无关块。
+    fn png_text_after_idat(pad: usize, data: &[u8]) -> Vec<u8> {
+        let base = png(2, 2);
+        let iend = base.len() - 12;
+        let chunk = |kind: &[u8; 4], d: &[u8]| {
+            let mut c = (d.len() as u32).to_be_bytes().to_vec();
+            c.extend(kind);
+            c.extend(d);
+            c.extend(crc32(&c[4..]).to_be_bytes());
+            c
+        };
+        let after_ihdr = 8 + 4 + 4 + 13 + 4;
+        [
+            &base[..after_ihdr],
+            &chunk(b"zzZz", &vec![7u8; pad])[..],
+            &base[after_ihdr..iend],
+            &chunk(b"tEXt", data)[..],
+            &base[iend..],
+        ]
+        .concat()
+    }
+
+    #[test]
+    fn details_finds_png_text_after_idat_in_a_large_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        // 文件比任何文件头读取都大，文本块在 IDAT 之后
+        let bytes = png_text_after_idat(8 << 20, WEBUI);
+        assert!(bytes.len() > 8 << 20);
+        let p = write(tmp.path(), "big.png", &bytes);
+        let ai = image_details_with_ai(&p).unwrap().ai.expect("ai");
+        assert_eq!(ai.prompt, "a cat, masterpiece");
+        assert!(image_details(&p).unwrap().ai.is_none());
+    }
+
+    #[test]
+    fn png_text_walk_skips_oversized_or_truncated_chunks() {
+        let mut cur = io::Cursor::new(png_text_after_idat(0, WEBUI)[..60].to_vec());
+        assert!(png_text_stream(&mut cur).is_none());
+        let mut cur = io::Cursor::new(b"not a png at all".to_vec());
+        assert!(png_text_stream(&mut cur).is_none());
+    }
+
+    #[test]
+    fn details_reads_ai_info_from_jpeg_and_webp_user_comment() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut uc = b"ASCII\0\0\0".to_vec();
+        uc.extend(b"a dog, best quality\nNegative prompt: ugly\nSteps: 30, Sampler: DPM++");
+        let mut t = b"II*\0".to_vec();
+        t.extend(8u32.to_le_bytes());
+        t.extend(1u16.to_le_bytes());
+        t.extend(0x8769u16.to_le_bytes());
+        t.extend(4u16.to_le_bytes());
+        t.extend(1u32.to_le_bytes());
+        t.extend(26u32.to_le_bytes());
+        t.extend(0u32.to_le_bytes());
+        t.extend(1u16.to_le_bytes());
+        t.extend(0x9286u16.to_le_bytes());
+        t.extend(7u16.to_le_bytes());
+        t.extend((uc.len() as u32).to_le_bytes());
+        t.extend(44u32.to_le_bytes());
+        t.extend(0u32.to_le_bytes());
+        t.extend(&uc);
+        for (name, bytes) in [
+            ("a.jpg", jpeg_with_exif(8, 8, &t)),
+            ("a.webp", webp_with_exif(8, 8, &t)),
+        ] {
+            let p = write(tmp.path(), name, &bytes);
+            let ai = image_details_with_ai(&p).unwrap().ai;
+            assert_eq!(ai.expect(name).prompt, "a dog, best quality", "{name}");
+            assert!(image_details(&p).unwrap().ai.is_none());
+        }
     }
 
     #[test]
