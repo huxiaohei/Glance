@@ -16,13 +16,13 @@ use glance_imaging as gi;
 use serde::Serialize;
 use std::collections::{BTreeMap, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 /// 进程内至多留这么多个外部图的特征（最近的）。
 pub const PROBE_KEEP: usize = 4;
-/// 剪贴板图的显示名。
-const CLIPBOARD_LABEL: &str = "剪贴板图片";
+/// 外部图文件的大小上限：与浏览器扩展收集的单张上限同一个值。
+const MAX_PROBE_BYTES: u64 = crate::collect::proto::MAX_IMAGE;
 /// 查相似与取色用的小图长边（与缩略图 S 档一致）。
 const SMALL_EDGE: u32 = 320;
 /// 取色时放行的缓存缩略图像素上限。
@@ -48,12 +48,12 @@ pub struct ProbeFeat {
 }
 
 impl ProbeFeat {
-    fn target(&self, exclude_rel: Option<String>) -> SimilarTarget {
+    fn target(&self, exclude: Option<(PathBuf, String)>) -> SimilarTarget {
         SimilarTarget {
             hash: self.hash,
             aspect: self.aspect,
             palette: self.palette.clone(),
-            exclude_rel,
+            exclude,
         }
     }
 }
@@ -94,7 +94,16 @@ impl ProbeStore {
 #[serde(rename_all = "camelCase")]
 pub struct ProbeOk {
     pub probe: u32,
+    /// 文件的文件名；剪贴板图为空（显示名由前端按界面语言给）。
     pub label: String,
+    pub kind: ProbeKind,
+}
+
+#[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum ProbeKind {
+    File,
+    Clipboard,
 }
 
 fn feat_of_small(small: &gi::Decoded) -> Option<ProbeFeat> {
@@ -125,6 +134,11 @@ pub fn feat_of_file(path: &Path, decoder: Decoder) -> Result<ProbeFeat, ProbeErr
     if !is_image_path(path) {
         return Err(ProbeError::NotImage);
     }
+    // 拖入的路径不可信：只收普通文件（目录、管道不读，免得阻塞），并限制大小。
+    let meta = std::fs::metadata(path).map_err(|_| ProbeError::Unreadable)?;
+    if !meta.is_file() || meta.len() > MAX_PROBE_BYTES {
+        return Err(ProbeError::Unreadable);
+    }
     let bytes = read_image(path).map_err(|_| ProbeError::Unreadable)?.bytes;
     let small = catch_unwind(AssertUnwindSafe(|| small_from_bytes(&bytes, decoder)))
         .ok()
@@ -145,6 +159,7 @@ pub fn probe_path(
     Ok(ProbeOk {
         probe: store.put(feat),
         label,
+        kind: ProbeKind::File,
     })
 }
 
@@ -213,7 +228,8 @@ pub fn probe_clipboard(
                 .ok_or(ProbeError::Unreadable)?;
             Ok(ProbeOk {
                 probe: store.put(feat),
-                label: CLIPBOARD_LABEL.to_string(),
+                label: String::new(),
+                kind: ProbeKind::Clipboard,
             })
         }
     }
@@ -230,7 +246,13 @@ pub fn pick_at(
 ) -> Option<String> {
     let cached = ThumbCache::key_for_file(path, Tier::S)
         .and_then(|k| cache.get(&k))
-        .and_then(|webp| gi::decode_rgba(&webp, PICK_MAX_PIXELS).ok());
+        .and_then(|webp| {
+            catch_unwind(AssertUnwindSafe(|| {
+                gi::decode_rgba(&webp, PICK_MAX_PIXELS).ok()
+            }))
+            .ok()
+            .flatten()
+        });
     let small = match cached {
         Some(s) => s,
         None => {
@@ -393,9 +415,11 @@ impl SimilarResolver {
             SimilarCond::Probe { probe, .. } => self.probes.get(*probe).map(|f| f.target(None)),
             SimilarCond::Id { id, .. } => {
                 let path = self.registry.path(*id)?;
-                let rec = self.index.rec_of(path.clone());
-                let exclude = rec.as_ref().map(|r| r.rel.clone());
-                if let Some(r) = &rec
+                let found = self.index.rec_of(path.clone());
+                let exclude = found
+                    .as_ref()
+                    .map(|(root, r)| (root.clone(), r.rel.clone()));
+                if let Some((_, r)) = &found
                     && r.stage == Stage::Featured
                     && let Some(hash) = r.hash
                     && r.h > 0
@@ -404,7 +428,7 @@ impl SimilarResolver {
                         hash,
                         aspect: r.w as f32 / r.h as f32,
                         palette: query::palette_of(r),
-                        exclude_rel: exclude,
+                        exclude,
                     });
                 }
                 feat_of_file(&path, self.decoder)
@@ -475,6 +499,7 @@ mod tests {
         let before = files_in(d.path());
         let ok = probe_path(&store, &p, Decoder::SYSTEM).unwrap();
         assert_eq!(ok.label, "底图.png");
+        assert_eq!(ok.kind, ProbeKind::File);
         let f = store.get(ok.probe).unwrap();
         assert!((f.aspect - 64.0 / 48.0).abs() < 0.05);
         assert!(!f.palette.swatches.is_empty());
@@ -513,6 +538,39 @@ mod tests {
     }
 
     #[test]
+    fn probe_path_rejects_directories_and_oversized_files() {
+        let d = tempfile::tempdir().unwrap();
+        let store = ProbeStore::default();
+        let dir = d.path().join("folder.png");
+        std::fs::create_dir(&dir).unwrap();
+        assert_eq!(
+            probe_path(&store, &dir, Decoder::SYSTEM).unwrap_err(),
+            ProbeError::Unreadable
+        );
+        let big = d.path().join("big.png");
+        let f = std::fs::File::create(&big).unwrap();
+        f.set_len(MAX_PROBE_BYTES + 1).unwrap();
+        assert_eq!(
+            probe_path(&store, &big, Decoder::SYSTEM).unwrap_err(),
+            ProbeError::Unreadable
+        );
+    }
+
+    #[test]
+    fn probe_ok_serializes_kind_in_camel_case() {
+        let v = serde_json::to_value(ProbeOk {
+            probe: 1,
+            label: String::new(),
+            kind: ProbeKind::Clipboard,
+        })
+        .unwrap();
+        assert_eq!(
+            v,
+            serde_json::json!({"probe": 1, "label": "", "kind": "clipboard"})
+        );
+    }
+
+    #[test]
     fn the_fifth_probe_evicts_the_first() {
         let d = tempfile::tempdir().unwrap();
         let p = d.path().join("a.png");
@@ -545,7 +603,8 @@ mod tests {
             image: Ok(Some(rgba_of(&base_png()))),
         };
         let ok = probe_clipboard(&store, &mut clip, Decoder::SYSTEM).unwrap();
-        assert_eq!(ok.label, "剪贴板图片");
+        assert_eq!(ok.label, "");
+        assert_eq!(ok.kind, ProbeKind::Clipboard);
         assert!(store.get(ok.probe).is_some());
 
         let mut empty = FakeClip {

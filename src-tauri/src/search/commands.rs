@@ -89,15 +89,16 @@ pub(crate) fn run_query(
     generation: u32,
     similar: &dyn Fn(&SimilarCond) -> Option<SimilarTarget>,
 ) -> SearchQueryResult {
+    // 先定范围（懒建的文件夹索引在这里读入），再求参照图：参照图才找得到自己所在的索引。
+    let Some(scope) = folder_scope(sessions, index, generation) else {
+        return SearchQueryResult::default();
+    };
     let target = match &query.similar {
         None => None,
         Some(c) => match similar(c) {
             Some(t) => Some(t),
             None => return SearchQueryResult::default(),
         },
-    };
-    let Some(scope) = folder_scope(sessions, index, generation) else {
-        return SearchQueryResult::default();
     };
     let resp = index.query(QueryReq {
         query,
@@ -345,7 +346,7 @@ pub async fn search_clock(clock: ClockArg, app: tauri::AppHandle) {
 pub async fn search_features(id: FileId, app: tauri::AppHandle) -> Option<FeatureInfo> {
     tauri::async_runtime::spawn_blocking(move || {
         let path = app.state::<Arc<Registry>>().path(id)?;
-        let rec = app.state::<Handle>().rec_of(path)?;
+        let (_, rec) = app.state::<Handle>().rec_of(path)?;
         probe::features_of(&rec)
     })
     .await
@@ -814,6 +815,87 @@ mod tests {
             assert!(std::time::Instant::now() < end, "特征没建完");
             std::thread::sleep(Duration::from_millis(20));
         }
+    }
+
+    #[test]
+    fn similar_by_id_after_revisiting_a_plain_folder_excludes_the_reference() {
+        // 文件夹 plain 的索引（特征已齐）已写盘，之后又看了别的文件夹把它挤出内存；
+        // 回到 plain 后的第一个动作就是查相似：参照图自己不能排第 1。
+        let w = World::new();
+        // 索引目录的上级要在，懒建索引才会写盘。
+        std::fs::create_dir_all(w.base.join("cache")).unwrap();
+        w.put_png("plain/a.png", &red_blue_green());
+        w.put_png(
+            "plain/b.png",
+            &blocks(&[([240, 240, 20, 255], 0.8), ([20, 20, 20, 255], 0.2)]),
+        );
+        w.put_png("other/c.png", &red_blue_green());
+        let g = w.open("plain", true);
+        let end = std::time::Instant::now() + Duration::from_secs(30);
+        loop {
+            let r = w.query(g, json!({"text": "png", "colors": [{"target": {"hex": "#c81414"}, "closeness": 0.5, "minShare": 0.1}]}));
+            if r.pending == 0 {
+                break;
+            }
+            assert!(std::time::Instant::now() < end, "特征没建完");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        w.index.flush(Duration::from_secs(10));
+        let g2 = w.open("other", true);
+        let _ = w.query(g2, json!({"text": "png"}));
+        let g3 = w.open("plain", true);
+        let id = w.registry.register(&w.base.join("plain/a.png"));
+        // 第一次查询就是相似查询，不先等任何东西。
+        let r = w.query(g3, json!({"similar": {"id": id.0, "label": "a.png"}}));
+        assert!(
+            !w.names(&r).contains(&"plain/a.png".to_string()),
+            "参照图排进了结果：{:?}",
+            w.names(&r)
+        );
+    }
+
+    #[test]
+    fn similar_by_id_keeps_same_relative_path_images_of_other_libraries() {
+        let w = World::new();
+        let same = red_blue_green();
+        let other = blocks(&[([240, 240, 20, 255], 0.8), ([20, 20, 20, 255], 0.2)]);
+        w.put_png("root/one/same.png", &same);
+        w.put_png("root/one/other.png", &other);
+        w.put_png("root/two/same.png", &same);
+        w.put_png("root/two/other.png", &other);
+        w.index.libraries(
+            [("root/one", 1), ("root/two", 2)]
+                .iter()
+                .map(|(d, id)| LibRoot {
+                    id: *id,
+                    uid: format!("L{id}"),
+                    root: w.base.join(d),
+                    online: true,
+                })
+                .collect(),
+        );
+        let end = std::time::Instant::now() + Duration::from_secs(30);
+        loop {
+            let st = w.index.status();
+            if st.total == 4 && st.indexed == 4 {
+                break;
+            }
+            assert!(std::time::Instant::now() < end, "索引没建完 {st:?}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let g = w.open("root", true);
+        let id = w.registry.register(&w.base.join("root/one/same.png"));
+        // 文件夹 root 里嵌着两个素材库：两个库索引都在范围里，相对路径都是 same.png。
+        let r = w.query(g, json!({"similar": {"id": id.0, "label": "same.png"}}));
+        let names = w.names(&r);
+        assert!(
+            names.contains(&"root/two/same.png".to_string()),
+            "{names:?}"
+        );
+        assert!(
+            !names.contains(&"root/one/same.png".to_string()),
+            "{names:?}"
+        );
     }
 
     #[test]

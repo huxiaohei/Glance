@@ -185,7 +185,7 @@ enum Msg {
     Query(Box<QueryReq>, Sender<QueryResp>),
     Session(Box<SessionReq>, Sender<SessionResp>),
     Status(Sender<IndexStatus>),
-    RecOf(PathBuf, Sender<Option<Rec>>),
+    RecOf(PathBuf, Sender<Option<(PathBuf, Rec)>>),
     Facets(ResolvedScope, Sender<Facets>),
     DupSnapshot(String, Sender<Option<DupSnapshot>>),
     /// 查重算出的内容哈希：（相对路径，大小，修改时间，哈希）。
@@ -544,8 +544,9 @@ impl Handle {
         self.ask(Msg::Status, IndexStatus::default())
     }
 
-    /// 绝对路径对应的索引记录（`rel` 是它在所在索引里的相对路径）；不在任何索引里时 `None`。
-    pub fn rec_of(&self, path: PathBuf) -> Option<Rec> {
+    /// 绝对路径对应的索引记录与它所在索引的根目录（`rel` 是它在该索引里的相对路径）；
+    /// 不在任何索引里时 `None`。
+    pub fn rec_of(&self, path: PathBuf) -> Option<(PathBuf, Rec)> {
         self.ask(|r| Msg::RecOf(path, r), None)
     }
 
@@ -2283,7 +2284,7 @@ impl Indexer {
     }
 
     /// 路径所在的最深的根里的记录。
-    fn rec_of(&self, path: &Path) -> Option<Rec> {
+    fn rec_of(&self, path: &Path) -> Option<(PathBuf, Rec)> {
         let (r, rel) = self
             .roots
             .iter()
@@ -2296,7 +2297,7 @@ impl Indexer {
             .collect::<Vec<_>>()
             .join("/");
         let i = *r.ix.by_rel.get(&rel)?;
-        Some(r.ix.recs[i as usize].clone())
+        Some((r.ix.root.clone(), r.ix.recs[i as usize].clone()))
     }
 
     fn facets(&self, scope: &ResolvedScope) -> Facets {

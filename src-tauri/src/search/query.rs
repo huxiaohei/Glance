@@ -7,6 +7,7 @@ use crate::library::model::LibraryId;
 use glance_imaging as gi;
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
+use std::path::PathBuf;
 
 #[derive(Deserialize, Serialize, Clone, Debug, PartialEq)]
 #[serde(tag = "kind", rename_all = "camelCase")]
@@ -196,14 +197,14 @@ struct TimeBounds {
 }
 
 /// 相似查询的参照图，由调用方（按 `SimilarCond` 取到特征后）填好。
-/// `exclude_rel`：参照图自己在被查索引里的相对路径（索引里只有路径，没有 `FileId`，
-/// 调用方用注册表换算），不出现在结果里。
+/// `exclude`：参照图自己所在索引的根目录与它在该索引里的相对路径（索引里只有路径，没有 `FileId`，
+/// 调用方用注册表换算），不出现在结果里；别的索引里相同相对路径的图不受影响。
 #[derive(Clone, Debug)]
 pub struct SimilarTarget {
     pub hash: (u64, u64),
     pub aspect: f32,
     pub palette: gi::Palette,
-    pub exclude_rel: Option<String>,
+    pub exclude: Option<(PathBuf, String)>,
 }
 
 /// 相似结果至多这么多张。
@@ -626,7 +627,11 @@ pub fn eval_scoped(
         if direct && rec.rel.rsplit_once('/').map_or("", |(d, _)| d) != parent {
             continue;
         }
-        if c.similar.as_ref().and_then(|s| s.exclude_rel.as_deref()) == Some(rec.rel.as_str()) {
+        if c.similar
+            .as_ref()
+            .and_then(|s| s.exclude.as_ref())
+            .is_some_and(|(root, rel)| *root == ix.root && *rel == rec.rel)
+        {
             continue;
         }
         if c.q
@@ -1476,7 +1481,7 @@ mod tests {
                 }],
                 alpha_share: 0.0,
             },
-            exclude_rel: ex.map(str::to_string),
+            exclude: ex.map(|r| (PathBuf::from("/r"), r.to_string())),
         }
     }
     fn sim_q() -> SearchQuery {
@@ -1493,6 +1498,23 @@ mod tests {
         rank(ix, &c, &mut e.hits);
         let h = e.hits.clone();
         (e, h)
+    }
+
+    #[test]
+    fn similar_exclusion_is_per_index() {
+        let mk = |root: &str| {
+            let mut ix = Index::new(PathBuf::from(root), RootKind::Lib { uid: root.into() });
+            ix.upsert(feat("same.png", 10, 10, &[(ROSE, 1.0)], Some((0, 0))));
+            ix
+        };
+        let (a, b) = (mk("/r"), mk("/s"));
+        let c = compile_with(
+            &sim_q(),
+            clock(),
+            Some(target((0, 0), 1.0, Some("same.png"))),
+        );
+        assert!(eval_index(&a, &c, None, &[]).hits.is_empty());
+        assert_eq!(eval_index(&b, &c, None, &[]).hits.len(), 1);
     }
 
     #[test]
