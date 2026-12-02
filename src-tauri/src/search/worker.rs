@@ -9,10 +9,11 @@
 //! 读不出的记录只有大小或修改时间变了才会重新入队。
 
 use super::build::{self, FeatOut, Gone, Job, JobOut, MetaOut};
-use super::events::{IndexStatus, SearchEvent};
+use super::events::{IndexStatus, SearchEvent, SmartCount};
 use super::mirror::{AnnotLite, Mirror};
 use super::model::{Index, Rec, RootKind, Stage};
 use super::query::{self, Clock, Hit, SIMILAR_LIMIT, SearchQuery, SimilarTarget};
+use super::smart::{self, SmartFolder};
 use super::store;
 use super::watch::{self, LibWatch, Sinks, WatchMode};
 use crate::catalog::reconcile::FsHint;
@@ -49,6 +50,8 @@ pub type Emit = Box<dyn Fn(SearchEvent) + Send + Sync>;
 /// 一个素材库：`uid`、根目录、是否在线（离线的不列目录、不建、查询时计入 `offline`）。
 #[derive(Clone, Debug, PartialEq)]
 pub struct LibRoot {
+    /// 素材库编号（`LibraryId.0`）：智能文件夹的范围按它认库。
+    pub id: u32,
     pub uid: String,
     pub root: PathBuf,
     pub online: bool,
@@ -147,6 +150,13 @@ enum Msg {
     OutputDir(String),
     Flush(Sender<()>),
     Rebuild,
+    /// 智能文件夹的全量清单（变了就发 `SmartFolders` 并重算计数）。
+    SmartFolders(Vec<SmartFolder>),
+    /// 前端最近一次给的时区偏移（分钟，当地比 UTC 快）。
+    SmartTz(i32),
+    /// 测试用：智能文件夹计数的防抖时长。
+    #[cfg(test)]
+    SmartDelay(Duration),
     /// 文件操作之后的提示与监听器去抖后的提示（绝对路径）。
     Hints(Vec<FsHint>),
     /// 某个根的监听器启动好了或没启动成；`wgen` 对不上（根已换、已重新启动）的作废。
@@ -479,6 +489,22 @@ impl Handle {
     }
 
     /// 清除并重建：删掉索引目录下的全部文件，各根从头建。
+    /// 智能文件夹的全量清单；索引线程发 `SmartFolders` 并很快重算一次计数。
+    pub fn smart_folders(&self, items: Vec<SmartFolder>) {
+        self.send(Msg::SmartFolders(items));
+    }
+
+    /// 前端的时区偏移（分钟）：智能文件夹里“今天 / 最近 N 天”按它换算。变了就重算计数。
+    pub fn smart_tz(&self, tz_offset_min: i32) {
+        self.send(Msg::SmartTz(tz_offset_min));
+    }
+
+    /// 测试用：缩短智能文件夹计数的防抖。
+    #[cfg(test)]
+    pub(crate) fn set_smart_delay(&self, d: Duration) {
+        self.send(Msg::SmartDelay(d));
+    }
+
     pub fn rebuild(&self) {
         self.send(Msg::Rebuild);
     }
@@ -950,6 +976,13 @@ struct Indexer {
     /// 素材库里记录的改名：（序号，库 `uid`，旧相对路径，新相对路径），供搜索会话保住 `FileId`。
     renames: VecDeque<(u64, String, String, String)>,
     rename_seq: u64,
+    /// 智能文件夹与它们的计数：清单、时区偏移、防抖时长、到点时刻、上一次发出去的计数、库编号与 `uid` 的对应。
+    smart: Vec<SmartFolder>,
+    smart_tz: i32,
+    smart_delay: Duration,
+    smart_at: Option<Instant>,
+    smart_sent: Option<Vec<SmartCount>>,
+    lib_ids: HashMap<u32, String>,
 }
 
 impl Indexer {
@@ -993,6 +1026,12 @@ impl Indexer {
             reconciled: None,
             renames: VecDeque::new(),
             rename_seq: 0,
+            smart: Vec::new(),
+            smart_tz: 0,
+            smart_delay: smart::COUNT_DELAY,
+            smart_at: None,
+            smart_sent: None,
+            lib_ids: HashMap::new(),
         }
     }
 
@@ -1037,6 +1076,20 @@ impl Indexer {
                 let _ = r.send(());
             }
             Msg::Rebuild => self.on_rebuild(),
+            Msg::SmartFolders(items) => {
+                self.smart.clone_from(&items);
+                (self.emit)(SearchEvent::SmartFolders { items });
+                // 清单变了：新文件夹的计数不必等防抖。
+                self.smart_at = Some(Instant::now());
+            }
+            Msg::SmartTz(tz) => {
+                if self.smart_tz != tz {
+                    self.smart_tz = tz;
+                    self.schedule_smart();
+                }
+            }
+            #[cfg(test)]
+            Msg::SmartDelay(d) => self.smart_delay = d,
             Msg::Hints(h) => self.on_hints(h),
             Msg::WatchStarted { slot, wgen, ok } => self.on_watch_started(slot, wgen, ok),
             Msg::WatchLost { slot, wgen } => self.on_watch_lost(slot, wgen),
@@ -1093,7 +1146,48 @@ impl Indexer {
         self.roots.get_mut(slot).and_then(Option::as_mut)
     }
 
+    fn schedule_smart(&mut self) {
+        if !self.smart.is_empty() {
+            let at = Instant::now() + self.smart_delay;
+            self.smart_at.get_or_insert(at);
+        }
+    }
+
+    /// 对每个智能文件夹求值一次；与上次发出去的相同就不再发。
+    fn send_smart_counts(&mut self) {
+        let clock = Clock {
+            now_ms: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_millis() as i64),
+            tz_offset_min: self.smart_tz,
+        };
+        let counts: Vec<SmartCount> = self
+            .smart
+            .iter()
+            .map(|f| {
+                let scope = smart::resolve(&f.query.scope, &self.lib_ids, |u| self.lib_scope(u));
+                let count = if f.query.similar.is_some() {
+                    0
+                } else {
+                    let req = QueryReq {
+                        query: f.query.clone(),
+                        clock,
+                        scope,
+                        similar: None,
+                    };
+                    self.ranked(req, &mut QueryResp::default()).len() as u32
+                };
+                SmartCount { id: f.id, count }
+            })
+            .collect();
+        if self.smart_sent.as_ref() != Some(&counts) {
+            self.smart_sent = Some(counts.clone());
+            (self.emit)(SearchEvent::SmartCounts { items: counts });
+        }
+    }
+
     fn mark_changed(&mut self, slot: usize) {
+        self.schedule_smart();
         self.changed.insert(slot as u32);
         self.changed_at
             .get_or_insert_with(|| Instant::now() + CHANGED_DELAY);
@@ -1107,6 +1201,7 @@ impl Indexer {
     }
 
     fn on_libraries(&mut self, libs: Vec<LibRoot>) {
+        self.lib_ids = libs.iter().map(|l| (l.id, l.uid.clone())).collect();
         // 库变了：嵌套库的排除范围可能跟着变，下一次查询重新核对；落进库里的懒建索引放掉。
         self.reconciled = None;
         let lib_roots: Vec<PathBuf> = libs.iter().map(|l| l.root.clone()).collect();
@@ -1824,10 +1919,16 @@ impl Indexer {
             .filter(|r| r.online && r.watch_failed)
             .filter_map(|r| r.rescan_at)
             .min();
-        [self.save_at, self.changed_at, progress, rescan]
-            .into_iter()
-            .flatten()
-            .min()
+        [
+            self.save_at,
+            self.changed_at,
+            progress,
+            rescan,
+            self.smart_at,
+        ]
+        .into_iter()
+        .flatten()
+        .min()
     }
 
     fn tick(&mut self, now: Instant) {
@@ -1853,6 +1954,10 @@ impl Indexer {
             self.changed_at = None;
             let roots = std::mem::take(&mut self.changed).into_iter().collect();
             (self.emit)(SearchEvent::Changed { roots });
+        }
+        if self.smart_at.is_some_and(|t| t <= now) {
+            self.smart_at = None;
+            self.send_smart_counts();
         }
         if self.progress_due && self.progress_at.is_none_or(|t| t + PROGRESS_EVERY <= now) {
             self.send_progress(now);
@@ -2421,6 +2526,7 @@ mod tests {
 
         fn libs(&self, online: bool) -> Vec<LibRoot> {
             vec![LibRoot {
+                id: 7,
                 uid: "L1".into(),
                 root: self.lib.path().to_path_buf(),
                 online,
@@ -2719,6 +2825,7 @@ mod tests {
         k.pause(true);
         let (h, ev) = k.start();
         let mut libs = vec![LibRoot {
+            id: 8,
             uid: "L0".into(),
             root: other.path().to_path_buf(),
             online: true,
@@ -3337,6 +3444,7 @@ mod tests {
         k.put("ref/beta.png", [0, 0, 255], 30);
         let (h, ev) = k.start();
         h.libraries(vec![LibRoot {
+            id: 7,
             uid: "L1".into(),
             root: k.lib.path().join("ref"),
             online: true,
@@ -3493,5 +3601,101 @@ mod tests {
         // 快照取不到（会话已换）：照样回范围，不核对。
         let s = h.folder_scope(3, root.join("sub"), true, 9, Box::new(|| None));
         assert_eq!(s.roots.len(), 1);
+    }
+
+    // ---- 智能文件夹的计数（Task 19） ----
+
+    fn smart(id: u32, q: serde_json::Value) -> crate::search::smart::SmartFolder {
+        let mut v = json!({"text": "", "scope": {"kind": "all"}});
+        v.as_object_mut()
+            .unwrap()
+            .extend(q.as_object().unwrap().clone());
+        crate::search::smart::SmartFolder {
+            id,
+            name: format!("f{id}"),
+            query: serde_json::from_value(v).unwrap(),
+        }
+    }
+
+    fn last_counts(ev: &Events) -> Vec<(u32, u32)> {
+        ev.lock()
+            .unwrap()
+            .iter()
+            .rev()
+            .find_map(|e| match e {
+                SearchEvent::SmartCounts { items } => {
+                    Some(items.iter().map(|c| (c.id, c.count)).collect())
+                }
+                _ => None,
+            })
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn smart_counts_follow_hints_and_annotations() {
+        let k = Kit::new();
+        two(&k);
+        let (h, ev) = k.start();
+        h.set_smart_delay(Duration::from_millis(60));
+        h.smart_folders(vec![
+            smart(1, json!({"tags": {"none": true}})),
+            smart(
+                2,
+                json!({"scope": {"kind": "lib", "id": 7, "dir": "sub"}, "tags": {"none": true}}),
+            ),
+            smart(3, json!({"scope": {"kind": "lib", "id": 99}})),
+        ]);
+        h.libraries(k.libs(true));
+        wait_built(&ev, 0, 2);
+        wait("初始计数", || {
+            last_counts(&ev) == [(1, 2), (2, 1), (3, 0)]
+        });
+        assert!(ev.lock().unwrap().iter().any(|e| matches!(
+            e,
+            SearchEvent::SmartFolders { items } if items.len() == 3
+        )));
+        // 收进一张无标签的新图（只经提示投递）。
+        k.put("sub/d_green.png", [0, 255, 0], 50);
+        h.hints(vec![FsHint::Touched(lib_path(&k, "sub/d_green.png"))]);
+        wait("无标签加一", || {
+            last_counts(&ev) == [(1, 3), (2, 2), (3, 0)]
+        });
+        // 给一张图打标签：未打标签的少一张。
+        h.mirror(Mirror::Delta {
+            uid: "L1".into(),
+            upserts: vec![("a_red.png".into(), tagged("角色"))],
+            removes: vec![],
+        });
+        wait("标注后减一", || {
+            last_counts(&ev) == [(1, 2), (2, 2), (3, 0)]
+        });
+    }
+
+    #[test]
+    fn smart_counts_are_debounced_and_not_resent_when_unchanged() {
+        let k = Kit::new();
+        two(&k);
+        let (h, ev) = k.start();
+        h.set_smart_delay(Duration::from_millis(60));
+        h.smart_folders(vec![smart(1, json!({}))]);
+        h.libraries(k.libs(true));
+        wait_built(&ev, 0, 2);
+        wait("初始计数", || last_counts(&ev) == [(1, 2)]);
+        let n = |ev: &Events| {
+            ev.lock()
+                .unwrap()
+                .iter()
+                .filter(|e| matches!(e, SearchEvent::SmartCounts { .. }))
+                .count()
+        };
+        let before = n(&ev);
+        // 标注变了但这个文件夹的数没变：不再发。
+        h.mirror(Mirror::Delta {
+            uid: "L1".into(),
+            upserts: vec![("a_red.png".into(), tagged("x"))],
+            removes: vec![],
+        });
+        std::thread::sleep(Duration::from_millis(400));
+        assert_eq!(n(&ev), before);
     }
 }

@@ -118,6 +118,13 @@ pub fn run() {
             );
             search.set_output_dir(state::settings::batch_dir_name(&settings_now));
             let library_search = search.clone();
+            // 智能文件夹清单：先读入（首次写入两个预置），清单变了就交给索引线程发事件与算计数。
+            let smart_index = search.clone();
+            app.manage(search::smart::SmartStore::load(
+                &config_dir,
+                lang_is_zh,
+                Box::new(move |items| smart_index.smart_folders(items.to_vec())),
+            ));
             app.state::<Sessions>().set_index(search.clone());
             app.manage(search);
             let library = library::Handle::start(
@@ -234,6 +241,12 @@ pub fn run() {
         search::commands::search_query,
         search::commands::search_open,
         search::commands::search_update,
+        search::commands::search_clock,
+        search::commands::smart_list,
+        search::commands::smart_save,
+        search::commands::smart_update,
+        search::commands::smart_rename,
+        search::commands::smart_delete,
         library::commands::tag_rename,
         library::commands::tag_delete,
         library::commands::library_poke,
@@ -313,6 +326,12 @@ pub fn run() {
         search::commands::search_query,
         search::commands::search_open,
         search::commands::search_update,
+        search::commands::search_clock,
+        search::commands::smart_list,
+        search::commands::smart_save,
+        search::commands::smart_update,
+        search::commands::smart_rename,
+        search::commands::smart_delete,
         library::commands::tag_rename,
         library::commands::tag_delete,
         library::commands::library_poke,

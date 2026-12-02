@@ -303,6 +303,7 @@ impl Worker {
         let Some(search) = &self.search else { return };
         let roots: Vec<LibRoot> = (0..self.libs.len())
             .map(|i| LibRoot {
+                id: self.libs[i].id.0,
                 uid: self.meta[i].uid.clone(),
                 root: self.libs[i].root.clone(),
                 online: self.meta[i].state != LibState::Offline,

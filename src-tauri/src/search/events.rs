@@ -1,6 +1,6 @@
 //! 发给前端的 `search` 事件（全局，不带 `generation`，前端按需刷新）。
 
-use super::query::SearchQuery;
+pub use super::smart::SmartFolder;
 use serde::Serialize;
 
 /// 事件名。
@@ -25,14 +25,6 @@ pub struct IndexStatus {
 pub struct SmartCount {
     pub id: u32,
     pub count: u32,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SmartFolder {
-    pub id: u32,
-    pub name: String,
-    pub query: SearchQuery,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]

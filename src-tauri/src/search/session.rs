@@ -596,6 +596,7 @@ mod tests {
                 w.libs
                     .iter()
                     .map(|l| LibRoot {
+                        id: l.id.0,
                         uid: l.uid.clone(),
                         root: l.root.clone(),
                         online: true,
@@ -863,6 +864,7 @@ mod tests {
             w.libs
                 .iter()
                 .map(|l| LibRoot {
+                    id: l.id.0,
                     uid: l.uid.clone(),
                     root: l.root.clone(),
                     online: true,

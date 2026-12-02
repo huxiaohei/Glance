@@ -9,6 +9,7 @@ pub mod model;
 pub mod pinyin;
 pub mod query;
 pub mod session;
+pub mod smart;
 pub mod store;
 pub mod text;
 pub mod watch;

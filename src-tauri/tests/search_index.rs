@@ -72,6 +72,7 @@ impl World {
 
     fn open(&self) {
         self.index.libraries(vec![LibRoot {
+            id: 1,
             uid: "L1".into(),
             root: self.lib.clone(),
             online: true,

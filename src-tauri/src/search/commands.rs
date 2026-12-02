@@ -2,6 +2,7 @@
 
 use super::query::{Clock, SearchQuery};
 use super::session;
+use super::smart::{SmartFolder, SmartStore};
 use super::worker::{Handle, KnownFn, QueryReq};
 use crate::catalog::events::{CatalogEvent, OpenError, RootInfo, RootKind};
 use crate::catalog::registry::Registry;
@@ -221,6 +222,56 @@ pub async fn search_update(
     .unwrap_or_default()
 }
 
+/// 前端的时区偏移：智能文件夹计数里“今天 / 最近 N 天”按最近一次给的值算（缺省 0）。
+#[tauri::command]
+pub async fn search_clock(clock: ClockArg, app: tauri::AppHandle) {
+    app.state::<Handle>().smart_tz(clock.tz_offset_min);
+}
+
+/// 在工作线程上跑智能文件夹清单的读写（会写配置文件）。
+async fn smart_blocking<T: Send + 'static>(
+    app: tauri::AppHandle,
+    f: impl FnOnce(&SmartStore) -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    tauri::async_runtime::spawn_blocking(move || f(&app.state::<SmartStore>()))
+        .await
+        .map_err(|_| "failed".to_string())?
+}
+
+#[tauri::command]
+pub async fn smart_list(app: tauri::AppHandle) -> Result<Vec<SmartFolder>, String> {
+    smart_blocking(app, |s| Ok(s.list())).await
+}
+
+/// 名字 trim 后 1 到 64 字，否则 `Err("badName")`。
+#[tauri::command]
+pub async fn smart_save(
+    name: String,
+    query: SearchQuery,
+    app: tauri::AppHandle,
+) -> Result<SmartFolder, String> {
+    smart_blocking(app, move |s| s.add(&name, query)).await
+}
+
+#[tauri::command]
+pub async fn smart_update(
+    id: u32,
+    query: SearchQuery,
+    app: tauri::AppHandle,
+) -> Result<(), String> {
+    smart_blocking(app, move |s| s.update(id, query)).await
+}
+
+#[tauri::command]
+pub async fn smart_rename(id: u32, name: String, app: tauri::AppHandle) -> Result<(), String> {
+    smart_blocking(app, move |s| s.rename(id, &name)).await
+}
+
+#[tauri::command]
+pub async fn smart_delete(id: u32, app: tauri::AppHandle) -> Result<(), String> {
+    smart_blocking(app, move |s| s.delete(id)).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -348,6 +399,7 @@ mod tests {
             w.put(f);
         }
         w.index.libraries(vec![LibRoot {
+            id: 1,
             uid: "L1".into(),
             root: w.base.join("lib"),
             online: true,
