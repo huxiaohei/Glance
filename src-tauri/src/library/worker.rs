@@ -545,6 +545,19 @@ pub(crate) mod testkit {
             self.h = self.start(true);
         }
 
+        /// 等登记时起的计数线程报回张数（不写盘）。它遍历根目录时 Windows 不让改名
+        /// （os error 5），所以测试在挪走素材库根目录之前要先等它。
+        pub fn wait_counted(&self) {
+            let start = std::time::Instant::now();
+            while self.h.list().iter().any(|l| l.count.is_none()) {
+                assert!(
+                    start.elapsed() < std::time::Duration::from_secs(2),
+                    "计数线程应在 2 秒内报回"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        }
+
         pub fn dir(&self, rel: &str) -> PathBuf {
             let p = self.base.join(rel);
             fs::create_dir_all(&p).unwrap();
@@ -716,6 +729,7 @@ mod tests {
         let lib = fx.dir("lib");
         let id = fx.img("lib/a.png", b"a");
         fx.h.add(AddPath::Abs(lib.clone())).unwrap();
+        fx.wait_counted();
         fs::rename(&lib, fx.base.join("moved")).unwrap();
         fx.h.poke();
         assert_eq!(fx.h.list()[0].state, LibStateWire::Offline);
@@ -1113,6 +1127,7 @@ mod tests {
         let id = fx.img("lib/a.png", b"a");
         fx.h.add(AddPath::Abs(lib.clone())).unwrap();
         fx.tag(&[id], &["x"]);
+        fx.wait_counted();
         // 防抖还没到就把根目录挪走：改动写不出去。
         fs::rename(&lib, fx.base.join("away")).unwrap();
         let lid = LibraryId(fx.h.list()[0].id);
@@ -1954,6 +1969,7 @@ mod tests {
         let lib = fx.dir("lib");
         fx.h.add(AddPath::Abs(lib.clone())).unwrap();
         assert!(fx.captured.libraries().last().unwrap()[0].online);
+        fx.wait_counted();
         fs::rename(&lib, fx.base.join("away")).unwrap();
         fx.h.poke();
         fx.h.list();

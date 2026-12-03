@@ -477,6 +477,7 @@ mod tests {
         let lib = fx.dir("lib");
         fx.h.add(AddPath::Abs(lib.clone())).unwrap();
         let id = fx.img("lib/a.png", b"a");
+        fx.wait_counted();
         let away = fx.base.join("away");
         fs::rename(&lib, &away).unwrap();
         let item = enqueue(
