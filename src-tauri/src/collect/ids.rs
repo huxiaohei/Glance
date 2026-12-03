@@ -5,8 +5,8 @@
 pub const DEV_ID: &str = "gflllkoipfpmgcadjhjbpaelniglpamm";
 /// Chrome 应用商店 ID（上架后填）。
 pub const CHROME_STORE_ID: Option<&str> = None;
-/// Edge 加载项商店 ID（上架后填）。
-pub const EDGE_STORE_ID: Option<&str> = None;
+/// Edge 加载项商店 ID（Partner Center 里的 CRX ID）。
+pub const EDGE_STORE_ID: Option<&str> = Some("agkmicnkaancgcalcadmmofplfagbhke");
 
 pub fn allowed_origins() -> Vec<String> {
     #[cfg_attr(not(debug_assertions), allow(unused_mut))]
@@ -29,6 +29,22 @@ mod tests {
     fn dev_id_shape() {
         assert_eq!(DEV_ID.len(), 32);
         assert!(DEV_ID.bytes().all(|b| (b'a'..=b'p').contains(&b)));
+    }
+
+    #[test]
+    fn store_ids_shape() {
+        for id in [CHROME_STORE_ID, EDGE_STORE_ID].into_iter().flatten() {
+            assert_eq!(id.len(), 32, "{id}");
+            assert!(id.bytes().all(|b| (b'a'..=b'p').contains(&b)), "{id}");
+        }
+    }
+
+    #[test]
+    fn store_ids_always_allowed() {
+        let all = allowed_origins();
+        for id in [CHROME_STORE_ID, EDGE_STORE_ID].into_iter().flatten() {
+            assert!(all.contains(&format!("chrome-extension://{id}/")));
+        }
     }
 
     #[test]
