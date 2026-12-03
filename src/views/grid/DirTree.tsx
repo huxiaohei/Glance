@@ -55,7 +55,7 @@ function DirTree({ nodes, total }: Props) {
               type="button"
               className={itemClass(filter === n.dir, dropTarget === n.dir)}
               {...dropAttr(n.dir)}
-              style={{ paddingLeft: 16 + n.depth * 16 }}
+              style={{ paddingLeft: `calc(var(--sidebar-indent) + ${n.depth * 16}px)` }}
               title={n.dir}
               onClick={() => select(n.dir)}
               onContextMenu={onMenu(n.dir)}
