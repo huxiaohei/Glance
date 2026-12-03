@@ -382,3 +382,19 @@
   background: var(--accent);
   pointer-events: none;
 }
+
+/* 收集箱里的“安装浏览器扩展”横幅 */
+.ext-tip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--gap);
+  flex-wrap: wrap;
+  flex: none;
+  padding: 8px 12px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--line);
+  font-size: 13px;
+}
+.ext-tip-actions { display: flex; gap: 8px; align-items: center; }
+.ext-tip-actions button:not(.ext-tip-dismiss) { border-color: var(--accent); }

@@ -31,6 +31,7 @@ import { useSearch } from "../../stores/search";
 import ThumbCell from "./ThumbCell";
 import { onEyedropperClick, onEyedropperDoubleClick, onEyedropperPointerDown, useEyedropper } from "../../app/eyedropper";
 import { useMarquee } from "./useMarquee";
+import ExtensionTip from "./ExtensionTip";
 import { useThumbDrag } from "./useThumbDrag";
 import { useVisibleThumbs } from "./useVisibleThumbs";
 import "./grid.css";
@@ -266,6 +267,7 @@ export default function GridView({ hidden = false }: { hidden?: boolean }) {
       <div className="grid-body">
         <Sidebar nodes={tree} total={entries.size} />
         <div className="grid-main" onContextMenu={onBlankContextMenu}>
+          <ExtensionTip />
           {empty && searching && !rootGone ? (
             <NoResults />
           ) : empty ? (
