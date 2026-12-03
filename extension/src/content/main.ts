@@ -12,6 +12,7 @@ import { restoreFull, prepareFull, scrollFull } from "./fullPage";
 import { selectRegion } from "./region";
 import { mountHost, setHostHidden } from "./shadow";
 import { showToast } from "./toast";
+import { claimInstance } from "./instance";
 
 const msg = (k: string) => chrome.i18n.getMessage(k);
 const isTop = window === window.top;
@@ -92,103 +93,106 @@ async function showCollectPage(pre?: Target) {
   }
 }
 
-chrome.runtime.onMessage.addListener((m: FetchMsg | ToastMsg | PickMsg | CollectPageMsg | CountMsg | SelectRegionMsg | HideUiMsg | FullPrepareMsg | FullScrollMsg | FullRestoreMsg, _sender, sendResponse) => {
-  switch (m?.type) {
-    case "glance:fetch":
-      void fetchHere(m.url).then(sendResponse);
-      return true;
-    case "glance:toast":
-      if (isTop) showToast(mountHost(), m.text, undefined, m.kind === "error" ? "error" : m.kind === "progress" ? "progress" : "ok");
-      sendResponse();
-      return true;
-    case "glance:collectPage":
-      if (isTop) void showCollectPage(m.target);
-      sendResponse();
-      return true;
-    case "glance:countImages":
-      if (!isTop) return false;
-      sendResponse({ count: findCandidates(document).items.length });
-      return true;
-    case "glance:selectRegion": {
-      if (!isTop) return false;
-      const hint = m.hint;
-      void (async () => {
-        let rect: RegionReply["rect"] = null;
-        try {
-          rect = await selectRegion(mountHost(), hint);
-          if (rect) {
-            // 选框已移除；再隐藏扩展界面并等两帧，免得选框进了截图
-            setHostHidden(true);
-            await new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r())));
-          }
-        } finally {
-          sendResponse({ rect, dpr: window.devicePixelRatio || 1 } satisfies RegionReply);
-        }
-      })();
-      return true;
-    }
-    case "glance:hideUi":
-      if (!isTop) return false;
-      setHostHidden(m.hidden);
-      if (m.hidden) void new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r()))).then(() => sendResponse());
-      else sendResponse();
-      return true;
-    case "glance:fullPrepare":
-      if (!isTop) return false;
-      sendResponse(prepareFull());
-      return true;
-    case "glance:fullScroll":
-      if (!isTop) return false;
-      void scrollFull(m.y, m.hide).then((y) => sendResponse({ y }));
-      return true;
-    case "glance:fullRestore":
-      if (!isTop) return false;
-      restoreFull();
-      sendResponse();
-      return true;
-    case "glance:pick": {
-      if (!isTop) {
+// 补注入时已有一份活着的页面脚本：这一份什么也不做。
+if (claimInstance(globalThis, undefined, isTop ? document : undefined)) {
+  chrome.runtime.onMessage.addListener((m: FetchMsg | ToastMsg | PickMsg | CollectPageMsg | CountMsg | SelectRegionMsg | HideUiMsg | FullPrepareMsg | FullScrollMsg | FullRestoreMsg, _sender, sendResponse) => {
+    switch (m?.type) {
+      case "glance:fetch":
+        void fetchHere(m.url).then(sendResponse);
+        return true;
+      case "glance:toast":
+        if (isTop) showToast(mountHost(), m.text, undefined, m.kind === "error" ? "error" : m.kind === "progress" ? "progress" : "ok");
         sendResponse();
         return true;
-      }
-      const src = m.src;
-      void (async () => {
-        try {
-          const s = await ask<StateReply>({ type: "glance:state" });
-          if (!s?.hello) {
-            showToast(mountHost(), msg("err_noHost"), undefined, "error");
-            return;
+      case "glance:collectPage":
+        if (isTop) void showCollectPage(m.target);
+        sendResponse();
+        return true;
+      case "glance:countImages":
+        if (!isTop) return false;
+        sendResponse({ count: findCandidates(document).items.length });
+        return true;
+      case "glance:selectRegion": {
+        if (!isTop) return false;
+        const hint = m.hint;
+        void (async () => {
+          let rect: RegionReply["rect"] = null;
+          try {
+            rect = await selectRegion(mountHost(), hint);
+            if (rect) {
+              // 选框已移除；再隐藏扩展界面并等两帧，免得选框进了截图
+              setHostHidden(true);
+              await new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r())));
+            }
+          } finally {
+            sendResponse({ rect, dpr: window.devicePixelRatio || 1 } satisfies RegionReply);
           }
-          const dirs = async (lib: string, rel: string) => {
-            const r = await ask<{ ok: boolean; dirs?: string[] }>({ type: "glance:dirs", lib, rel });
-            return r?.ok && r.dirs ? r.dirs : [];
-          };
-          const t = await openPicker(mountHost(), s.hello, dirs);
-          if (t) collect(src, t);
-        } catch {
-          /* 后台不在或页面已关 */
-        } finally {
+        })();
+        return true;
+      }
+      case "glance:hideUi":
+        if (!isTop) return false;
+        setHostHidden(m.hidden);
+        if (m.hidden) void new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r()))).then(() => sendResponse());
+        else sendResponse();
+        return true;
+      case "glance:fullPrepare":
+        if (!isTop) return false;
+        sendResponse(prepareFull());
+        return true;
+      case "glance:fullScroll":
+        if (!isTop) return false;
+        void scrollFull(m.y, m.hide).then((y) => sendResponse({ y }));
+        return true;
+      case "glance:fullRestore":
+        if (!isTop) return false;
+        restoreFull();
+        sendResponse();
+        return true;
+      case "glance:pick": {
+        if (!isTop) {
           sendResponse();
+          return true;
         }
-      })();
-      return true;
+        const src = m.src;
+        void (async () => {
+          try {
+            const s = await ask<StateReply>({ type: "glance:state" });
+            if (!s?.hello) {
+              showToast(mountHost(), msg("err_noHost"), undefined, "error");
+              return;
+            }
+            const dirs = async (lib: string, rel: string) => {
+              const r = await ask<{ ok: boolean; dirs?: string[] }>({ type: "glance:dirs", lib, rel });
+              return r?.ok && r.dirs ? r.dirs : [];
+            };
+            const t = await openPicker(mountHost(), s.hello, dirs);
+            if (t) collect(src, t);
+          } catch {
+            /* 后台不在或页面已关 */
+          } finally {
+            sendResponse();
+          }
+        })();
+        return true;
+      }
     }
-  }
-});
+  });
 
-if (isTop) {
-  let hello: StateReply["hello"] = null;
-  const label = (t: Target) => (hello ? targetLabel(t, hello, msg) || msg("picker_unknown") : "");
-  installDropZone(
-    document,
-    mountHost, // 第一次需要界面时才挂宿主
-    async () => {
-      const s = await ask<StateReply>({ type: "glance:state" });
-      hello = s?.hello ?? null;
-      if (!s?.hello || s.hello.libs.length === 0) return [];
-      return [{ lib: null, rel: "" }, ...s.recent.slice(0, 2)];
-    },
-    collect,
-    label,
-  );
+  if (isTop) {
+    let hello: StateReply["hello"] = null;
+    const label = (t: Target) => (hello ? targetLabel(t, hello, msg) || msg("picker_unknown") : "");
+    installDropZone(
+      document,
+      mountHost, // 第一次需要界面时才挂宿主
+      async () => {
+        const s = await ask<StateReply>({ type: "glance:state" });
+        hello = s?.hello ?? null;
+        if (!s?.hello || s.hello.libs.length === 0) return [];
+        return [{ lib: null, rel: "" }, ...s.recent.slice(0, 2)];
+      },
+      collect,
+      label,
+    );
+  }
 }

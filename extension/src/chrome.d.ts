@@ -20,6 +20,9 @@ declare namespace chrome {
     function openOptionsPage(): Promise<void>;
     const id: string;
   }
+  namespace scripting {
+    function executeScript(injection: { target: { tabId: number; frameIds?: number[] }; files: string[] }): Promise<unknown[]>;
+  }
   namespace i18n {
     function getMessage(key: string, substitutions?: string | string[]): string;
     function getUILanguage(): string;

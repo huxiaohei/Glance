@@ -1,5 +1,6 @@
 import { CodedError } from "../shared/errors";
 import type { FetchMsg, FetchReply } from "../shared/messages";
+import { sendToTab } from "../shared/tabSend";
 
 export const MAX_BYTES = 100 * 1024 * 1024;
 
@@ -33,7 +34,7 @@ async function viaPage(src: string, tabId: number, frameId: number, max: number)
   let r: FetchReply | undefined;
   try {
     const msg: FetchMsg = { type: "glance:fetch", url: src };
-    r = await chrome.tabs.sendMessage(tabId, msg, { frameId });
+    r = await sendToTab<FetchReply | undefined>(tabId, msg, frameId);
   } catch {
     r = undefined;
   }

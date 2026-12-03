@@ -6,6 +6,7 @@ import { sanitizeTags } from "../shared/tags";
 import type { Target } from "../shared/targets";
 import { fetchImage } from "./fetchImage";
 import { getState, noteRecent, removeRecent } from "./state";
+import { sendToTab } from "../shared/tabSend";
 
 export interface Item {
   src: string;
@@ -34,7 +35,7 @@ export interface Deps {
 async function toast(tabId: number, kind: ToastMsg["kind"], text: string) {
   const m: ToastMsg = { type: "glance:toast", kind, text };
   try {
-    await chrome.tabs.sendMessage(tabId, m);
+    await sendToTab(tabId, m);
   } catch {
     /* 页面没有脚本（如已关闭）：忽略 */
   }
@@ -128,7 +129,7 @@ export async function collectBatch(m: CollectMsg, tab: TabRef, deps: Deps): Prom
 export async function toastTop(tab: TabRef, kind: ToastMsg["kind"], text: string) {
   const m: ToastMsg = { type: "glance:toast", kind, text };
   try {
-    await chrome.tabs.sendMessage(tab.id, m, { frameId: 0 });
+    await sendToTab(tab.id, m, 0);
   } catch {
     /* 页面没有脚本：忽略 */
   }

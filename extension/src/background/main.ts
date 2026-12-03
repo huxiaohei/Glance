@@ -10,6 +10,7 @@ import { captureFullPage, captureRegion, captureVisible, selectRegionIn } from "
 import { collectBatch, collectOne, toastTop, type Deps } from "./collect";
 import { applyMenu, buildMenu, MENU_INBOX, MENU_PICK, MENU_RECENT } from "./menu";
 import { getState, setHello } from "./state";
+import { sendToTab } from "../shared/tabSend";
 
 const msg = (k: string, s?: string | string[]) => chrome.i18n.getMessage(k, s);
 
@@ -74,7 +75,7 @@ async function doRefresh() {
 export async function openCollectPage(tabId: number, target?: Target): Promise<void> {
   const m: CollectPageMsg = target ? { type: "glance:collectPage", target } : { type: "glance:collectPage" };
   try {
-    await chrome.tabs.sendMessage(tabId, m, { frameId: 0 });
+    await sendToTab(tabId, m, 0);
   } catch {
     /* 页面没有脚本（如浏览器内部页） */
   }
@@ -144,7 +145,7 @@ chrome.contextMenus.onClicked.addListener((info, tab) => {
     if (id === MENU_PICK) {
       const m: PickMsg = { type: "glance:pick", src };
       try {
-        await chrome.tabs.sendMessage(tabId, m, { frameId: 0 }); // 界面只在顶层框架
+        await sendToTab(tabId, m, 0); // 界面只在顶层框架
       } catch {
         /* 页面没有脚本 */
       }
@@ -219,7 +220,7 @@ chrome.runtime.onMessage.addListener((m: PageToBackground, sender, sendResponse)
         let count: number | null = null;
         if (id !== undefined) {
           try {
-            const r = (await chrome.tabs.sendMessage(id, { type: "glance:countImages" } satisfies CountMsg, { frameId: 0 })) as CountReply | undefined;
+            const r = await sendToTab<CountReply | undefined>(id, { type: "glance:countImages" } satisfies CountMsg, 0);
             if (r && typeof r.count === "number") count = r.count;
           } catch {
             /* 没有页面脚本 */

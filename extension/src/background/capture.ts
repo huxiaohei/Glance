@@ -10,6 +10,7 @@ import type {
   SelectRegionMsg,
 } from "../shared/messages";
 import { cropRect, planScroll, type Rect } from "../shared/stitch";
+import { sendToTab } from "../shared/tabSend";
 
 export const CAPTURE_GAP_MS = 500;
 const RETRY_MS = 600;
@@ -54,7 +55,7 @@ async function windowOf(tabId: number): Promise<number> {
 
 const toBytes = async (c: OffscreenCanvas) => new Uint8Array(await (await c.convertToBlob({ type: "image/png" })).arrayBuffer());
 
-const send = <T>(tabId: number, m: unknown): Promise<T> => chrome.tabs.sendMessage(tabId, m, { frameId: 0 }) as Promise<T>;
+const send = <T>(tabId: number, m: unknown): Promise<T> => sendToTab<T>(tabId, m, 0);
 const hideUi = (tabId: number, hidden: boolean) => send<void>(tabId, { type: "glance:hideUi", hidden } satisfies HideUiMsg).catch(() => undefined);
 
 /** 可见区域。先隐藏扩展自己的界面，截完恢复。 */
