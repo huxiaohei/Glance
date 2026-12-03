@@ -895,6 +895,7 @@ mod tests {
                 id: fx.h.list()[0].id,
                 rel: String::new(),
             }],
+            inbox: false,
         }));
 
         std::fs::rename(lib.join("a.png"), lib.join("b.png")).unwrap();

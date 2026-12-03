@@ -248,7 +248,7 @@ export interface AnnotBrief { id: FileId; tags: string[]; rating?: number; hasNo
 export type NoticeCode = "restored" | "merged" | "readOnly" | "writeFailed" | "inboxFailed";
 export type LibraryEvent =
   | { type: "libraries"; items: LibraryInfo[] }
-  | { type: "rootLibs"; generation: number; items: RootLib[] }
+  | { type: "rootLibs"; generation: number; items: RootLib[]; inbox: boolean }
   | { type: "annots"; generation: number; items: AnnotBrief[] }
   | { type: "annotsCleared"; generation: number; ids: FileId[] }
   | { type: "tags" }

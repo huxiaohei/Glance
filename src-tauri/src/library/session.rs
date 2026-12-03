@@ -78,6 +78,7 @@ impl Worker {
                         rel: name.clone(),
                     })
                     .collect(),
+                inbox: false,
             });
             return;
         }
@@ -93,9 +94,11 @@ impl Worker {
                 Some(RootLib { id: l.id.0, rel })
             })
             .collect();
+        let inbox = self.is_inbox_dir(root);
         self.emit(LibraryEvent::RootLibs {
             generation: *generation,
             items,
+            inbox,
         });
     }
 

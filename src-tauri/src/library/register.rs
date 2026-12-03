@@ -50,6 +50,7 @@ impl Worker {
         if renamed {
             // 改名后旧文件夹不再是收集箱：计数清零。
             self.reset_inbox(before);
+            self.emit_root_libs();
         }
         Ok(self.list.inbox.clone())
     }
@@ -157,6 +158,7 @@ impl Worker {
         }
         self.ensure_inbox();
         self.emit_libraries();
+        self.emit_root_libs();
     }
 
     pub(super) fn push_snap(

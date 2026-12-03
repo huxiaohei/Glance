@@ -1348,6 +1348,7 @@ mod tests {
                         id: info.id,
                         rel: String::new(),
                     }],
+                    inbox: false,
                 }
             })
             .expect("rootLibs");
@@ -1373,6 +1374,7 @@ mod tests {
                 id: info.id,
                 rel: "lib".into(),
             }],
+            inbox: false,
         }));
 
         // 迟到的旧会话不覆盖新会话。
@@ -1390,6 +1392,7 @@ mod tests {
         assert!(fx.events().contains(&LibraryEvent::RootLibs {
             generation: 9,
             items: vec![],
+            inbox: false,
         }));
     }
 
@@ -1450,6 +1453,7 @@ mod tests {
                             rel: "参考图 (2)".into(),
                         },
                     ],
+                    inbox: false,
                 }
             })
             .expect("rootLibs");
@@ -1493,8 +1497,68 @@ mod tests {
         fx.h.add(AddPath::Abs(fx.dir("c/别的"))).unwrap();
         assert!(fx.events().iter().any(|e| matches!(
             e,
-            LibraryEvent::RootLibs { generation: 11, items } if items.len() == 2 && items[1].rel == "参考图 (2)"
+            LibraryEvent::RootLibs { generation: 11, items, .. } if items.len() == 2 && items[1].rel == "参考图 (2)"
         )));
+    }
+
+    fn last_inbox_flag(fx: &Fx, generation: u32) -> Option<bool> {
+        fx.events().iter().rev().find_map(|e| match e {
+            LibraryEvent::RootLibs {
+                generation: g,
+                inbox,
+                ..
+            } if *g == generation => Some(*inbox),
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn root_libs_marks_inbox_root() {
+        let fx = Fx::new();
+        let lib = fx.dir("lib");
+        fx.h.add(AddPath::Abs(lib.clone())).unwrap();
+        let inbox = lib.join(fx.h.inbox());
+        fx.h.session_opened(1, inbox, true, Vec::new());
+        fx.h.list();
+        assert_eq!(last_inbox_flag(&fx, 1), Some(true));
+        fx.h.session_opened(2, lib, true, Vec::new());
+        fx.h.list();
+        assert_eq!(last_inbox_flag(&fx, 2), Some(false));
+    }
+
+    #[test]
+    fn virtual_and_other_library_roots_are_not_inbox() {
+        let fx = Fx::new();
+        let l1 = fx.dir("lib1");
+        let i1 = fx.h.add(AddPath::Abs(l1)).unwrap();
+        let l2 = fx.dir("lib2");
+        fx.h.add(AddPath::Abs(l2.clone())).unwrap();
+        let other = fx.dir(&format!("lib2/{}", fx.h.inbox()));
+        fx.h.session_opened(1, other, true, Vec::new());
+        fx.h.list();
+        assert_eq!(last_inbox_flag(&fx, 1), Some(false));
+        fx.h.session_opened_virtual(2, vec![(LibraryId(i1.id), "lib1".into())], Vec::new());
+        fx.h.list();
+        assert_eq!(last_inbox_flag(&fx, 2), Some(false));
+    }
+
+    #[test]
+    fn set_default_and_set_inbox_reemit_root_libs() {
+        let fx = Fx::new();
+        let l1 = fx.dir("lib1");
+        fx.h.add(AddPath::Abs(l1.clone())).unwrap();
+        let l2 = fx.dir("lib2");
+        let i2 = fx.h.add(AddPath::Abs(l2)).unwrap();
+        let name = fx.h.inbox();
+        fx.h.session_opened(1, l1.join(&name), true, Vec::new());
+        fx.h.list();
+        assert_eq!(last_inbox_flag(&fx, 1), Some(true));
+        fx.h.set_inbox("别的名字".into()).unwrap();
+        assert_eq!(last_inbox_flag(&fx, 1), Some(false));
+        fx.h.set_inbox(name).unwrap();
+        assert_eq!(last_inbox_flag(&fx, 1), Some(true));
+        fx.h.set_default(LibraryId(i2.id));
+        assert_eq!(last_inbox_flag(&fx, 1), Some(false));
     }
 
     #[test]
@@ -1509,12 +1573,14 @@ mod tests {
                 id: info.id,
                 rel: "lib".into(),
             }],
+            inbox: false,
         }));
         fx.events.lock().unwrap().clear();
         fx.h.remove(LibraryId(info.id)).unwrap();
         assert!(fx.events().contains(&LibraryEvent::RootLibs {
             generation: 4,
             items: vec![],
+            inbox: false,
         }));
     }
 

@@ -6,6 +6,8 @@ export interface LibraryState {
   /** 与 useCatalog 的会话代号同步（catalog.begin 调 begin） */
   generation: number;
   rootLibs: RootLib[];
+  /** 会话根就是默认库的收集箱（随 rootLibs 事件更新） */
+  rootIsInbox: boolean;
   /** null 表示还没取或已失效，用到时再向后端要 */
   tags: TagInfo[] | null;
   /** 每收到一次 tags 事件加一（全局缓存已失效时也变），按范围自取标签的地方据此重取 */
@@ -17,18 +19,24 @@ export interface LibraryState {
 }
 
 // 比当前代号新的 RootLibs 先放这里（只留最新代号的最后一条）
-let pending: { generation: number; items: RootLib[] } | null = null;
+let pending: { generation: number; items: RootLib[]; inbox: boolean } | null = null;
 
 export const useLibrary = create<LibraryState>((set) => ({
   libraries: [],
   generation: 0,
   rootLibs: [],
+  rootIsInbox: false,
   tags: null,
   tagsRev: 0,
   begin: (generation, keep) => {
     const mine = pending && pending.generation === generation ? pending.items : null;
+    const got = pending && pending.generation === generation ? pending : null;
     if (pending && pending.generation <= generation) pending = null;
-    set((s) => ({ generation, rootLibs: mine ?? (keep ? s.rootLibs : []) }));
+    set((s) => ({
+      generation,
+      rootLibs: mine ?? (keep ? s.rootLibs : []),
+      rootIsInbox: got ? got.inbox : keep ? s.rootIsInbox : false,
+    }));
   },
   setTags: (tags) => set({ tags }),
   apply: (e) =>
@@ -38,10 +46,10 @@ export const useLibrary = create<LibraryState>((set) => ({
           return { libraries: e.items };
         case "rootLibs":
           if (e.generation > s.generation) {
-            if (!pending || e.generation >= pending.generation) pending = { generation: e.generation, items: e.items };
+            if (!pending || e.generation >= pending.generation) pending = { generation: e.generation, items: e.items, inbox: e.inbox };
             return s;
           }
-          return e.generation === s.generation ? { rootLibs: e.items } : s;
+          return e.generation === s.generation ? { rootLibs: e.items, rootIsInbox: e.inbox } : s;
         case "tags":
           return { tags: null, tagsRev: s.tagsRev + 1 };
         default:

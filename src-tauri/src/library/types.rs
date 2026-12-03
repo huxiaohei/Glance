@@ -84,6 +84,8 @@ pub enum LibraryEvent {
     RootLibs {
         generation: u32,
         items: Vec<RootLib>,
+        /// 会话根就是默认库的收集箱文件夹。
+        inbox: bool,
     },
     Annots {
         generation: u32,
