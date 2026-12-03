@@ -435,6 +435,7 @@ export const en: Record<MessageKey, string> = {
   "settings.defaultApp.is": "Glance is your default image viewer",
   "settings.defaultApp.not": "Glance isn't your default image viewer yet",
   "settings.defaultAppTip": "Remind me on the start page when it isn't",
+  "settings.extensionTip": "Suggest the extension in the Inbox when it isn't installed",
   "tip.body": "Glance is free. If it helps you, a small tip is always welcome.",
   "tip.wechat": "WeChat Pay",
   "tip.alipay": "Alipay",

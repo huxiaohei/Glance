@@ -20,6 +20,7 @@ export const DEFAULT_SETTINGS: Settings = {
   editSaveMode: "copy",
   batchOutputDir: "_glance_output",
   defaultAppTip: true,
+  extensionTip: true,
 };
 
 export const useSettings = create<{ settings: Settings; open: boolean }>(() => ({

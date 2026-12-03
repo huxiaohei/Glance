@@ -4,6 +4,7 @@ import { t, locale, type MessageKey } from "../../i18n";
 import { collectorOpenStore } from "../../ipc/api";
 import type { CollectorBrowser, CollectorStatus } from "../../ipc/types";
 import { useCollector } from "../../stores/collector";
+import { Check } from "./SettingsDialog";
 
 function statusText(s: CollectorStatus): string {
   switch (s.state) {
@@ -57,6 +58,7 @@ export default function CollectorSettings() {
           {t("settings.collector.repair")}
         </button>
       </div>
+      <Check id="settings-extension-tip" label="settings.extensionTip" field="extensionTip" />
     </section>
   );
 }

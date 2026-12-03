@@ -433,6 +433,7 @@ export const zhCN = {
   "settings.defaultApp.is": "Glance 已是默认看图工具",
   "settings.defaultApp.not": "Glance 还不是默认看图工具",
   "settings.defaultAppTip": "不是默认时在启动页提醒",
+  "settings.extensionTip": "没装扩展时在收集箱里提示",
   "tip.body": "Glance 免费使用。如果它帮到了你，欢迎扫码打赏。",
   "tip.wechat": "微信",
   "tip.alipay": "支付宝",

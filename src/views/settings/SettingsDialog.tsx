@@ -48,7 +48,7 @@ function Row({ id, label, children }: { id: string; label: MessageKey; children:
   );
 }
 
-function Check({ id, label, field }: { id: string; label: MessageKey; field: "includeSubdirs" | "loopAtEnd" | "checkUpdates" | "compareSyncOnEnter" | "showKeyHints" | "defaultAppTip" }) {
+export function Check({ id, label, field }: { id: string; label: MessageKey; field: "includeSubdirs" | "loopAtEnd" | "checkUpdates" | "compareSyncOnEnter" | "showKeyHints" | "defaultAppTip" | "extensionTip" }) {
   const checked = useSettings((s) => s.settings[field]);
   return (
     <div className="settings-row settings-check">

@@ -134,6 +134,8 @@ export interface Settings {
   batchOutputDir: string;
   /** 不是默认看图工具时在启动页提示设为默认 */
   defaultAppTip: boolean;
+  /** 没装浏览器扩展时在收集箱里提示安装 */
+  extensionTip: boolean;
 }
 
 /** 最近目录的一项。path 只用于显示和原样传回 open_path / recents_pin / recents_remove（“前端只见 FileId”的明确例外）。

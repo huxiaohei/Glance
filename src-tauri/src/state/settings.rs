@@ -128,6 +128,8 @@ pub struct Settings {
     pub batch_output_dir: String,
     /// 不是默认看图工具时，在启动页提示设为默认（提示里点“不再提示”即关掉）。
     pub default_app_tip: bool,
+    /// 没装浏览器扩展时，在收集箱里提示安装（可关）。
+    pub extension_tip: bool,
 }
 
 impl Default for Settings {
@@ -147,6 +149,7 @@ impl Default for Settings {
             edit_save_mode: EditSaveMode::Copy,
             batch_output_dir: DEFAULT_BATCH_DIR.to_string(),
             default_app_tip: true,
+            extension_tip: true,
         }
     }
 }
@@ -299,7 +302,7 @@ mod tests {
                    "defaultSort":"name","loopAtEnd":false,"wheel":"zoom","checkUpdates":true,
                    "compareColumns":4,"compareSyncOnEnter":true,"compareBackground":"dark",
                    "showKeyHints":true,"editSaveMode":"copy",
-                   "batchOutputDir":"_glance_output","defaultAppTip":true})
+                   "batchOutputDir":"_glance_output","defaultAppTip":true,"extensionTip":true})
         );
     }
 
@@ -446,6 +449,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("settings.json"), r#"{"theme":"light"}"#).unwrap();
         assert!(SettingsState::load(dir.path()).get().default_app_tip);
+    }
+
+    #[test]
+    fn old_settings_file_without_extension_tip_reads_as_true() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("settings.json"), r#"{"theme":"light"}"#).unwrap();
+        assert!(SettingsState::load(dir.path()).get().extension_tip);
     }
 
     #[test]

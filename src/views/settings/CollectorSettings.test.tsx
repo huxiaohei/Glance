@@ -14,6 +14,7 @@ import { setLanguage, t } from "../../i18n";
 import { collectorRepair, collectorStatus } from "../../ipc/api";
 import type { CollectorInfo, CollectorStatus } from "../../ipc/types";
 import { useCollector } from "../../stores/collector";
+import * as settingsStore from "../../stores/settings";
 import CollectorSettings from "./CollectorSettings";
 
 const info = (status: CollectorStatus, chrome = true, edge = true): CollectorInfo => ({ status, storeReady: { chrome, edge } });
@@ -83,5 +84,15 @@ describe("CollectorSettings", () => {
     await show(info({ state: "notInstalled" }));
     expect(screen.getByText(t("settings.collector.macHint"))).toBeTruthy();
     mac.on = false;
+  });
+
+  it("有“没装扩展时在收集箱里提示”勾选框，取消勾选保存 extensionTip: false", async () => {
+    const spy = vi.spyOn(settingsStore, "updateSettings").mockImplementation(() => {});
+    await show(info({ state: "notInstalled" }));
+    const box = screen.getByLabelText(t("settings.extensionTip")) as HTMLInputElement;
+    expect(box.checked).toBe(true);
+    fireEvent.click(box);
+    expect(spy).toHaveBeenCalledWith({ extensionTip: false });
+    spy.mockRestore();
   });
 });

@@ -64,6 +64,7 @@ describe("settings store", () => {
       editSaveMode: "copy",
       batchOutputDir: "_glance_output",
       defaultAppTip: true,
+      extensionTip: true,
     });
   });
 
