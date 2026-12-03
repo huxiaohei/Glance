@@ -32,15 +32,22 @@ try {
       const p = join(d, n);
       return statSync(p).isDirectory() ? walk(p) : [p];
     });
-  if (walk(stage).some((p) => p.endsWith("dev-key.txt"))) {
-    console.error("包里含有 dev-key.txt，中止");
-    process.exit(1);
+  let abort = "";
+  if (walk(stage).some((p) => p.endsWith("dev-key.txt"))) abort = "包里含有 dev-key.txt，中止";
+  else if ("key" in JSON.parse(text)) abort = "打包后的 manifest.json 仍含 key，中止";
+  if (abort) {
+    console.error(abort);
+    process.exitCode = 1;
+    throw new Error(abort);
   }
 
   const zip = join(ext, `glance-extension-${version}.zip`);
   rmSync(zip, { force: true });
   execFileSync("ditto", ["-c", "-k", "--norsrc", "--noextattr", "--noqtn", stage, zip]);
   console.log(`已生成 ${zip}`);
+} catch (e) {
+  process.exitCode = 1;
+  if (!String(e?.message).endsWith("中止")) console.error(e);
 } finally {
   rmSync(stage, { recursive: true, force: true });
 }

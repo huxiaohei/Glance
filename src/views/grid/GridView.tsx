@@ -58,7 +58,7 @@ let follow: { root: RootInfo; active: boolean } | null = null;
 
 /** 空白处（含分组标题、空目录提示）右键：只弹“粘贴”。缩略图格子自己处理，这里用 closest 排除。 */
 function onBlankContextMenu(e: MouseEvent<HTMLDivElement>): void {
-  if ((e.target as Element).closest(".thumb-cell")) return;
+  if ((e.target as Element).closest(".thumb-cell, .ext-tip")) return;
   e.preventDefault();
   showBlankMenu();
 }

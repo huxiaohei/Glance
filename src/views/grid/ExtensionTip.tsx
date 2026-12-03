@@ -12,12 +12,14 @@ export default function ExtensionTip() {
   const status = useCollector((s) => s.status);
   const storeReady = useCollector((s) => s.storeReady);
   const enabled = useSettings((s) => s.settings.extensionTip);
+  const watching = rootIsInbox && enabled;
   useEffect(() => {
+    if (!watching) return;
     void useCollector.getState().refresh();
     const onFocus = () => void useCollector.getState().refresh();
     window.addEventListener("focus", onFocus);
     return () => window.removeEventListener("focus", onFocus);
-  }, []);
+  }, [watching]);
   if (!showExtensionTip({ rootIsInbox, status, storeReady, enabled })) return null;
   const open = (b: "chrome" | "edge") => void Promise.resolve(collectorOpenStore(b)).catch(() => {});
   return (

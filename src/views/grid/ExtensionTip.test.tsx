@@ -24,6 +24,7 @@ function setup(over: { chrome?: boolean; edge?: boolean; inbox?: boolean; instal
 beforeEach(() => {
   vi.clearAllMocks();
   useSettings.setState({ settings: { ...DEFAULT_SETTINGS, extensionTip: true } });
+  useLibrary.setState(useLibrary.getInitialState());
 });
 
 describe("ExtensionTip", () => {
@@ -68,6 +69,15 @@ describe("ExtensionTip", () => {
     unmount();
     window.dispatchEvent(new Event("focus"));
     expect(refresh).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not refresh on mount or focus outside the inbox", () => {
+    setup({ inbox: false });
+    render(<ExtensionTip />);
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    expect(refresh).not.toHaveBeenCalled();
   });
 
   it("renders nothing when the condition fails", () => {
