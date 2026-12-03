@@ -11,7 +11,8 @@
     "test": "vitest run",
     "ext:build": "vite build -c extension/vite.config.ts && vite build -c extension/vite.content.config.ts",
     "ext:build:dev": "vite build --mode development -c extension/vite.config.ts && vite build --mode development -c extension/vite.content.config.ts",
-    "ext:check": "tsc -p extension --noEmit"
+    "ext:check": "tsc -p extension --noEmit",
+    "ext:pack": "npm run ext:build && node extension/scripts/pack.mjs"
   },
   "dependencies": {
     "@tanstack/react-virtual": "^3.14.28",
