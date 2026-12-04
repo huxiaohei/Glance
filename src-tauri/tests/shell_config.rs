@@ -54,6 +54,17 @@ fn macos_声明了打开服务() {
     );
 }
 
+/// 系统缩略图（WIC）认不了的格式另用一个 ProgID，不挂缩略图处理程序，免得盖掉别的软件装好的缩略图。
+const 无系统缩略图: [&str; 3] = ["svg", "tga", "psd"];
+
+fn 预期_prog_id(ext: &str) -> &'static str {
+    if 无系统缩略图.contains(&ext) {
+        "Glance.Image.Other"
+    } else {
+        "Glance.Image"
+    }
+}
+
 fn 读钩子() -> String {
     let dir = env!("CARGO_MANIFEST_DIR");
     let bytes = std::fs::read(format!("{dir}/windows/hooks.nsh")).expect("读取 hooks.nsh");
@@ -73,6 +84,20 @@ fn windows_钩子覆盖全部扩展名且装卸对称() {
     for ext in IMAGE_EXTS {
         let key = format!("Software\\Classes\\.{ext}\\OpenWithProgids");
         assert_eq!(hooks.matches(&key).count(), 2, "{ext} 应写一次、删一次");
+        let write = format!("WriteRegStr SHCTX \"{key}\" \"{}\" \"\"", 预期_prog_id(ext));
+        let del = format!("DeleteRegValue SHCTX \"{key}\" \"{}\"", 预期_prog_id(ext));
+        assert_eq!(
+            hooks.matches(&write).count(),
+            1,
+            "{ext} 的打开方式应登记到 {}",
+            预期_prog_id(ext)
+        );
+        assert_eq!(
+            hooks.matches(&del).count(),
+            1,
+            "{ext} 卸载时应删 {}",
+            预期_prog_id(ext)
+        );
     }
     assert_eq!(
         hooks.matches("\\OpenWithProgids").count(),
@@ -122,7 +147,8 @@ fn windows_钩子登记应用能力且卸载时删除() {
     let hooks = 读钩子();
     for ext in IMAGE_EXTS {
         let line = format!(
-            "\"Software\\Glance\\Capabilities\\FileAssociations\" \".{ext}\" \"Glance.Image\""
+            "\"Software\\Glance\\Capabilities\\FileAssociations\" \".{ext}\" \"{}\"",
+            预期_prog_id(ext)
         );
         assert_eq!(
             hooks.matches(&line).count(),
@@ -164,4 +190,28 @@ fn nsis_registers_collector() {
         }
     }
     assert!(!hooks.contains(glance_lib::collect::ids::DEV_ID));
+}
+
+#[test]
+fn windows_钩子给常见格式登记系统缩略图() {
+    let hooks = 读钩子();
+    // 资源管理器的缩略图处理程序（IThumbnailProvider）挂在 Glance.Image 上，指向系统自带、经 WIC 解码的
+    // PhotoThumbnailProvider；Glance 设为默认后，WebP / HEIC / AVIF 等仍出缩略图，而不是显示应用图标。
+    let thumb = "WriteRegStr SHCTX \"Software\\Classes\\Glance.Image\\ShellEx\\{e357fccd-a995-4576-b01f-234630154e96}\" \"\" \"{C7657C4A-9F68-40fa-A4DF-96BC08EB3551}\"";
+    assert_eq!(hooks.matches(thumb).count(), 1);
+    assert!(!hooks.contains("Glance.Image.Other\\ShellEx"));
+    for prog in ["Glance.Image", "Glance.Image.Other"] {
+        for (sub, val) in [
+            ("DefaultIcon", "'$INSTDIR\\${MAINBINARYNAME}.exe,0'"),
+            (
+                "shell\\open\\command",
+                "'\"$INSTDIR\\${MAINBINARYNAME}.exe\" \"%1\"'",
+            ),
+        ] {
+            let line = format!("WriteRegStr SHCTX \"Software\\Classes\\{prog}\\{sub}\" \"\" {val}");
+            assert_eq!(hooks.matches(&line).count(), 1, "缺少 {line}");
+        }
+        let del = format!("DeleteRegKey SHCTX \"Software\\Classes\\{prog}\"\n");
+        assert_eq!(hooks.matches(&del).count(), 1, "卸载时应删 {prog}");
+    }
 }

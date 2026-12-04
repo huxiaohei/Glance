@@ -43,9 +43,16 @@ FunctionEnd
     StrCpy $0 "Open with Glance"
   ${EndIf}
 
+  ; 两个 ProgID：Glance.Image 管系统（WIC）能解码的格式，挂上系统自带的缩略图处理程序 PhotoThumbnailProvider，
+  ; 否则 Glance 设为默认后，WebP / HEIC / AVIF 等在资源管理器里出不了缩略图、只显示应用图标；
+  ; Glance.Image.Other 管 SVG、TGA、PSD，不挂缩略图处理程序，免得盖掉别的软件给这几种装好的缩略图。
   WriteRegStr SHCTX "Software\Classes\Glance.Image" "" "Image"
   WriteRegStr SHCTX "Software\Classes\Glance.Image\DefaultIcon" "" '$INSTDIR\${MAINBINARYNAME}.exe,0'
   WriteRegStr SHCTX "Software\Classes\Glance.Image\shell\open\command" "" '"$INSTDIR\${MAINBINARYNAME}.exe" "%1"'
+  WriteRegStr SHCTX "Software\Classes\Glance.Image\ShellEx\{e357fccd-a995-4576-b01f-234630154e96}" "" "{C7657C4A-9F68-40fa-A4DF-96BC08EB3551}"
+  WriteRegStr SHCTX "Software\Classes\Glance.Image.Other" "" "Image"
+  WriteRegStr SHCTX "Software\Classes\Glance.Image.Other\DefaultIcon" "" '$INSTDIR\${MAINBINARYNAME}.exe,0'
+  WriteRegStr SHCTX "Software\Classes\Glance.Image.Other\shell\open\command" "" '"$INSTDIR\${MAINBINARYNAME}.exe" "%1"'
 
   WriteRegStr SHCTX "Software\Classes\.png\OpenWithProgids" "Glance.Image" ""
   WriteRegStr SHCTX "Software\Classes\.jpg\OpenWithProgids" "Glance.Image" ""
@@ -56,11 +63,11 @@ FunctionEnd
   WriteRegStr SHCTX "Software\Classes\.heic\OpenWithProgids" "Glance.Image" ""
   WriteRegStr SHCTX "Software\Classes\.heif\OpenWithProgids" "Glance.Image" ""
   WriteRegStr SHCTX "Software\Classes\.avif\OpenWithProgids" "Glance.Image" ""
-  WriteRegStr SHCTX "Software\Classes\.svg\OpenWithProgids" "Glance.Image" ""
-  WriteRegStr SHCTX "Software\Classes\.tga\OpenWithProgids" "Glance.Image" ""
+  WriteRegStr SHCTX "Software\Classes\.svg\OpenWithProgids" "Glance.Image.Other" ""
+  WriteRegStr SHCTX "Software\Classes\.tga\OpenWithProgids" "Glance.Image.Other" ""
   WriteRegStr SHCTX "Software\Classes\.tif\OpenWithProgids" "Glance.Image" ""
   WriteRegStr SHCTX "Software\Classes\.tiff\OpenWithProgids" "Glance.Image" ""
-  WriteRegStr SHCTX "Software\Classes\.psd\OpenWithProgids" "Glance.Image" ""
+  WriteRegStr SHCTX "Software\Classes\.psd\OpenWithProgids" "Glance.Image.Other" ""
 
   ; 登记“应用能力”：Glance 出现在“设置 → 默认应用”里，应用内“设为默认”能直接跳到 Glance 这一页
   WriteRegStr SHCTX "Software\Glance\Capabilities" "ApplicationName" "Glance"
@@ -74,11 +81,11 @@ FunctionEnd
   WriteRegStr SHCTX "Software\Glance\Capabilities\FileAssociations" ".heic" "Glance.Image"
   WriteRegStr SHCTX "Software\Glance\Capabilities\FileAssociations" ".heif" "Glance.Image"
   WriteRegStr SHCTX "Software\Glance\Capabilities\FileAssociations" ".avif" "Glance.Image"
-  WriteRegStr SHCTX "Software\Glance\Capabilities\FileAssociations" ".svg" "Glance.Image"
-  WriteRegStr SHCTX "Software\Glance\Capabilities\FileAssociations" ".tga" "Glance.Image"
+  WriteRegStr SHCTX "Software\Glance\Capabilities\FileAssociations" ".svg" "Glance.Image.Other"
+  WriteRegStr SHCTX "Software\Glance\Capabilities\FileAssociations" ".tga" "Glance.Image.Other"
   WriteRegStr SHCTX "Software\Glance\Capabilities\FileAssociations" ".tif" "Glance.Image"
   WriteRegStr SHCTX "Software\Glance\Capabilities\FileAssociations" ".tiff" "Glance.Image"
-  WriteRegStr SHCTX "Software\Glance\Capabilities\FileAssociations" ".psd" "Glance.Image"
+  WriteRegStr SHCTX "Software\Glance\Capabilities\FileAssociations" ".psd" "Glance.Image.Other"
   WriteRegStr SHCTX "Software\RegisteredApplications" "Glance" "Software\Glance\Capabilities"
 
   WriteRegStr SHCTX "Software\Classes\Directory\shell\Glance" "" $0
@@ -111,6 +118,7 @@ FunctionEnd
   DeleteRegKey SHCTX "Software\Microsoft\Edge\NativeMessagingHosts\${HOST_NAME}"
   Delete "$INSTDIR\${HOST_NAME}.json"
   DeleteRegKey SHCTX "Software\Classes\Glance.Image"
+  DeleteRegKey SHCTX "Software\Classes\Glance.Image.Other"
   DeleteRegValue SHCTX "Software\RegisteredApplications" "Glance"
   DeleteRegKey SHCTX "Software\Glance\Capabilities"
   DeleteRegKey /ifempty SHCTX "Software\Glance"
@@ -125,10 +133,10 @@ FunctionEnd
   DeleteRegValue SHCTX "Software\Classes\.heic\OpenWithProgids" "Glance.Image"
   DeleteRegValue SHCTX "Software\Classes\.heif\OpenWithProgids" "Glance.Image"
   DeleteRegValue SHCTX "Software\Classes\.avif\OpenWithProgids" "Glance.Image"
-  DeleteRegValue SHCTX "Software\Classes\.svg\OpenWithProgids" "Glance.Image"
-  DeleteRegValue SHCTX "Software\Classes\.tga\OpenWithProgids" "Glance.Image"
+  DeleteRegValue SHCTX "Software\Classes\.svg\OpenWithProgids" "Glance.Image.Other"
+  DeleteRegValue SHCTX "Software\Classes\.tga\OpenWithProgids" "Glance.Image.Other"
   DeleteRegValue SHCTX "Software\Classes\.tif\OpenWithProgids" "Glance.Image"
   DeleteRegValue SHCTX "Software\Classes\.tiff\OpenWithProgids" "Glance.Image"
-  DeleteRegValue SHCTX "Software\Classes\.psd\OpenWithProgids" "Glance.Image"
+  DeleteRegValue SHCTX "Software\Classes\.psd\OpenWithProgids" "Glance.Image.Other"
   System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
 !macroend
