@@ -211,7 +211,12 @@ fn windows_钩子给常见格式登记系统缩略图() {
             let line = format!("WriteRegStr SHCTX \"Software\\Classes\\{prog}\\{sub}\" \"\" {val}");
             assert_eq!(hooks.matches(&line).count(), 1, "缺少 {line}");
         }
-        let del = format!("DeleteRegKey SHCTX \"Software\\Classes\\{prog}\"\n");
-        assert_eq!(hooks.matches(&del).count(), 1, "卸载时应删 {prog}");
+        // 按整行比较：Windows 上检出的文件是 CRLF，且 Glance.Image 是 Glance.Image.Other 的前缀。
+        let del = format!("DeleteRegKey SHCTX \"Software\\Classes\\{prog}\"");
+        assert_eq!(
+            hooks.lines().filter(|l| l.trim() == del).count(),
+            1,
+            "卸载时应删 {prog}"
+        );
     }
 }
