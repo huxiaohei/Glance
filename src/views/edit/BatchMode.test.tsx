@@ -12,6 +12,7 @@ import {
 import type { BatchPlan, EditOpened, FileId } from "../../ipc/types";
 import { useAnimated } from "../../stores/animated";
 import { useCatalog } from "../../stores/catalog";
+import { formatBytes } from "../../lib/formatBytes";
 import { useEditUi } from "../../stores/editUi";
 import { useListView } from "../../stores/listView";
 import { topView, useNav } from "../../stores/nav";
@@ -214,6 +215,23 @@ describe("批量模式", () => {
     key("Enter");
     await settle();
     expect(batchStart).not.toHaveBeenCalled();
+  });
+
+  it("file_list_shows_each_image_and_switches_on_click", async () => {
+    vi.mocked(batchPlan).mockResolvedValue({ process: [1, 5], skipped: [{ id: 3, name: "3.jpg", reason: "animated" }] });
+    const { container } = await startBatchMode();
+    const rows = () => [...container.querySelectorAll<HTMLButtonElement>(".edit-batch-list .edit-batch-item")];
+    expect(rows().map((r) => r.querySelector(".edit-batch-name")?.textContent)).toEqual(["1.jpg", "3.jpg", "5.jpg"]);
+    // 当前这张标记出来；跳过的那张写明原因
+    expect(rows().map((r) => r.getAttribute("aria-current"))).toEqual([null, "true", null]);
+    expect(rows()[1].classList.contains("is-skipped")).toBe(true);
+    expect(rows()[1].querySelector(".edit-batch-meta")?.textContent).toBe(t("batch.skip.animated"));
+    expect(rows()[0].querySelector(".edit-batch-meta")?.textContent).toBe(formatBytes(1));
+    // 点一行切到那张
+    act(() => fireEvent.click(rows()[2]));
+    await settle();
+    expect(topView()).toEqual({ kind: "single", source: "selection", id: 5 });
+    expect(rows()[2].getAttribute("aria-current")).toBe("true");
   });
 
   it("skipped_image_shows_reason_and_stays", async () => {

@@ -122,6 +122,13 @@ describe("editHints", () => {
     expect(editHints({ batch: true })).toEqual([{ id: "edit.batchRun" }, { id: "edit.cancel" }]);
     expect(editHints({ batch: false })).toEqual([{ id: "edit.save" }, { id: "edit.cancel" }]);
   });
+
+  it("hold_original_hint：能看原图时最后提示按住看原图", () => {
+    expect(editHints({ original: true })).toEqual([{ id: "edit.save" }, { id: "edit.cancel" }, { id: "edit.original" }]);
+    expect(editHints({ batch: true, original: true })).toEqual([
+      { id: "edit.batchRun" }, { id: "edit.cancel" }, { id: "edit.original" },
+    ]);
+  });
 });
 
 describe("加标签提示", () => {

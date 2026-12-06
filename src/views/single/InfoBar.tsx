@@ -32,6 +32,8 @@ export default function InfoBar({ id }: { id: FileId }) {
   const basket = useBasket((s) => s.order.length);
   const editing = useEditUi(isEditing);
   const batch = useEditUi((s) => s.batch !== null);
+  // 能按住看原图：会话已打开且不在裁剪页（与面板里的按钮同条件）
+  const original = useEditUi((s) => s.opened !== null && s.tab !== "crop");
   const inBasket = useBasket((s) => s.order.includes(id));
   const inLibrary = useInLibrary(id);
   // 显示通道把长边超过上限的 HEIC / AVIF 缩小后给出：画面上的图长边比原图短
@@ -54,7 +56,7 @@ export default function InfoBar({ id }: { id: FileId }) {
           {format && <span className="info-format">{format}</span>}
         </>
       )}
-      {showHints && <KeyHints hints={editing ? editHints({ batch }) : singleHints({ currentInBasket: inBasket, basket, inLibrary })} />}
+      {showHints && <KeyHints hints={editing ? editHints({ batch, original }) : singleHints({ currentInBasket: inBasket, basket, inLibrary })} />}
       {index >= 0 && <span className="info-index">{`${index + 1} / ${list.ids.length}`}</span>}
     </div>
   );

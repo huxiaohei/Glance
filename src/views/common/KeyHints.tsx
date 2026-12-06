@@ -67,6 +67,10 @@ function hintKeys(id: HintId): string[] | null {
       const k = commandKey("edit.cancel");
       return k ? [k] : null;
     }
+    case "edit.original": {
+      const k = commandKey("edit.holdOriginal");
+      return k ? [k] : null;
+    }
     case "annot.tag": {
       const k = commandKey("annot.tag");
       return k ? [k] : null;

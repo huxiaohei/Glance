@@ -13,6 +13,7 @@ import CropTab from "./CropTab";
 import RemoveBgTab from "./RemoveBgTab";
 import SaveBar from "./SaveBar";
 import SizeFooter from "./SizeFooter";
+import BatchList from "./BatchList";
 import { editErrorText } from "./editCommands";
 import "./edit.css";
 import { formatKey, IS_MAC } from "../../app/keys";
@@ -67,13 +68,18 @@ function BatchSkipLine() {
   return <p className="edit-note edit-batch-skip">{text}</p>;
 }
 
-/** “按住查看原图”：按住期间画面换回原图，松开、移出或被打断时恢复。按住 Shift 同效（命令 edit.holdOriginal）。 */
+/**
+ * “按住查看原图”：体积对比一行右端的小眼睛图标，按住期间画面换回原图，松开、移出或被打断时恢复。
+ * 按住 Shift 同效（命令 edit.holdOriginal，底部快捷键提示里有这一条）。
+ */
 function HoldOriginal() {
   const set = (b: boolean) => useEditUi.getState().setShowOriginal(b);
+  const shown = useEditUi((s) => s.showOriginal);
   return (
     <button
       type="button"
-      className="edit-hold"
+      className={`edit-hold${shown ? " is-active" : ""}`}
+      aria-label={t("edit.holdOriginal")}
       title={`${t("edit.holdOriginal")} (${formatKey("Shift", IS_MAC)})`}
       onMouseDown={keepFocus}
       onPointerDown={() => set(true)}
@@ -81,7 +87,10 @@ function HoldOriginal() {
       onPointerLeave={() => set(false)}
       onPointerCancel={() => set(false)}
     >
-      {t("edit.holdOriginal")}
+      <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
+        <path d="M1.5 8s2.4-4.5 6.5-4.5S14.5 8 14.5 8s-2.4 4.5-6.5 4.5S1.5 8 1.5 8z" />
+        <circle cx="8" cy="8" r="2" />
+      </svg>
     </button>
   );
 }
@@ -117,7 +126,7 @@ export default function EditPanel() {
     );
   }
   return (
-    <aside className="edit-panel" aria-label={t("edit.panel")}>
+    <aside className={`edit-panel${batch ? " is-batch" : ""}`} aria-label={t("edit.panel")}>
       {batch && <BatchSkipLine />}
       <div className="edit-tabs" role="tablist">
         {(batch ? BATCH_TABS : TABS).map(({ key, label }) => (
@@ -147,9 +156,14 @@ export default function EditPanel() {
         <TabBody tab={tab} />
       </div>
       <ErrorLine />
+      {batch && <BatchList />}
       <div className="edit-foot">
-        {tab !== "crop" && opened && <HoldOriginal />}
-        <SizeFooter />
+        {opened && (
+          <div className="edit-size-line">
+            <SizeFooter />
+            {tab !== "crop" && <HoldOriginal />}
+          </div>
+        )}
         <SaveBar />
       </div>
       <ConfirmOverwrite />

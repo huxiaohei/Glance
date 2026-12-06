@@ -16,6 +16,7 @@ export type HintId =
   | "edit.save"
   | "edit.batchRun"
   | "edit.cancel"
+  | "edit.original"
   | "annot.tag"
   | "search.focus"
   | "search.similar"
@@ -74,7 +75,12 @@ export function compareHints(s: { zoomed: boolean; sync?: boolean; panelOpen?: b
   return out.slice(0, MAX_HINTS);
 }
 
-/** 编辑模式：保存（批量模式下回车是开始处理）与取消（左右切图在单张编辑中不可用，不提示）。 */
-export function editHints(s: { batch?: boolean } = {}): Hint[] {
-  return [{ id: s.batch ? "edit.batchRun" : "edit.save" }, { id: "edit.cancel" }];
+/**
+ * 编辑模式：保存（批量模式下回车是开始处理）与取消（左右切图在单张编辑中不可用，不提示）；
+ * 能看原图时（original：会话已打开且不在裁剪页）最后提示按住看原图。
+ */
+export function editHints(s: { batch?: boolean; original?: boolean } = {}): Hint[] {
+  const out: Hint[] = [{ id: s.batch ? "edit.batchRun" : "edit.save" }, { id: "edit.cancel" }];
+  if (s.original) out.push({ id: "edit.original" });
+  return out;
 }
