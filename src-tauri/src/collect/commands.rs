@@ -5,7 +5,9 @@ use crate::library::Handle;
 use tauri::{AppHandle, Manager, State};
 
 /// 商店地址：上架后填，地址只写在这里，前端传不进。
-pub const CHROME_STORE_URL: Option<&str> = None;
+pub const CHROME_STORE_URL: Option<&str> = Some(
+    "https://chromewebstore.google.com/detail/glance-collector/lnpfjfbbplkklnapmhfcdjfkhmjpojhl",
+);
 pub const EDGE_STORE_URL: Option<&str> = None;
 
 fn store_url(browser: Browser) -> Option<&'static str> {
@@ -68,7 +70,11 @@ pub fn collector_open_store(browser: Browser) -> Result<(), ()> {
 
 fn open_with(url: Option<&str>, open: impl FnOnce(&str) -> bool) -> Result<(), ()> {
     let url = url.ok_or(())?;
-    if open(url) { Ok(()) } else { Err(()) }
+    if open(url) {
+        Ok(())
+    } else {
+        Err(())
+    }
 }
 
 /// 默认素材库收集箱里还没看过的新图数（侧栏蓝点）。
@@ -115,5 +121,19 @@ mod tests {
         assert!(open_with(None, |_| true).is_err());
         assert!(open_with(Some("https://x"), |_| true).is_ok());
         assert!(open_with(Some("https://x"), |_| false).is_err());
+    }
+
+    #[test]
+    fn store_urls_match_ids() {
+        use super::super::ids::{CHROME_STORE_ID, EDGE_STORE_ID};
+        for (url, id) in [
+            (CHROME_STORE_URL, CHROME_STORE_ID),
+            (EDGE_STORE_URL, EDGE_STORE_ID),
+        ] {
+            if let Some(url) = url {
+                assert!(url.starts_with("https://"));
+                assert!(url.ends_with(id.expect("有地址就该有 ID")));
+            }
+        }
     }
 }
