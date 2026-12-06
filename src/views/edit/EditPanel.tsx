@@ -13,7 +13,7 @@ import CropTab from "./CropTab";
 import RemoveBgTab from "./RemoveBgTab";
 import SaveBar from "./SaveBar";
 import SizeFooter from "./SizeFooter";
-import BatchList from "./BatchList";
+import BatchList, { BatchTotal } from "./BatchList";
 import { editErrorText } from "./editCommands";
 import "./edit.css";
 import { formatKey, IS_MAC } from "../../app/keys";
@@ -97,7 +97,8 @@ function HoldOriginal() {
 
 /**
  * 编辑参数面板：单张视图右侧 280 px，滑入；页签、参数、体积对比、保存按钮。
- * 批量模式下只有压缩、转格式两页（换页后重算处理清单），这张图打不开时也照常显示（参数可调），顶部说明跳过原因。
+ * 批量模式下只有压缩、转格式两页（换页后重算处理清单），这张图打不开时也照常显示（参数可调），顶部说明跳过原因；
+ * 切图时不插“正在读取”，免得内容整块下移再弹回（当前这张由处理清单的高亮表明）。
  */
 export default function EditPanel() {
   const opened = useEditUi((s) => s.opened !== null);
@@ -147,21 +148,17 @@ export default function EditPanel() {
           </button>
         ))}
       </div>
-      {batch && loading && (
-        <p className="edit-loading" role="status">
-          {t("edit.loading")}
-        </p>
-      )}
       <div className="edit-body">
         <TabBody tab={tab} />
       </div>
       <ErrorLine />
       {batch && <BatchList />}
       <div className="edit-foot">
-        {opened && (
+        {/* 批量模式下这一行常驻（整批合计），切图重开会话时不消失，面板不跳动 */}
+        {(opened || batch) && (
           <div className="edit-size-line">
-            <SizeFooter />
-            {tab !== "crop" && <HoldOriginal />}
+            {batch ? <BatchTotal /> : <SizeFooter />}
+            {tab !== "crop" && opened && <HoldOriginal />}
           </div>
         )}
         <SaveBar />

@@ -275,6 +275,8 @@ export const en: Record<MessageKey, string> = {
   "edit.batch.process": "Process {n}",
   "edit.batch.counts": "{n} to process, {m} skipped",
   "edit.batch.list": "Files",
+  "edit.batch.total": "Total {size}",
+  "edit.batch.estimating": "Calculating {done} / {n}",
   "edit.confirm.title": "Overwrite the original?",
   "edit.confirm.body": "The original will be moved to the Trash. You can undo this.",
   "edit.confirm.ok": "Overwrite",

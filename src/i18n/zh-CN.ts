@@ -273,6 +273,8 @@ export const zhCN = {
   "edit.batch.process": "处理 {n} 张",
   "edit.batch.counts": "将处理 {n} 张，跳过 {m} 张",
   "edit.batch.list": "处理清单",
+  "edit.batch.total": "合计 {size}",
+  "edit.batch.estimating": "计算中 {done} / {n}",
   "edit.confirm.title": "覆盖原图？",
   "edit.confirm.body": "原图会移入废纸篓，可撤销。",
   "edit.confirm.ok": "覆盖",

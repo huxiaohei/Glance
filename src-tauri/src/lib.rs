@@ -62,6 +62,7 @@ pub fn run() {
         .manage(Sessions::default())
         .manage(undo.clone())
         .manage(batch::job::BatchState::default())
+        .manage(batch::estimate::EstimateState::default())
         .manage(shell::OpenRequests::default())
         .setup(move |app| {
             // 启动参数只记下，不发事件：前端挂载后主动取。
@@ -207,6 +208,8 @@ pub fn run() {
         batch::plan::batch_plan,
         batch::job::batch_start,
         batch::job::batch_cancel,
+        batch::estimate::batch_estimate,
+        batch::estimate::batch_estimate_cancel,
         commands::recents_list,
         commands::recents_pin,
         commands::recents_remove,
@@ -303,6 +306,8 @@ pub fn run() {
         batch::plan::batch_plan,
         batch::job::batch_start,
         batch::job::batch_cancel,
+        batch::estimate::batch_estimate,
+        batch::estimate::batch_estimate_cancel,
         commands::recents_list,
         commands::recents_pin,
         commands::recents_remove,

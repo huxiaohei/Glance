@@ -4,9 +4,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "../../App";
 import { activeView } from "../../app/commands";
 import { enterBatch, exitBatch } from "../../app/batchMode";
+import { ESTIMATE_DELAY_MS } from "./BatchList";
 import { t } from "../../i18n";
 import {
-  appVersion, basketRestore, batchPlan, batchStart, editClose, editOpen, editParamsGet, editParamsSet, editPreview,
+  appVersion, basketRestore, batchEstimate, batchEstimateCancel, batchPlan, batchStart, editClose, editOpen, editParamsGet, editParamsSet, editPreview,
   editResultUrl, onOpenRequest, libraryList, libraryPoke, onLibraryEvent, takeOpenRequest, thumbsSubscribe, thumbsWant, updateCheck,
 } from "../../ipc/api";
 import type { BatchPlan, EditOpened, FileId } from "../../ipc/types";
@@ -226,12 +227,46 @@ describe("批量模式", () => {
     expect(rows().map((r) => r.getAttribute("aria-current"))).toEqual([null, "true", null]);
     expect(rows()[1].classList.contains("is-skipped")).toBe(true);
     expect(rows()[1].querySelector(".edit-batch-meta")?.textContent).toBe(t("batch.skip.animated"));
-    expect(rows()[0].querySelector(".edit-batch-meta")?.textContent).toBe(formatBytes(1));
+    expect(rows()[0].querySelector(".edit-batch-meta")?.textContent).toBe(`${formatBytes(1)} → ${t("edit.size.computing")}`);
     // 点一行切到那张
     act(() => fireEvent.click(rows()[2]));
     await settle();
     expect(topView()).toEqual({ kind: "single", source: "selection", id: 5 });
     expect(rows()[2].getAttribute("aria-current")).toBe("true");
+  });
+
+  it("file_list_shows_estimated_size_per_image_and_total", async () => {
+    vi.mocked(batchPlan).mockResolvedValue({ process: [1, 5], skipped: [{ id: 3, name: "3.jpg", reason: "animated" }] });
+    vi.mocked(batchEstimate).mockImplementation(async (ids, _params, onEvent) => {
+      for (const id of ids) onEvent({ id, bytes: id === 1 ? 0 : 2 });
+    });
+    const { container } = await startBatchMode();
+    const total = () => container.querySelector(".edit-batch-total")?.textContent;
+    expect(total()).toBe(`${t("edit.batch.total", { size: formatBytes(2) })}→${t("edit.batch.estimating", { done: 0, n: 2 })}`);
+    await act(() => new Promise((r) => setTimeout(r, ESTIMATE_DELAY_MS + 50)));
+    // 只算处理清单里的图，参数是当前页签的
+    expect(batchEstimate).toHaveBeenLastCalledWith([1, 5], expect.objectContaining({ op: "compress" }), expect.any(Function));
+    const rows = [...container.querySelectorAll<HTMLButtonElement>(".edit-batch-item")];
+    expect(rows[0].querySelector(".edit-batch-meta")?.textContent).toBe(`${formatBytes(1)} → ${formatBytes(0)}`);
+    expect(rows[0].querySelector(".edit-batch-delta")?.textContent).toBe(t("edit.size.saved", { pct: 100 }));
+    expect(rows[2].querySelector(".edit-batch-delta")?.textContent).toBe(t("edit.size.larger", { pct: 100 }));
+    expect(rows[2].classList.contains("is-larger")).toBe(true);
+    expect(total()).toBe(`${t("edit.batch.total", { size: formatBytes(2) })}→${formatBytes(2)}${t("edit.size.saved", { pct: 0 })}`);
+    // 退出批量模式时停止预估
+    act(() => exitBatch());
+    expect(batchEstimateCancel).toHaveBeenCalled();
+  });
+
+  it("switching_image_does_not_insert_loading_line", async () => {
+    const slow = deferred<EditOpened>();
+    const { container } = await startBatchMode();
+    vi.mocked(editOpen).mockImplementationOnce(() => slow.promise);
+    key("ArrowRight");
+    await settle();
+    expect(useEditUi.getState().status).toBe("opening");
+    expect(container.querySelector(".edit-panel .edit-loading")).toBeNull();
+    expect(container.querySelector(".edit-panel .edit-size-line")).not.toBeNull();
+    await act(async () => slow.resolve(opened()));
   });
 
   it("skipped_image_shows_reason_and_stays", async () => {

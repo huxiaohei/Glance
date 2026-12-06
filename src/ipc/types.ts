@@ -200,6 +200,12 @@ export interface SkipItem {
   reason: SkipReason;
 }
 
+/** 批量预估的一张：输出大小，读不出或编码失败为 null。 */
+export interface EstimateEvent {
+  id: FileId;
+  bytes: number | null;
+}
+
 export interface BatchPlan {
   process: FileId[];
   skipped: SkipItem[];

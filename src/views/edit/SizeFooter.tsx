@@ -13,6 +13,14 @@ export default function SizeFooter() {
   return <SizeRow />;
 }
 
+/** 大小变化的说明：变大时“变大 xx%”（larger 为真）；变小且 showSaved 时“节省 xx%”；其余为 null。 */
+export function sizeDelta(old: number, now: number, showSaved: boolean): { text: string; larger: boolean } | null {
+  if (old <= 0) return null;
+  if (now > old) return { text: t("edit.size.larger", { pct: Math.round((now / old - 1) * 100) }), larger: true };
+  if (showSaved) return { text: t("edit.size.saved", { pct: Math.round((1 - now / old) * 100) }), larger: false };
+  return null;
+}
+
 /** 当前这张的体积对比（批量模式下是“预览这张”的效果）。 */
 function SizeRow() {
   const opened = useEditUi((s) => s.opened);
@@ -32,13 +40,8 @@ function SizeRow() {
   if (r) {
     const size = formatBytes(r.bytes);
     out = `${crop ? `${r.width}×${r.height} · ` : ""}${FORMAT_LABEL[r.format]} · ${r.approx ? t("edit.size.approx", { size }) : size}`;
-    const old = opened.fileSize;
-    if (old > 0 && r.bytes > old) {
-      larger = true;
-      delta = t("edit.size.larger", { pct: Math.round((r.bytes / old - 1) * 100) });
-    } else if (old > 0 && tab === "compress") {
-      delta = t("edit.size.saved", { pct: Math.round((1 - r.bytes / old) * 100) });
-    }
+    const d = sizeDelta(opened.fileSize, r.bytes, tab === "compress");
+    if (d) ({ text: delta, larger } = d);
   }
 
   return (

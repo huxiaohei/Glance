@@ -20,6 +20,7 @@ import type {
   BatchEvent,
   BatchOp,
   BatchPlan,
+  EstimateEvent,
   BrowseResult,
   RestoredItem,
   ImageDetails,
@@ -104,6 +105,15 @@ export function batchPlan(ids: FileId[], op: BatchOp): Promise<BatchPlan> {
 /** 开始批量压缩 / 转格式，返回任务号；失败时以 BatchError 拒绝。 */
 export function batchStart(ids: FileId[], params: EditParams, onEvent: (e: BatchEvent) => void): Promise<number> {
   return invoke<number>("batch_start", { ids, params, onEvent: channel(onEvent) });
+}
+
+/** 批量模式的大小预估：按参数逐张算输出大小，经 onEvent 推送；再调一次即作废上一轮。 */
+export function batchEstimate(ids: FileId[], params: EditParams, onEvent: (e: EstimateEvent) => void): Promise<void> {
+  return invoke<void>("batch_estimate", { ids, params, onEvent: channel(onEvent) });
+}
+
+export function batchEstimateCancel(): Promise<void> {
+  return invoke<void>("batch_estimate_cancel");
 }
 
 export function batchCancel(job: number): Promise<void> {

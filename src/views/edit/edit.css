@@ -166,7 +166,7 @@
   border-top: 1px solid var(--line);
 }
 /* 体积对比一行：左边文字，右端“按住查看原图”的小眼睛 */
-.edit-size-line { display: flex; align-items: center; gap: 8px; }
+.edit-size-line { display: flex; align-items: center; gap: 8px; min-height: 28px; }
 .edit-size-line > .edit-size { flex: 1; min-width: 0; }
 .edit-hold {
   flex: none;
@@ -387,8 +387,9 @@
 }
 .edit-batch-item {
   display: flex;
-  align-items: baseline;
-  gap: 8px;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 2px;
   width: 100%;
   padding: 5px 6px;
   border: none;
@@ -412,6 +413,9 @@
 .edit-batch-item:hover::before { opacity: 0.08; }
 .edit-batch-item[aria-current="true"]::before { background: var(--accent); opacity: 0.22; }
 .edit-batch-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.edit-batch-meta { flex: none; color: var(--text-dim); font-variant-numeric: tabular-nums; }
+.edit-batch-line { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+.edit-batch-delta { flex: none; color: var(--accent); font-variant-numeric: tabular-nums; }
+.edit-batch-item.is-larger .edit-batch-delta { color: var(--danger); }
+.edit-batch-meta { color: var(--text-dim); font-size: 11px; font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .edit-batch-item.is-skipped .edit-batch-name { color: var(--text-dim); text-decoration: line-through; }
 .edit-batch-run { flex: 1; }
