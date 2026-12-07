@@ -50,7 +50,7 @@ objc2-core-foundation = { version = "0.3", default-features = false, features = 
 
 [target.'cfg(windows)'.dependencies]
 trash = "5"
-windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem", "Win32_Foundation", "Win32_System_Registry", "Win32_UI_Shell", "Win32_Globalization", "Win32_Security"] }
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem", "Win32_Foundation", "Win32_System_Registry", "Win32_UI_Shell", "Win32_Globalization", "Win32_Security", "Win32_UI_WindowsAndMessaging"] }
 
 [dev-dependencies]
 glance-imaging = { path = "../crates/glance-imaging", features = ["testkit"] }

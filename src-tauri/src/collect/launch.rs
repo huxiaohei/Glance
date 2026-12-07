@@ -19,13 +19,21 @@ pub fn open_in_glance(path: &Path) -> Result<(), ()> {
 
 #[cfg(target_os = "macos")]
 fn platform(path: &Path) -> Result<(), ()> {
+    // 收件进程的标准输入输出是浏览器的 Native Messaging 管道，不让 `open` 碰它们。
     let st = std::process::Command::new("/usr/bin/open")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
         .arg("-b")
         .arg(BUNDLE_ID)
         .arg(path)
         .status()
         .map_err(|_| ())?;
-    if st.success() { Ok(()) } else { Err(()) }
+    if st.success() {
+        Ok(())
+    } else {
+        Err(())
+    }
 }
 
 #[cfg(windows)]
@@ -42,7 +50,13 @@ fn platform(path: &Path) -> Result<(), ()> {
     const SW_SHOWNORMAL: i32 = 1;
 
     let exe = std::env::current_exe().map_err(|_| ())?;
+    // 标准句柄也不能继承：收件进程的 stdin / stdout 是浏览器的 Native Messaging 管道，
+    // Glance 攥着它们会让浏览器收不到 EOF，也会把 Glance 的输出混进帧流。
+    // ShellExecute 不传标准句柄，退路不受影响。
     match std::process::Command::new(&exe)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
         .arg(path)
         .creation_flags(CREATE_BREAKAWAY_FROM_JOB | DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP)
         .spawn()
@@ -70,7 +84,11 @@ fn platform(path: &Path) -> Result<(), ()> {
                 )
             };
             // 返回值大于 32 表示成功。
-            if r as usize > 32 { Ok(()) } else { Err(()) }
+            if r as usize > 32 {
+                Ok(())
+            } else {
+                Err(())
+            }
         }
         Err(_) => Err(()),
     }
