@@ -1,7 +1,6 @@
 // 选项页：扩展版本、隐私说明与“本扩展不联网”，加一个设置项“拖图时显示收图面板”。
 import { getDragPanel, setDragPanel } from "../shared/storage";
 
-
 const msg = (k: string, s?: string | string[]) => chrome.i18n.getMessage(k, s);
 
 export async function renderOptions(root: HTMLElement): Promise<void> {
@@ -27,8 +26,13 @@ export async function renderOptions(root: HTMLElement): Promise<void> {
   box.type = "checkbox";
   box.dataset.field = "dragPanel";
   box.style.cssText = "width:16px;height:16px;margin:0;accent-color:#4C8BF5";
-  box.checked = await getDragPanel();
-  box.addEventListener("change", () => void setDragPanel(box.checked));
+  box.checked = await getDragPanel().catch(() => true);
+  box.addEventListener("change", () => {
+    const want = box.checked;
+    setDragPanel(want).catch(() => {
+      box.checked = !want;
+    });
+  });
   label.append(box, document.createTextNode(msg("options_dragPanel")));
   wrap.append(h, v, label, p, o);
   root.replaceChildren(wrap);

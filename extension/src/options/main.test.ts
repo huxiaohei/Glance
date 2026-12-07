@@ -45,4 +45,22 @@ describe("拖图面板开关", () => {
     await renderOptions(root);
     expect(box().closest("label")?.textContent).toBe("options_dragPanel");
   });
+  it("读取失败回落为勾选，其余内容照常渲染", async () => {
+    (globalThis as any).chrome.storage.local.get = async () => {
+      throw new Error("boom");
+    };
+    await renderOptions(root);
+    expect(box().checked).toBe(true);
+    expect(root.querySelector("[data-field=version]")).not.toBeNull();
+    expect(root.querySelector("[data-field=offline]")).not.toBeNull();
+  });
+  it("写入失败时恢复复选框且不出未处理拒绝", async () => {
+    await renderOptions(root);
+    (globalThis as any).chrome.storage.local.set = async () => {
+      throw new Error("boom");
+    };
+    box().click();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(box().checked).toBe(true);
+  });
 });
