@@ -314,6 +314,9 @@
   "options_privacy": {
     "message": "The extension only hands the images or screenshots you choose to Glance on this computer when you ask it to. It does not collect browsing history and uploads nothing."
   },
+  "options_dragPanel": {
+    "message": "Show the collect panel when dragging an image"
+  },
   "options_offline": {
     "message": "This extension does not use the network"
   },

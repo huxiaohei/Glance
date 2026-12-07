@@ -314,6 +314,9 @@
   "options_privacy": {
     "message": "本扩展只在你主动操作时，把你选的图片或截图交给本机上的 Glance，不收集浏览记录，也不上传任何内容。"
   },
+  "options_dragPanel": {
+    "message": "拖图时显示收图面板"
+  },
   "options_offline": {
     "message": "本扩展不联网"
   },

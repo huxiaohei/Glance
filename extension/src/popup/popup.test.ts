@@ -18,7 +18,7 @@ beforeEach(() => {
   replies = { hello, count: 24, dirs: { "u1|": ["角色"], "u1|角色": [] } };
   (globalThis as any).chrome = {
     i18n: { getMessage: (k: string, s?: string | string[]) => [k, ...[s ?? []].flat()].join("|") },
-    storage: { local: { set: async (o: any) => void Object.assign(store, structuredClone(o)) } },
+    storage: { local: { get: async (k: string) => ({ [k]: store[k] }), set: async (o: any) => void Object.assign(store, structuredClone(o)) } },
     runtime: {
       getManifest: () => ({ version: "1.2.0" }),
       sendMessage: vi.fn(async (m: any) => {
@@ -148,8 +148,8 @@ describe("选择其他位置", () => {
 });
 
 describe("说明页", () => {
-  it("版本、隐私说明与不联网", () => {
-    renderOptions(root);
+  it("版本、隐私说明与不联网", async () => {
+    await renderOptions(root);
     expect(q("[data-field=version]").textContent).toBe("options_version|1.2.0");
     expect(q("[data-field=privacy]").textContent).toBe("options_privacy");
     expect(q("[data-field=offline]").textContent).toBe("options_offline");
