@@ -183,7 +183,7 @@ fn rename_and_trash_dir_keep_annotations() {
     assert_eq!(w.tags_at("d/a.png"), vec!["x"]);
 
     // 删除（进废纸篓）文件夹：不在 --ignored 里跑真实废纸篓，这里只验素材库根被拒。
-    assert!(run_trash_dir(&w.sessions, &w.undo, &w.library, "").is_err());
+    assert!(run_trash_dir(&w.sessions, &w.undo, &w.library, "", false).is_err());
 }
 
 #[test]
@@ -262,4 +262,36 @@ fn overwrite_undo_keeps_annotation() {
     assert!(items["hero.png"].is_live());
     assert_eq!(items["hero.png"].tags, vec!["主图"]);
     assert_eq!(w.tags_at("hero.png"), vec!["主图"]);
+}
+
+#[test]
+#[ignore]
+fn trash_dir_undo_keeps_annotation_without_fingerprint() {
+    // 废纸篓要求文件与用户目录在同一卷上：临时目录建在用户目录下；只动测试自己的文件。
+    let home = dirs::home_dir().expect("home dir");
+    let dir = tempfile::Builder::new()
+        .prefix(".glance-test-lib-")
+        .tempdir_in(home)
+        .unwrap();
+    let w = World::in_dir(dir);
+    let a = w.img("d/a.png", b"aaa");
+    w.tag(a, "x");
+    let (tx, _rx) = std::sync::mpsc::channel();
+    w.sessions.note(1);
+    let (generation, _) = w.sessions.begin(1).unwrap();
+    w.sessions
+        .attach_scoped(generation, w.lib.clone(), true, tx);
+
+    // 打标签后立刻删除：工作线程还没来得及补指纹。
+    run_trash_dir(&w.sessions, &w.undo, &w.library, "d", false).unwrap();
+    assert!(!w.lib.join("d").exists());
+    let items = w.items();
+    assert!(!items["d/a.png"].is_live());
+
+    let undone = run_undo(&w.sessions, &w.undo, &w.library);
+    assert!(undone.failed.is_empty(), "{:?}", undone.failed);
+    assert!(w.lib.join("d/a.png").is_file());
+    let items = w.items();
+    assert!(items["d/a.png"].is_live(), "{:?}", items.get("d/a.png"));
+    assert_eq!(w.tags_at("d/a.png"), vec!["x"]);
 }

@@ -251,6 +251,53 @@ pub fn rmdir_empty(path: &Path) -> Result<(), FsError> {
     std::fs::remove_dir(path).map_err(|e| FsError::from(&e))
 }
 
+/// 系统自己生成的文件（访达、资源管理器的缓存与设置）：判断文件夹是否为空时不算用户内容。
+pub const SYSTEM_JUNK: [&str; 3] = [".DS_Store", "Thumbs.db", "desktop.ini"];
+
+/// 是不是 [`SYSTEM_JUNK`] 里的普通文件（不分大小写，Windows 上文件名本就不分）。
+fn is_system_junk(entry: &std::fs::DirEntry) -> bool {
+    let name = entry.file_name();
+    let Some(name) = name.to_str() else {
+        return false;
+    };
+    SYSTEM_JUNK.iter().any(|j| j.eq_ignore_ascii_case(name))
+        && entry.file_type().is_ok_and(|t| t.is_file())
+}
+
+/// 目录里除了系统生成的文件之外是否什么也没有（子文件夹也算内容）。读不出目录时返回错误。
+pub fn is_effectively_empty(dir: &Path) -> Result<bool, FsError> {
+    for entry in std::fs::read_dir(dir).map_err(|e| FsError::from(&e))? {
+        let entry = entry.map_err(|e| FsError::from(&e))?;
+        if !is_system_junk(&entry) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// 删掉只装着系统生成文件的目录：先删这几个文件，再删空目录。
+/// 还有别的东西即 `NotEmpty`，什么也不删；目录不在即 `NotFound`。
+pub fn rmdir_ignoring_system_files(dir: &Path) -> Result<(), FsError> {
+    let mut junk = Vec::new();
+    for entry in std::fs::read_dir(dir).map_err(|e| FsError::from(&e))? {
+        let entry = entry.map_err(|e| FsError::from(&e))?;
+        if !is_system_junk(&entry) {
+            return Err(FsError::NotEmpty);
+        }
+        junk.push(entry.path());
+    }
+    for p in junk {
+        match std::fs::remove_file(&p) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(FsError::from(&e)),
+            _ => {}
+        }
+    }
+    std::fs::remove_dir(dir).map_err(|e| match e.kind() {
+        std::io::ErrorKind::DirectoryNotEmpty => FsError::NotEmpty,
+        _ => FsError::from(&e),
+    })
+}
+
 /// 文件名或目录名是否可用。拒绝：空、首尾空格、以 '.' 开头、"." 与 ".."、含 '/' '\\' 或 NUL；
 /// 另拒绝 Windows 上不可用的名字（含 <>:"|?* 或控制字符、以 '.' 结尾、保留名 CON PRN AUX NUL COM1–9 LPT1–9，
 /// 不分大小写、带不带扩展名都算）——两个平台用同一套规则，免得在一边起的名字到另一边打不开。
@@ -383,6 +430,42 @@ mod tests {
         rmdir_empty(&p).unwrap();
         assert!(!p.exists());
     }
+    #[test]
+    fn only_system_files_counts_as_empty() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("夹");
+        mkdir_noreplace(&p).unwrap();
+        assert_eq!(is_effectively_empty(&p), Ok(true));
+        for junk in SYSTEM_JUNK {
+            std::fs::write(p.join(junk), b"x").unwrap();
+        }
+        assert_eq!(is_effectively_empty(&p), Ok(true));
+        std::fs::create_dir(p.join("sub")).unwrap();
+        assert_eq!(is_effectively_empty(&p), Ok(false));
+        std::fs::remove_dir(p.join("sub")).unwrap();
+        std::fs::write(p.join("a.pdf"), b"x").unwrap();
+        assert_eq!(is_effectively_empty(&p), Ok(false));
+        assert_eq!(
+            is_effectively_empty(&d.path().join("无")),
+            Err(FsError::NotFound)
+        );
+    }
+
+    #[test]
+    fn rmdir_ignoring_system_files_deletes_them_but_nothing_else() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("夹");
+        mkdir_noreplace(&p).unwrap();
+        std::fs::write(p.join(".DS_Store"), b"x").unwrap();
+        std::fs::write(p.join("a.pdf"), b"x").unwrap();
+        assert_eq!(rmdir_ignoring_system_files(&p), Err(FsError::NotEmpty));
+        assert!(p.join(".DS_Store").exists() && p.join("a.pdf").exists());
+        std::fs::remove_file(p.join("a.pdf")).unwrap();
+        rmdir_ignoring_system_files(&p).unwrap();
+        assert!(!p.exists());
+        assert_eq!(rmdir_ignoring_system_files(&p), Err(FsError::NotFound));
+    }
+
     use std::fs;
     use std::time::{Duration, SystemTime};
 

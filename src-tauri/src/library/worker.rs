@@ -56,7 +56,7 @@ pub(super) enum Msg {
     InboxUnread(Sender<u32>),
     InboxSeen,
     InboxPath(Sender<Option<PathBuf>>),
-    GuardedDirs(Sender<Vec<PathBuf>>),
+    GuardedDirs(Sender<Option<Vec<PathBuf>>>),
     /// 测试用：让工作线程在处理消息时 panic。
     #[cfg(test)]
     Panic,
@@ -134,6 +134,15 @@ impl Handle {
             },
         };
         (h, changes)
+    }
+
+    /// 测试用：工作线程已退出（通道另一端已关）的入口。
+    #[cfg(test)]
+    pub fn disconnected() -> Handle {
+        let (tx, _) = mpsc::channel();
+        Handle {
+            inner: Inner::Chan(tx),
+        }
     }
 
     /// 测试用：给记录型入口指定受保护目录。
@@ -368,11 +377,12 @@ impl Handle {
     }
 
     /// 文件夹改名与删除不许动的目录：全部已登记素材库的根（含离线的）加默认库的收集箱目录（不新建）。
-    pub fn guarded_dirs(&self) -> Vec<PathBuf> {
+    /// 工作线程问不到（通道断开）时为 `None`，调用方应按“不许动”处理。
+    pub fn guarded_dirs(&self) -> Option<Vec<PathBuf>> {
         if let Inner::Rec { guarded, .. } = &self.inner {
-            return guarded.lock().unwrap().clone();
+            return Some(guarded.lock().unwrap().clone());
         }
-        self.ask(Msg::GuardedDirs, Vec::new())
+        self.ask(Msg::GuardedDirs, None)
     }
 }
 
@@ -490,7 +500,7 @@ fn handle(w: &mut super::state::Worker, msg: Msg) {
             let _ = r.send(w.inbox_path());
         }
         Msg::GuardedDirs(r) => {
-            let _ = r.send(w.guarded_dirs());
+            let _ = r.send(Some(w.guarded_dirs()));
         }
         #[cfg(test)]
         Msg::Panic => panic!("测试用的 panic"),
@@ -1640,13 +1650,13 @@ mod tests {
     #[test]
     fn guarded_dirs_are_library_roots_plus_default_inbox() {
         let fx = Fx::new();
-        assert!(fx.h.guarded_dirs().is_empty());
+        assert_eq!(fx.h.guarded_dirs(), Some(Vec::new()));
         let lib = fx.dir("lib");
         let lib2 = fx.dir("lib2");
         fx.h.add(AddPath::Abs(lib.clone())).unwrap();
         fx.h.add(AddPath::Abs(lib2.clone())).unwrap();
         let name = fx.h.inbox();
-        let g = fx.h.guarded_dirs();
+        let g = fx.h.guarded_dirs().unwrap();
         assert!(g.contains(&lib) && g.contains(&lib2));
         assert!(g.contains(&lib.join(&name)));
         assert!(!g.contains(&lib2.join(&name)), "只有默认库的收集箱");

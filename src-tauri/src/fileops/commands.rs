@@ -342,11 +342,9 @@ fn execute_undo(sessions: &Sessions, library: &Handle, entry: UndoEntry) -> Undo
     let (annot, files): (Vec<Step>, Vec<Step>) = entry.steps.into_iter().partition(is_annot);
     let outcome = ops::undo(&files);
     let failed_paths: Vec<PathBuf> = outcome.failed.iter().map(|(p, _)| p.clone()).collect();
-    if matches!(
-        entry.kind,
-        OpKind::RenameDir | OpKind::TrashDir | OpKind::Mkdir
-    ) {
-        // 目录类撤销：按目录提示让素材库展开跟随，不逐文件报变动。
+    if matches!(entry.kind, OpKind::RenameDir | OpKind::Mkdir) {
+        // 改名、新建文件夹的撤销：按目录提示让素材库展开跟随，不逐文件报变动。
+        // 删除文件夹的撤销走下面的 undo_changes：放回的每张图报 Appeared { restored: true }。
         library.hints(outcome.hints.clone());
     } else {
         library.notify(undo_changes(entry.kind, &files, &failed_paths));
@@ -442,7 +440,7 @@ pub fn run_mkdir(
     parent: &str,
     name: &str,
 ) -> Result<DirOpOk, FsError> {
-    super::fsx::validate_name(name)?;
+    validate_dir_name(name)?;
     let root = sessions.root().ok_or(FsError::NotFound)?;
     let parent_dir = resolve_rel_dir(&root, parent)?;
     let path = parent_dir.join(name);
@@ -457,8 +455,19 @@ pub fn run_mkdir(
     Ok(DirOpOk { token, dir })
 }
 
+/// 文件夹名是否可用：在 [`super::fsx::validate_name`] 之外，扫描会跳过的目录名（`node_modules` 等，
+/// 与 `catalog::scan::IGNORED_DIRS` 同一个常量）也不许起，免得新建或改名后文件夹从目录树里消失。
+fn validate_dir_name(name: &str) -> Result<(), FsError> {
+    super::fsx::validate_name(name)?;
+    if crate::catalog::scan::IGNORED_DIRS.contains(&name) {
+        return Err(FsError::InvalidName);
+    }
+    Ok(())
+}
+
 /// 文件夹改名与删除的共同前置：有会话、`dir` 不是根本身、是已存在的相对目录、
 /// 不等于也不包含任何受保护目录（素材库的根、默认库的收集箱）。返回会话根与目录的绝对路径。
+/// 问不到素材库工作线程（受保护目录未知）时一律 `NotAllowed`，不冒险放行。
 fn dir_target(
     sessions: &Sessions,
     library: &Handle,
@@ -469,8 +478,8 @@ fn dir_target(
         return Err(FsError::NotAllowed);
     }
     let abs = resolve_rel_dir(&root, dir)?;
-    if library
-        .guarded_dirs()
+    let guarded = library.guarded_dirs().ok_or(FsError::NotAllowed)?;
+    if guarded
         .iter()
         .any(|g| crate::library::paths::contains(&abs, g))
     {
@@ -498,7 +507,7 @@ pub fn run_rename_dir(
     dir: &str,
     name: &str,
 ) -> Result<DirOpOk, FsError> {
-    super::fsx::validate_name(name)?;
+    validate_dir_name(name)?;
     let (_, abs) = dir_target(sessions, library, dir)?;
     let mut outcome = ops::rename(&abs, name);
     outcome.items.remove(0)?;
@@ -518,21 +527,34 @@ pub fn run_rename_dir(
 #[tauri::command(async)]
 pub fn fs_trash_dir(
     dir: String,
+    expect_empty: Option<bool>,
     sessions: State<'_, Sessions>,
     undo: State<'_, UndoLog>,
     library: State<'_, Handle>,
 ) -> Result<DirOpOk, FsError> {
-    run_trash_dir(&sessions, &undo, &library, &dir)
+    run_trash_dir(
+        &sessions,
+        &undo,
+        &library,
+        &dir,
+        expect_empty.unwrap_or(false),
+    )
 }
 
 /// 把根目录下的相对目录 `dir` 移进废纸篓（可撤销）。结果里的 `dir` 仍是原来的相对写法。
+/// `expect_empty`：前端以为它是空文件夹（没有图片）而没有确认；里面其实有别的东西
+/// （`.DS_Store` 等系统文件除外）时不删、回 `NotEmpty`，由前端确认后不带它再调一次。
 pub fn run_trash_dir(
     sessions: &Sessions,
     undo: &UndoLog,
     library: &Handle,
     dir: &str,
+    expect_empty: bool,
 ) -> Result<DirOpOk, FsError> {
     let (_, abs) = dir_target(sessions, library, dir)?;
+    if expect_empty && !super::fsx::is_effectively_empty(&abs)? {
+        return Err(FsError::NotEmpty);
+    }
     let mut outcome = ops::trash(std::slice::from_ref(&abs));
     outcome.items.remove(0)?;
     let token = undo.record(OpKind::TrashDir, outcome.steps);
@@ -545,7 +567,7 @@ pub fn run_trash_dir(
 }
 
 /// 在新的目录会话里打开根下的子目录：路径由后端换算，经已有的打开请求交给前端。
-#[tauri::command]
+#[tauri::command(async)]
 pub fn fs_open_subdir(
     app: tauri::AppHandle,
     dir: String,
@@ -593,6 +615,20 @@ pub(crate) fn undo_changes(kind: OpKind, steps: &[Step], failed: &[PathBuf]) -> 
     }
     for step in steps.iter().rev() {
         match step {
+            // 放回的是整个文件夹（撤销删除文件夹）：逐张报“已放回”，没有指纹的标注也能认回
+            Step::Restore(h) if ok(&h.original) && kind == OpKind::TrashDir => {
+                crate::catalog::scan::scan(
+                    &h.original,
+                    true,
+                    &std::sync::atomic::AtomicBool::new(false),
+                    &mut |batch| {
+                        out.extend(batch.into_iter().map(|e| Change::Appeared {
+                            path: e.path,
+                            restored: true,
+                        }));
+                    },
+                );
+            }
             Step::Restore(h) if ok(&h.original) && paired.is_none_or(|(_, y)| y != h.original) => {
                 out.push(Change::Appeared {
                     path: h.original.clone(),
@@ -627,7 +663,7 @@ pub(super) fn resolve_dest(
             }
         }
         Dest::NewChild { parent, name } => {
-            super::fsx::validate_name(name)?;
+            validate_dir_name(name)?;
             let root = sessions.root().ok_or(FsError::NotFound)?;
             let parent = resolve_rel_dir(&root, parent)?;
             ops::make_dir(&parent, name)
@@ -1157,6 +1193,99 @@ mod tests {
         assert!(w.root().join("新建文件夹").is_dir());
     }
 
+    #[test]
+    fn dir_names_skipped_by_scan_are_invalid() {
+        let w = World::new();
+        w.mkdir("sub");
+        let a = w.file("a.png", b"a");
+        for name in crate::catalog::scan::IGNORED_DIRS {
+            if crate::fileops::fsx::validate_name(name).is_err() {
+                continue; // 点开头的本来就不合格
+            }
+            assert_eq!(
+                run_mkdir(&w.sessions, &w.undo, "", name),
+                Err(FsError::InvalidName),
+                "{name}"
+            );
+            assert_eq!(
+                run_rename_dir(&w.sessions, &w.undo, &w.library, "sub", name),
+                Err(FsError::InvalidName),
+                "{name}"
+            );
+            let r = w.mv(
+                &[a],
+                Dest::NewChild {
+                    parent: String::new(),
+                    name: name.to_string(),
+                },
+                Conflict::Skip,
+                None,
+            );
+            assert!(r.done.is_empty(), "{name}");
+            assert!(!w.root().join(name).exists(), "{name}");
+        }
+        assert!(w.root().join("sub").is_dir());
+    }
+
+    #[test]
+    fn undo_mkdir_removes_dir_holding_only_system_files() {
+        let w = World::new();
+        run_mkdir(&w.sessions, &w.undo, "", "n").unwrap();
+        for junk in [".DS_Store", "Thumbs.db", "desktop.ini"] {
+            fs::write(w.root().join("n").join(junk), b"x").unwrap();
+        }
+        let undone = run_undo(&w.sessions, &w.undo, &w.library);
+        assert_eq!(undone.failed, vec![]);
+        assert!(!w.root().join("n").exists());
+    }
+
+    #[test]
+    fn undo_mkdir_keeps_dir_with_system_files_and_user_files() {
+        let w = World::new();
+        run_mkdir(&w.sessions, &w.undo, "", "n").unwrap();
+        fs::write(w.root().join("n/.DS_Store"), b"x").unwrap();
+        fs::write(w.root().join("n/doc.pdf"), b"x").unwrap();
+        let undone = run_undo(&w.sessions, &w.undo, &w.library);
+        assert_eq!(undone.failed.len(), 1);
+        assert_eq!(undone.failed[0].code, FsError::NotEmpty);
+        assert!(w.root().join("n/doc.pdf").is_file());
+        assert!(w.root().join("n/.DS_Store").is_file());
+    }
+
+    #[test]
+    fn trash_dir_expecting_empty_refuses_dir_with_other_files() {
+        let w = World::new();
+        w.file("d/doc.pdf", b"x");
+        assert_eq!(
+            run_trash_dir(&w.sessions, &w.undo, &w.library, "d", true),
+            Err(FsError::NotEmpty)
+        );
+        assert!(w.root().join("d/doc.pdf").is_file());
+        assert!(w.undo.is_empty());
+        // 只有子文件夹也不算空
+        w.mkdir("e/inner");
+        assert_eq!(
+            run_trash_dir(&w.sessions, &w.undo, &w.library, "e", true),
+            Err(FsError::NotEmpty)
+        );
+    }
+
+    #[test]
+    fn dir_ops_are_not_allowed_when_library_worker_is_unreachable() {
+        let w = World::new();
+        w.mkdir("sub");
+        let gone = crate::library::Handle::disconnected();
+        assert_eq!(
+            run_rename_dir(&w.sessions, &w.undo, &gone, "sub", "x"),
+            Err(FsError::NotAllowed)
+        );
+        assert_eq!(
+            run_trash_dir(&w.sessions, &w.undo, &gone, "sub", false),
+            Err(FsError::NotAllowed)
+        );
+        assert!(w.root().join("sub").is_dir());
+    }
+
     fn guarded_handle(dirs: Vec<PathBuf>) -> crate::library::Handle {
         crate::library::Handle::recording().0.with_guarded(dirs)
     }
@@ -1204,7 +1333,7 @@ mod tests {
             Err(FsError::NotAllowed)
         );
         assert_eq!(
-            run_trash_dir(&w.sessions, &w.undo, &w.library, ""),
+            run_trash_dir(&w.sessions, &w.undo, &w.library, "", false),
             Err(FsError::NotAllowed)
         );
     }
@@ -1236,7 +1365,7 @@ mod tests {
         let deep = w.mkdir("a/b/c/lib");
         let guarded = guarded_handle(vec![deep]);
         assert_eq!(
-            run_trash_dir(&w.sessions, &w.undo, &guarded, "a"),
+            run_trash_dir(&w.sessions, &w.undo, &guarded, "a", false),
             Err(FsError::NotAllowed)
         );
         assert!(w.root().join("a/b/c/lib").is_dir());
@@ -1246,7 +1375,7 @@ mod tests {
     fn dir_ops_without_session_are_not_found() {
         let w = World::without_session();
         assert_eq!(
-            run_trash_dir(&w.sessions, &w.undo, &w.library, "x"),
+            run_trash_dir(&w.sessions, &w.undo, &w.library, "x", false),
             Err(FsError::NotFound)
         );
         assert_eq!(
@@ -1818,6 +1947,37 @@ mod tests {
             ]
         );
         assert!(op_changes(OpKind::Paste, &inputs, &items).is_empty());
+    }
+
+    #[test]
+    fn undo_trash_dir_reports_each_restored_image_as_restored() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path().join("d");
+        fs::create_dir_all(d.join("sub")).unwrap();
+        fs::write(d.join("a.png"), b"a").unwrap();
+        fs::write(d.join("sub/b.jpg"), b"b").unwrap();
+        fs::write(d.join("notes.txt"), b"t").unwrap();
+        let step = Step::Restore(crate::fileops::trash::TrashHandle {
+            original: d.clone(),
+            trashed_at: None,
+        });
+        let mut got = undo_changes(OpKind::TrashDir, std::slice::from_ref(&step), &[]);
+        got.sort_by_key(|c| format!("{c:?}"));
+        assert_eq!(
+            got,
+            vec![
+                Change::Appeared {
+                    path: d.join("a.png"),
+                    restored: true
+                },
+                Change::Appeared {
+                    path: d.join("sub/b.jpg"),
+                    restored: true
+                },
+            ]
+        );
+        // 放回失败的目录不报
+        assert!(undo_changes(OpKind::TrashDir, &[step], std::slice::from_ref(&d)).is_empty());
     }
 
     #[test]
