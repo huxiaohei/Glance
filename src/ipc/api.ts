@@ -14,6 +14,7 @@ import type {
   CatalogEvent,
   Conflict,
   Dest,
+  DirOpOk,
   DragEnd,
   FileId,
   BasketEntry,
@@ -138,6 +139,22 @@ export function fsTrash(ids: FileId[]): Promise<OpReport> {
 
 export function fsRename(id: FileId, name: string): Promise<OpReport> {
   return invoke<OpReport>("fs_rename", { id, name });
+}
+
+export function fsMkdir(parent: string, name: string): Promise<DirOpOk> {
+  return invoke<DirOpOk>("fs_mkdir", { parent, name });
+}
+
+export function fsRenameDir(dir: string, name: string): Promise<DirOpOk> {
+  return invoke<DirOpOk>("fs_rename_dir", { dir, name });
+}
+
+export function fsTrashDir(dir: string): Promise<DirOpOk> {
+  return invoke<DirOpOk>("fs_trash_dir", { dir });
+}
+
+export function fsOpenSubdir(dir: string): Promise<void> {
+  return invoke<void>("fs_open_subdir", { dir });
 }
 
 export function fsMove(ids: FileId[], dest: Dest, conflict: Conflict, extend?: number): Promise<OpReport> {

@@ -9,6 +9,7 @@ import { useBasket } from "../stores/basket";
 import { useCatalog } from "../stores/catalog";
 import { useCompareUi } from "../stores/compareUi";
 import { useEditUi } from "../stores/editUi";
+import { useListView } from "../stores/listView";
 import { topView } from "../stores/nav";
 import { useSelection } from "../stores/selection";
 import { showToast, withBusy, type ToastAction } from "../stores/toast";
@@ -125,6 +126,9 @@ const UNDONE_TEXTS: Partial<Record<OpKind, MessageKey>> = {
   paste: "fs.undo.paste",
   annotate: "fs.undo.annotate",
   collect: "fs.undo.collect",
+  mkdir: "fs.undo.mkdir",
+  renameDir: "fs.undo.renameDir",
+  trashDir: "fs.undo.trashDir",
 };
 
 export interface ReportOpts {
@@ -331,11 +335,13 @@ export async function transferToNewChild(kind: TransferKind): Promise<void> {
     prompting = false;
   }
   if (name === null) return;
-  await transferTo(kind, { kind: "newChild", name }, captured);
+  // 选中了某个文件夹就建在它下面，否则建在根下（不带 parent，与旧行为一致）
+  const parent = useListView.getState().dirFilter ?? "";
+  await transferTo(kind, { kind: "newChild", name, ...(parent !== "" ? { parent } : {}) }, captured);
 }
 
 const ERROR_CODES: readonly FsErrorCode[] = [
-  "notFound", "exists", "invalidName", "readOnly", "diskFull", "denied", "restoreDenied", "notInTrash", "tooLarge", "other",
+  "notFound", "exists", "invalidName", "readOnly", "diskFull", "denied", "restoreDenied", "notInTrash", "tooLarge", "notAllowed", "notEmpty", "other",
 ];
 
 /** 后端以错误码字符串拒绝；认不出的一律当作 other。 */

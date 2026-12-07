@@ -89,8 +89,9 @@ export interface ImageDetails {
 }
 
 export type FsErrorCode = "notFound" | "exists" | "invalidName" | "readOnly" | "diskFull" | "denied"
-  | "restoreDenied" | "notInTrash" | "tooLarge" | "notAllowed" | "other";
-export type OpKind = "trash" | "rename" | "move" | "copy" | "edit" | "batch" | "paste" | "annotate" | "collect";
+  | "restoreDenied" | "notInTrash" | "tooLarge" | "notAllowed" | "notEmpty" | "other";
+export type OpKind = "trash" | "rename" | "move" | "copy" | "edit" | "batch" | "paste" | "annotate" | "collect"
+  | "mkdir" | "renameDir" | "trashDir";
 export type PasteTarget = { kind: "dir"; dir: string } | { kind: "beside"; id: FileId } | { kind: "path"; path: string };
 export interface PasteReport {
   source: "files" | "image" | "none";
@@ -104,8 +105,10 @@ export interface PasteReport {
 export interface OpReport { kind: OpKind; done: FileId[]; failed: { id: FileId; code: FsErrorCode }[]; token: number | null; dest: string | null }
 export type Dest =
   | { kind: "path"; path: string }
-  | { kind: "newChild"; name: string }
+  | { kind: "newChild"; name: string; parent?: string }
   | { kind: "dir"; dir: string };
+/** 新建、重命名、删除文件夹的结果：dir 是相对根目录的写法（删除时是原位置，重命名时是新位置） */
+export interface DirOpOk { token: number | null; dir: string }
 export type Conflict = "skip" | "keepBoth";
 /** 撤销失败的一步：name 只是文件名（最后一级），不是路径 */
 export interface UndoFailure { name: string; code: FsErrorCode }
@@ -261,7 +264,7 @@ export interface AnnotBrief { id: FileId; tags: string[]; rating?: number; hasNo
 export type NoticeCode = "restored" | "merged" | "readOnly" | "writeFailed" | "inboxFailed";
 export type LibraryEvent =
   | { type: "libraries"; items: LibraryInfo[] }
-  | { type: "rootLibs"; generation: number; items: RootLib[]; inbox: boolean }
+  | { type: "rootLibs"; generation: number; items: RootLib[]; inbox: boolean; inboxRel?: string }
   | { type: "annots"; generation: number; items: AnnotBrief[] }
   | { type: "annotsCleared"; generation: number; ids: FileId[] }
   | { type: "tags" }

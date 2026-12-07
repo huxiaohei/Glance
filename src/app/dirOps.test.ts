@@ -1,0 +1,129 @@
+// @vitest-environment jsdom
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("../ipc/api", () => ({
+  fsMkdir: vi.fn(),
+  fsRenameDir: vi.fn(),
+  fsTrashDir: vi.fn(),
+  fsOpenSubdir: vi.fn(),
+  fsUndoToken: vi.fn(),
+  fsUndo: vi.fn(),
+  fsMove: vi.fn(),
+  fsCopy: vi.fn(),
+  fsRename: vi.fn(),
+  fsTrash: vi.fn(),
+  clipboardCopyImage: vi.fn(),
+  clipboardCopyPaths: vi.fn(),
+  reveal: vi.fn(),
+}));
+vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
+vi.mock("../views/common/ConfirmPrompt", () => ({ askConfirm: vi.fn() }));
+vi.mock("./openFolder", () => ({ openFolder: vi.fn() }));
+
+import { setLanguage, t } from "../i18n";
+import { fsMkdir, fsOpenSubdir, fsRenameDir, fsTrashDir, fsUndoToken } from "../ipc/api";
+import { useCatalog } from "../stores/catalog";
+import { useListView } from "../stores/listView";
+import { useToast } from "../stores/toast";
+import { askConfirm } from "../views/common/ConfirmPrompt";
+import { createDir, openSubdir, renameDir, trashDir } from "./dirOps";
+import { undoToken } from "./fileOps";
+
+const toast = () => useToast.getState().current;
+
+beforeEach(() => {
+  setLanguage("zh-CN");
+  vi.clearAllMocks();
+  useToast.setState({ current: null });
+  useListView.setState({ dirFilter: null });
+  useCatalog.setState({ dirs: new Set(), dirsVersion: 0 });
+});
+
+describe("createDir", () => {
+  it("成功后选中新目录并提示可撤销", async () => {
+    vi.mocked(fsMkdir).mockResolvedValue({ token: 3, dir: "a/新建文件夹" });
+    expect(await createDir("a", "新建文件夹")).toBeNull();
+    expect(fsMkdir).toHaveBeenCalledWith("a", "新建文件夹");
+    expect(useListView.getState().dirFilter).toBe("a/新建文件夹");
+    expect(useCatalog.getState().dirs.has("a/新建文件夹")).toBe(true);
+    expect(toast()?.text).toBe(t("dir.created", { name: "新建文件夹" }));
+    expect(toast()?.actions?.[0].label).toBe(t("fs.undo"));
+  });
+
+  it("同名返回 exists，不提示", async () => {
+    vi.mocked(fsMkdir).mockRejectedValue("exists");
+    expect(await createDir("", "x")).toBe("exists");
+    expect(toast()).toBeNull();
+  });
+});
+
+describe("renameDir", () => {
+  it("目录筛选跟着换前缀", async () => {
+    useListView.setState({ dirFilter: "a/b" });
+    vi.mocked(fsRenameDir).mockResolvedValue({ token: 4, dir: "c" });
+    expect(await renameDir("a", "c")).toBeNull();
+    expect(useListView.getState().dirFilter).toBe("c/b");
+    expect(toast()?.text).toBe(t("dir.renamed", { name: "c" }));
+  });
+
+  it("无关的筛选不动；失败返回错误码", async () => {
+    useListView.setState({ dirFilter: "z" });
+    vi.mocked(fsRenameDir).mockResolvedValueOnce({ token: 4, dir: "c" });
+    await renameDir("a", "c");
+    expect(useListView.getState().dirFilter).toBe("z");
+    vi.mocked(fsRenameDir).mockRejectedValueOnce("notAllowed");
+    expect(await renameDir("a", "d")).toBe("notAllowed");
+  });
+});
+
+describe("trashDir", () => {
+  it("有图先确认，取消则不调用", async () => {
+    vi.mocked(askConfirm).mockResolvedValue(false);
+    await trashDir("a", 3);
+    expect(askConfirm).toHaveBeenCalled();
+    expect(fsTrashDir).not.toHaveBeenCalled();
+  });
+
+  it("确认后删除，筛选在其下则置空，提示可撤销", async () => {
+    vi.mocked(askConfirm).mockResolvedValue(true);
+    useListView.setState({ dirFilter: "a/b" });
+    vi.mocked(fsTrashDir).mockResolvedValue({ token: 5, dir: "a" });
+    await trashDir("a", 3);
+    expect(useListView.getState().dirFilter).toBeNull();
+    expect(toast()?.text).toBe(t("dir.trashed", { name: "a" }));
+    expect(toast()?.actions?.[0].label).toBe(t("fs.undo"));
+  });
+
+  it("空文件夹不确认", async () => {
+    vi.mocked(fsTrashDir).mockResolvedValue({ token: 5, dir: "a" });
+    await trashDir("a", 0);
+    expect(askConfirm).not.toHaveBeenCalled();
+    expect(fsTrashDir).toHaveBeenCalledWith("a");
+  });
+
+  it("notAllowed 提示守卫文字（不区分种类时用素材库那句）", async () => {
+    vi.mocked(fsTrashDir).mockRejectedValue("notAllowed");
+    await trashDir("a", 0);
+    expect(toast()?.text).toBe(t("dir.guard.library"));
+  });
+});
+
+describe("撤销与打开", () => {
+  it("撤销新建遇到 notEmpty 显示对应原因", async () => {
+    vi.mocked(fsUndoToken).mockResolvedValue({ kind: "mkdir", done: 0, failed: [{ name: "x", code: "notEmpty" }], superseded: false });
+    await undoToken(3);
+    expect(toast()?.details?.[0]).toContain(t("fs.err.notEmpty"));
+  });
+
+  it("撤销成功用目录专属文案", async () => {
+    vi.mocked(fsUndoToken).mockResolvedValue({ kind: "renameDir", done: 1, failed: [], superseded: false });
+    await undoToken(3);
+    expect(toast()?.text).toBe(t("fs.undo.renameDir"));
+  });
+
+  it("openSubdir 调用后端", async () => {
+    vi.mocked(fsOpenSubdir).mockResolvedValue(undefined);
+    await openSubdir("a/b");
+    expect(fsOpenSubdir).toHaveBeenCalledWith("a/b");
+  });
+});
