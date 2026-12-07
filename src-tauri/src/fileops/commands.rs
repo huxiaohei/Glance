@@ -36,9 +36,18 @@ pub struct OpReport {
 #[derive(Debug, PartialEq, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum Dest {
-    Path { path: String },     // 选目录对话框或最近目标给出的路径
-    NewChild { name: String }, // 在当前根目录下新建（或复用）这个名字的子目录
-    Dir { dir: String },       // 当前根目录下已存在的目录，以 `/` 分隔的相对写法；"" 是根目录本身
+    Path {
+        path: String,
+    }, // 选目录对话框或最近目标给出的路径
+    /// 在 `parent`（根目录下已存在的相对目录，缺省 "" 即根目录）里新建（或复用）这个名字的子目录
+    NewChild {
+        #[serde(default)]
+        parent: String,
+        name: String,
+    },
+    Dir {
+        dir: String,
+    }, // 当前根目录下已存在的目录，以 `/` 分隔的相对写法；"" 是根目录本身
 }
 
 /// kind 为 None 表示没有可撤销的操作。
@@ -400,6 +409,46 @@ pub(crate) fn op_changes(
         .collect()
 }
 
+/// 新建文件夹的结果：`dir` 是新目录相对根目录的写法（以 `/` 连接）。
+#[derive(Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DirOpOk {
+    pub token: Option<u64>,
+    pub dir: String,
+}
+
+#[tauri::command(async)]
+pub fn fs_mkdir(
+    parent: String,
+    name: String,
+    sessions: State<'_, Sessions>,
+    undo: State<'_, UndoLog>,
+) -> Result<DirOpOk, FsError> {
+    run_mkdir(&sessions, &undo, &parent, &name)
+}
+
+/// 在当前目录会话的根下 `parent`（已存在的相对目录）里新建 `name`；已存在即 `Exists`，不记撤销。
+pub fn run_mkdir(
+    sessions: &Sessions,
+    undo: &UndoLog,
+    parent: &str,
+    name: &str,
+) -> Result<DirOpOk, FsError> {
+    super::fsx::validate_name(name)?;
+    let root = sessions.root().ok_or(FsError::NotFound)?;
+    let parent_dir = resolve_rel_dir(&root, parent)?;
+    let path = parent_dir.join(name);
+    super::fsx::mkdir_noreplace(&path)?;
+    let token = undo.record(OpKind::Mkdir, vec![Step::RemoveNewDir(path.clone())]);
+    sessions.hint(vec![crate::catalog::reconcile::FsHint::Touched(path)]);
+    let dir = if parent.is_empty() {
+        name.to_string()
+    } else {
+        format!("{parent}/{name}")
+    };
+    Ok(DirOpOk { token, dir })
+}
+
 /// 一次撤销对素材库的变动。`failed` 是没能撤销的步骤所针对的路径，这些步骤不报。
 /// 覆盖保存（`OpKind::Edit`）的撤销里，放回的原图（Restore y）与删掉的新文件（Trash x）成对：
 /// x 换回成 y（x 与 y 不同时 Moved，让标注跟回去），y 的内容也变了（Replaced）。
@@ -469,10 +518,11 @@ pub(super) fn resolve_dest(
                 Err(FsError::InvalidName)
             }
         }
-        Dest::NewChild { name } => {
+        Dest::NewChild { parent, name } => {
             super::fsx::validate_name(name)?;
             let root = sessions.root().ok_or(FsError::NotFound)?;
-            ops::make_dir(&root, name)
+            let parent = resolve_rel_dir(&root, parent)?;
+            ops::make_dir(&parent, name)
         }
         Dest::Dir { dir } => {
             let root = sessions.root().ok_or(FsError::NotFound)?;
@@ -907,6 +957,135 @@ mod tests {
     }
 
     #[test]
+    fn mkdir_creates_under_parent_and_undo_removes_it() {
+        let w = World::new();
+        w.mkdir("sub");
+        let ok = run_mkdir(&w.sessions, &w.undo, "sub", "新建文件夹").unwrap();
+        assert_eq!(ok.dir, "sub/新建文件夹");
+        assert!(ok.token.is_some());
+        assert!(w.root().join("sub/新建文件夹").is_dir());
+
+        let undone = run_undo(&w.sessions, &w.undo, &w.library);
+        assert_eq!(undone.kind, Some(OpKind::Mkdir));
+        assert_eq!(undone.failed, vec![]);
+        assert!(!w.root().join("sub/新建文件夹").exists());
+    }
+
+    #[test]
+    fn mkdir_at_root_has_plain_name() {
+        let w = World::new();
+        let ok = run_mkdir(&w.sessions, &w.undo, "", "x").unwrap();
+        assert_eq!(ok.dir, "x");
+        assert!(
+            w.hints()
+                .iter()
+                .flatten()
+                .any(|h| matches!(h, FsHint::Touched(p) if *p == w.root().join("x")))
+        );
+    }
+
+    #[test]
+    fn mkdir_existing_is_exists_and_records_nothing() {
+        let w = World::new();
+        w.mkdir("a");
+        assert_eq!(
+            run_mkdir(&w.sessions, &w.undo, "", "a"),
+            Err(FsError::Exists)
+        );
+        assert!(w.undo.is_empty());
+    }
+
+    #[test]
+    fn mkdir_existing_case_variant_is_exists() {
+        let w = World::new();
+        w.mkdir("a");
+        let insensitive = w.root().join("A").is_dir();
+        if insensitive {
+            assert_eq!(
+                run_mkdir(&w.sessions, &w.undo, "", "A"),
+                Err(FsError::Exists)
+            );
+        }
+    }
+
+    #[test]
+    fn mkdir_rejects_bad_names_and_bad_parent() {
+        let w = World::new();
+        for name in ["a/b", "..", ""] {
+            assert_eq!(
+                run_mkdir(&w.sessions, &w.undo, "", name),
+                Err(FsError::InvalidName),
+                "{name:?}"
+            );
+        }
+        assert_eq!(
+            run_mkdir(&w.sessions, &w.undo, "../x", "n"),
+            Err(FsError::InvalidName)
+        );
+        assert_eq!(
+            run_mkdir(&w.sessions, &w.undo, "nope", "n"),
+            Err(FsError::NotFound)
+        );
+        let none = World::without_session();
+        assert_eq!(
+            run_mkdir(&none.sessions, &none.undo, "", "n"),
+            Err(FsError::NotFound)
+        );
+    }
+
+    #[test]
+    fn undo_mkdir_keeps_non_empty_dir() {
+        let w = World::new();
+        run_mkdir(&w.sessions, &w.undo, "", "新建文件夹").unwrap();
+        fs::write(w.root().join("新建文件夹/f.txt"), b"x").unwrap();
+        let undone = run_undo(&w.sessions, &w.undo, &w.library);
+        assert_eq!(
+            undone.failed,
+            vec![UndoFailure {
+                name: "新建文件夹".into(),
+                code: FsError::NotEmpty
+            }]
+        );
+        assert!(w.root().join("新建文件夹").is_dir());
+    }
+
+    #[test]
+    fn move_to_new_child_under_parent() {
+        let w = World::new();
+        let a = w.file("a.png", b"a");
+        w.mkdir("sub");
+        let report = w.mv(
+            &[a],
+            Dest::NewChild {
+                parent: "sub".into(),
+                name: "n".into(),
+            },
+            Conflict::Skip,
+            None,
+        );
+        assert_eq!(report.done, vec![a]);
+        assert_eq!(fs::read(w.root().join("sub/n/a.png")).unwrap(), b"a");
+
+        let undone = run_undo(&w.sessions, &w.undo, &w.library);
+        assert_eq!(undone.failed, vec![]);
+        assert_eq!(fs::read(w.root().join("a.png")).unwrap(), b"a");
+        assert!(!w.root().join("sub/n").exists());
+        assert!(w.root().join("sub").is_dir());
+    }
+
+    #[test]
+    fn new_child_without_parent_deserializes_as_root() {
+        let d: Dest = serde_json::from_str(r#"{"kind":"newChild","name":"n"}"#).unwrap();
+        assert_eq!(
+            d,
+            Dest::NewChild {
+                parent: String::new(),
+                name: "n".into()
+            }
+        );
+    }
+
+    #[test]
     fn new_child_creates_the_directory_under_the_session_root_and_undo_removes_it() {
         let w = World::new();
         let a = w.file("a.png", b"a");
@@ -915,6 +1094,7 @@ mod tests {
         let report = w.mv(
             &[a],
             Dest::NewChild {
+                parent: String::new(),
                 name: "精选".into(),
             },
             Conflict::Skip,
@@ -948,6 +1128,7 @@ mod tests {
         let report = w.mv(
             &[999],
             Dest::NewChild {
+                parent: String::new(),
                 name: "新目录".into(),
             },
             Conflict::Skip,
@@ -962,7 +1143,10 @@ mod tests {
         let a = w.file("a.png", b"a");
         let bad = w.mv(
             &[a],
-            Dest::NewChild { name: "a/b".into() },
+            Dest::NewChild {
+                parent: String::new(),
+                name: "a/b".into(),
+            },
             Conflict::Skip,
             None,
         );
@@ -984,7 +1168,10 @@ mod tests {
 
         let report = w.mv(
             &[a],
-            Dest::NewChild { name: typed.into() },
+            Dest::NewChild {
+                parent: String::new(),
+                name: typed.into(),
+            },
             Conflict::Skip,
             None,
         );
@@ -1014,7 +1201,10 @@ mod tests {
 
         let report = w.mv(
             &[999],
-            Dest::NewChild { name: "sub".into() },
+            Dest::NewChild {
+                parent: String::new(),
+                name: "sub".into(),
+            },
             Conflict::Skip,
             None,
         );
@@ -1063,7 +1253,10 @@ mod tests {
         let a = w.file("a.png", b"a");
         let report = w.mv(
             &[a, 999],
-            Dest::NewChild { name: "x".into() },
+            Dest::NewChild {
+                parent: String::new(),
+                name: "x".into(),
+            },
             Conflict::Skip,
             None,
         );
@@ -1306,7 +1499,13 @@ mod tests {
         assert_eq!(path, Dest::Path { path: "/x".into() });
         let child: Dest =
             serde_json::from_value(serde_json::json!({ "kind": "newChild", "name": "n" })).unwrap();
-        assert_eq!(child, Dest::NewChild { name: "n".into() });
+        assert_eq!(
+            child,
+            Dest::NewChild {
+                parent: String::new(),
+                name: "n".into()
+            }
+        );
         let conflict: Conflict = serde_json::from_value(serde_json::json!("keepBoth")).unwrap();
         assert_eq!(conflict, Conflict::KeepBoth);
     }

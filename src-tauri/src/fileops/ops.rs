@@ -248,6 +248,12 @@ fn undo_one(step: &Step) -> Result<Option<FsHint>, FsError> {
             }
             Err(e) => Err(FsError::from(&e)),
         },
+        Step::RemoveNewDir(path) => match fs::remove_dir(path) {
+            Ok(()) => Ok(Some(FsHint::Touched(path.clone()))),
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+            Err(e) if e.kind() == ErrorKind::DirectoryNotEmpty => Err(FsError::NotEmpty),
+            Err(e) => Err(FsError::from(&e)),
+        },
         // 标注步骤由 `commands::run_undo` 交给素材库工作线程，不会传到这里。
         Step::Annot(_) | Step::LibraryReAdd(_) => Ok(None),
     }
@@ -258,7 +264,7 @@ fn step_path(step: &Step) -> &Path {
     match step {
         Step::Restore(handle) => &handle.original,
         Step::MoveBack { from, .. } => from,
-        Step::Trash(path) | Step::RemoveEmptyDir(path) => path,
+        Step::Trash(path) | Step::RemoveEmptyDir(path) | Step::RemoveNewDir(path) => path,
         Step::Annot(_) | Step::LibraryReAdd(_) => Path::new(""),
     }
 }

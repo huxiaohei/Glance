@@ -19,6 +19,7 @@ pub enum FsError {
     NotInTrash,
     TooLarge,   // 复制图片到剪贴板时超过像素上限
     NotAllowed, // 这张图不允许这种保存方式（SVG / PSD / 多页 TIFF 覆盖原图）
+    NotEmpty,   // 撤销新建文件夹时里面已有东西，保留不删
     Other,      // 其余系统错误
 }
 
@@ -312,7 +313,7 @@ mod platform {
 mod platform {
     use std::os::windows::ffi::OsStrExt;
     use std::path::Path;
-    use windows_sys::Win32::Storage::FileSystem::{MoveFileExW, MOVEFILE_WRITE_THROUGH};
+    use windows_sys::Win32::Storage::FileSystem::{MOVEFILE_WRITE_THROUGH, MoveFileExW};
 
     fn wide(path: &Path) -> std::io::Result<Vec<u16>> {
         let mut units: Vec<u16> = path.as_os_str().encode_wide().collect();
@@ -633,11 +634,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let tmp = write_temp(dir.path(), b"data").unwrap();
         assert_eq!(tmp.parent(), Some(dir.path()));
-        assert!(tmp
-            .file_name()
-            .unwrap()
-            .to_string_lossy()
-            .starts_with(".glance-tmp-"));
+        assert!(
+            tmp.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with(".glance-tmp-")
+        );
         assert_eq!(fs::read(&tmp).unwrap(), b"data");
         discard_temp(&tmp);
         assert!(names_in(dir.path()).is_empty());

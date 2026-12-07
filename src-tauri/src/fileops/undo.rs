@@ -15,6 +15,7 @@ pub enum Step {
     RemoveEmptyDir(PathBuf),                 // 目录为空才删，非空则跳过且不算失败
     Annot(u64),                              // 还原标注快照（编号由素材库工作线程保存）
     LibraryReAdd(u64),                       // 把快照里移除的素材库重新登记
+    RemoveNewDir(PathBuf), // 撤销新建文件夹：空才删，非空报 NotEmpty，已不在算完成
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize)]
@@ -34,6 +35,8 @@ pub enum OpKind {
     Annotate,
     /// 浏览器扩展收集的图片；同一批（group）里连续的图并成一步。
     Collect,
+    /// 新建文件夹。
+    Mkdir,
 }
 
 pub struct UndoEntry {
