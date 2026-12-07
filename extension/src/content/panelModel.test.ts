@@ -42,6 +42,9 @@ describe("defaultLib", () => {
   it("都没有时取 hello.default", () => {
     expect(defaultLib(hello({ default: "u2" }), [{ lib: "u3", rel: "" }, { lib: null, rel: "" }])).toBe("u2");
   });
+  it("default 为 null（主机没有默认库）时取第一个在线库", () => {
+    expect(defaultLib(hello({ default: null }), [{ lib: null, rel: "" }])).toBe("u1");
+  });
   it("default 缺省取第一个在线库", () => {
     expect(defaultLib(hello({}), [])).toBe("u1");
   });
@@ -121,7 +124,7 @@ describe("edgeDir", () => {
 });
 
 describe("validFolderName", () => {
-  it.each(["CON", "con", "com1.txt", "LPT9", "a.", "a ", "a*b", "a/b", "a\\b", "a:b", "a?b", 'a"b', "a<b", "a>b", "a|b", ".", "..", "", "   ", ".glance", ".GLANCE", ".glance.", ".glance ", "node_modules", ".git"])(
+  it.each(["CON", "con", "com1.txt", "LPT9", "a.", "a ", "a*b", "a/b", "a\\b", "a:b", "a?b", 'a"b', "a<b", "a>b", "a|b", ".", "..", "", "   ", ".glance", ".GLANCE", ".glance.", ".glance ", "node_modules", ".git", ".xxx", ".hidden", "a\u0001b", "a\tb", "a\u007fb", "\u0000"])(
     "拒绝 %j",
     (n) => expect(validFolderName(n)).toBe(false),
   );

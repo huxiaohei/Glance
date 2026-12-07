@@ -29,7 +29,7 @@ export function visibleRows(dirs: TreeDir[], expanded: Set<string>): Row[] {
 /** 面板默认停的库：最近目标里第一个在线的库 → hello.default → 第一个在线库 → null。 */
 export function defaultLib(hello: Hello, recent: Target[]): string | null {
   const online = new Set(hello.libs.filter((l) => !l.offline).map((l) => l.uid));
-  const def = hello.default !== undefined && online.has(hello.default) ? hello.default : null;
+  const def = hello.default != null && online.has(hello.default) ? hello.default : null;
   // lib 为 null 的最近目标是默认库的收集箱，按默认库算。
   for (const t of recent) {
     const lib = t.lib === null ? def : t.lib;
@@ -82,13 +82,16 @@ export function edgeDir(clientY: number, rect: { top: number; bottom: number }, 
   return 0;
 }
 
-// 要与 src-tauri/src/collect/target.rs 的 seg_ok / rel_ok 保持同步（含 IGNORED_DIRS 与 .glance 变体）。
+// 要与 src-tauri/src/collect/target.rs 的 seg_ok / rel_ok 保持同步（含 IGNORED_DIRS、.glance 变体、点开头与控制字符）。
+// 这些规则只管“要新建”的名字；磁盘上已有的文件夹不过这一关。
 const IGNORED = new Set([".git", "node_modules", ".svn", "__pycache__", "$RECYCLE.BIN", "System Volume Information"]);
 
 /** 单个新文件夹名是否合法，结论与收件进程一致。 */
 export function validFolderName(name: string): boolean {
   if (name === "" || name === "." || name === "..") return false;
   if (/[/\\:*?"<>|]/.test(name)) return false;
+  // 点开头的文件夹 Glance 扫描时跳过；控制字符在 Windows 上建不出来。
+  if (name.startsWith(".") || /[\u0000-\u001f\u007f]/.test(name)) return false;
   if (/[. ]$/.test(name)) return false;
   const stem = name.split(".")[0].toUpperCase();
   if (["CON", "PRN", "AUX", "NUL"].includes(stem) || /^(COM|LPT)[1-9]$/.test(stem)) return false;
