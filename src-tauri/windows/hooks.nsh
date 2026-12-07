@@ -46,12 +46,14 @@ FunctionEnd
   ; 两个 ProgID：Glance.Image 管系统（WIC）能解码的格式，挂上系统自带的缩略图处理程序 PhotoThumbnailProvider，
   ; 否则 Glance 设为默认后，WebP / HEIC / AVIF 等在资源管理器里出不了缩略图、只显示应用图标；
   ; Glance.Image.Other 管 SVG、TGA、PSD，不挂缩略图处理程序，免得盖掉别的软件给这几种装好的缩略图。
+  ; 文件图标用“图片文件”图标 image-file.ico（tauri.windows.conf.json 的 resources 装到 $INSTDIR），不用应用图标：
+  ; 出不了缩略图时（如没装 WebP 图像扩展的 WebP）资源管理器显示它，免得看着像图片变成了应用图标。
   WriteRegStr SHCTX "Software\Classes\Glance.Image" "" "Image"
-  WriteRegStr SHCTX "Software\Classes\Glance.Image\DefaultIcon" "" '$INSTDIR\${MAINBINARYNAME}.exe,0'
+  WriteRegStr SHCTX "Software\Classes\Glance.Image\DefaultIcon" "" '$INSTDIR\image-file.ico,0'
   WriteRegStr SHCTX "Software\Classes\Glance.Image\shell\open\command" "" '"$INSTDIR\${MAINBINARYNAME}.exe" "%1"'
   WriteRegStr SHCTX "Software\Classes\Glance.Image\ShellEx\{e357fccd-a995-4576-b01f-234630154e96}" "" "{C7657C4A-9F68-40fa-A4DF-96BC08EB3551}"
   WriteRegStr SHCTX "Software\Classes\Glance.Image.Other" "" "Image"
-  WriteRegStr SHCTX "Software\Classes\Glance.Image.Other\DefaultIcon" "" '$INSTDIR\${MAINBINARYNAME}.exe,0'
+  WriteRegStr SHCTX "Software\Classes\Glance.Image.Other\DefaultIcon" "" '$INSTDIR\image-file.ico,0'
   WriteRegStr SHCTX "Software\Classes\Glance.Image.Other\shell\open\command" "" '"$INSTDIR\${MAINBINARYNAME}.exe" "%1"'
 
   WriteRegStr SHCTX "Software\Classes\.png\OpenWithProgids" "Glance.Image" ""

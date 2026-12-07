@@ -202,7 +202,9 @@ fn windows_钩子给常见格式登记系统缩略图() {
     assert!(!hooks.contains("Glance.Image.Other\\ShellEx"));
     for prog in ["Glance.Image", "Glance.Image.Other"] {
         for (sub, val) in [
-            ("DefaultIcon", "'$INSTDIR\\${MAINBINARYNAME}.exe,0'"),
+            // 出不了缩略图时资源管理器显示这个图标：用“图片文件”图标，不用应用图标，
+            // 免得缺解码组件的格式（如没装 WebP 扩展时的 WebP）看着像图片变成了应用图标。
+            ("DefaultIcon", "'$INSTDIR\\image-file.ico,0'"),
             (
                 "shell\\open\\command",
                 "'\"$INSTDIR\\${MAINBINARYNAME}.exe\" \"%1\"'",
@@ -219,4 +221,45 @@ fn windows_钩子给常见格式登记系统缩略图() {
             "卸载时应删 {prog}"
         );
     }
+}
+
+/// ICO 文件里各幅图的边长（目录项里 0 表示 256）。
+fn ico_尺寸(bytes: &[u8]) -> Vec<u32> {
+    assert_eq!(&bytes[..4], &[0, 0, 1, 0], "不是 ICO 文件");
+    let n = usize::from(u16::from_le_bytes([bytes[4], bytes[5]]));
+    (0..n)
+        .map(|i| {
+            let e = &bytes[6 + i * 16..6 + (i + 1) * 16];
+            assert_eq!(e[0], e[1], "应为正方形");
+            let len = u32::from_le_bytes([e[8], e[9], e[10], e[11]]) as usize;
+            let at = u32::from_le_bytes([e[12], e[13], e[14], e[15]]) as usize;
+            assert!(at + len <= bytes.len(), "目录项超出文件");
+            if e[0] == 0 { 256 } else { u32::from(e[0]) }
+        })
+        .collect()
+}
+
+#[test]
+fn windows_图片文件图标随安装包带上() {
+    let dir = env!("CARGO_MANIFEST_DIR");
+    // 图标作为资源装到 $INSTDIR\image-file.ico，钩子里的 DefaultIcon 指向它。
+    let text = std::fs::read_to_string(format!("{dir}/tauri.windows.conf.json")).unwrap();
+    let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(
+        v["bundle"]["resources"]["windows/image-file.ico"],
+        "image-file.ico"
+    );
+    let ico = std::fs::read(format!("{dir}/windows/image-file.ico")).expect("读取 image-file.ico");
+    let sizes = ico_尺寸(&ico);
+    for want in [16, 24, 32, 48, 256] {
+        assert!(sizes.contains(&want), "图标缺少 {want} 像素这一幅");
+    }
+    // 目录右键菜单的图标仍是应用图标。
+    let hooks = 读钩子();
+    assert_eq!(
+        hooks
+            .matches("\"Icon\" '$INSTDIR\\${MAINBINARYNAME}.exe,0'")
+            .count(),
+        2
+    );
 }
