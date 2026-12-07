@@ -113,6 +113,7 @@ export type Theme = "dark" | "light" | "system";
 export type Language = "system" | "zh-CN" | "en";
 export type WheelAction = "zoom" | "switch";
 export type CompareBackground = "dark" | "light" | "checker";
+export type StartTab = "recents" | "libraries";
 
 export interface Settings {
   theme: Theme;
@@ -136,6 +137,8 @@ export interface Settings {
   defaultAppTip: boolean;
   /** 没装浏览器扩展时在收集箱里提示安装 */
   extensionTip: boolean;
+  /** 首页上次停在的页签 */
+  startTab: StartTab;
 }
 
 /** 最近目录的一项。path 只用于显示和原样传回 open_path / recents_pin / recents_remove（“前端只见 FileId”的明确例外）。

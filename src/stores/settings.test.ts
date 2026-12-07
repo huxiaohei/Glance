@@ -65,6 +65,7 @@ describe("settings store", () => {
       batchOutputDir: "_glance_output",
       defaultAppTip: true,
       extensionTip: true,
+      startTab: "recents",
     });
   });
 

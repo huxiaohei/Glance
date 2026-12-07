@@ -21,6 +21,7 @@ export const DEFAULT_SETTINGS: Settings = {
   batchOutputDir: "_glance_output",
   defaultAppTip: true,
   extensionTip: true,
+  startTab: "recents",
 };
 
 export const useSettings = create<{ settings: Settings; open: boolean }>(() => ({

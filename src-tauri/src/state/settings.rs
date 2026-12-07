@@ -71,6 +71,15 @@ pub enum EditSaveMode {
     Overwrite,
 }
 
+/// 首页停在哪个页签：最近目录，或素材库。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum StartTab {
+    #[default]
+    Recents,
+    Libraries,
+}
+
 /// 批量输出目录名的默认值。
 pub const DEFAULT_BATCH_DIR: &str = "_glance_output";
 const BATCH_DIR_MAX_CHARS: usize = 64;
@@ -130,6 +139,8 @@ pub struct Settings {
     pub default_app_tip: bool,
     /// 没装浏览器扩展时，在收集箱里提示安装（可关）。
     pub extension_tip: bool,
+    /// 首页上次停在的页签。
+    pub start_tab: StartTab,
 }
 
 impl Default for Settings {
@@ -150,6 +161,7 @@ impl Default for Settings {
             batch_output_dir: DEFAULT_BATCH_DIR.to_string(),
             default_app_tip: true,
             extension_tip: true,
+            start_tab: StartTab::Recents,
         }
     }
 }
@@ -302,7 +314,8 @@ mod tests {
                    "defaultSort":"name","loopAtEnd":false,"wheel":"zoom","checkUpdates":true,
                    "compareColumns":4,"compareSyncOnEnter":true,"compareBackground":"dark",
                    "showKeyHints":true,"editSaveMode":"copy",
-                   "batchOutputDir":"_glance_output","defaultAppTip":true,"extensionTip":true})
+                   "batchOutputDir":"_glance_output","defaultAppTip":true,"extensionTip":true,
+                   "startTab":"recents"})
         );
     }
 
@@ -456,6 +469,27 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("settings.json"), r#"{"theme":"light"}"#).unwrap();
         assert!(SettingsState::load(dir.path()).get().extension_tip);
+    }
+
+    #[test]
+    fn old_settings_file_without_start_tab_reads_as_recents() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("settings.json"), r#"{"theme":"light"}"#).unwrap();
+        assert_eq!(
+            SettingsState::load(dir.path()).get().start_tab,
+            StartTab::Recents
+        );
+    }
+
+    #[test]
+    fn start_tab_serializes_camel_case() {
+        let s = Settings {
+            start_tab: StartTab::Libraries,
+            ..Settings::default()
+        };
+        assert!(serde_json::to_string(&s)
+            .unwrap()
+            .contains(r#""startTab":"libraries""#));
     }
 
     #[test]
