@@ -1,4 +1,4 @@
-import { Fragment, memo } from "react";
+import { Fragment, memo, useEffect, useRef } from "react";
 import { showDirMenu } from "../../app/contextMenu";
 import { createDir, openSubdir, renameDir } from "../../app/dirOps";
 import { transferTo } from "../../app/fileOps";
@@ -28,6 +28,17 @@ function DirTree({ nodes, total }: Props) {
   const virtual = useCatalog((s) => isSearchRoot(s.root));
   const recursive = useCatalog((s) => s.root?.recursive ?? true);
   const edit = useDirEdit((s) => s.edit);
+  const generation = useCatalog((s) => s.root?.generation);
+
+  // 编辑行不跨会话留存：换根、进搜索会话、编辑的目标目录不在树里了都收起
+  const lastGeneration = useRef(generation);
+  useEffect(() => {
+    const changed = lastGeneration.current !== generation;
+    lastGeneration.current = generation;
+    if (edit === null) return;
+    const dir = edit.kind === "new" ? edit.parent : edit.dir;
+    if (changed || virtual || (dir !== "" && !nodes.some((n) => n.dir === dir))) stopDirEdit();
+  }, [edit, generation, virtual, nodes]);
   const dropAttr = (dir: string) => (virtual ? {} : { "data-drop-dir": dir });
   const select = (dir: string | null) => useListView.getState().setDirFilter(dir);
   // 非递归会话里点子目录是打开那个子目录，不是筛选
@@ -96,7 +107,7 @@ function DirTree({ nodes, total }: Props) {
             <span className="dir-name">{t("tree.all")}</span>
             <span className="dir-count">{total}</span>
           </button>
-          {edit?.kind === "new" && edit.parent === "" && newRow(edit.parent, 0)}
+          {!virtual && edit?.kind === "new" && edit.parent === "" && newRow(edit.parent, 0)}
           {nodes.map((n) =>
             edit?.kind === "rename" && edit.dir === n.dir ? (
               <DirEditRow
@@ -126,7 +137,6 @@ function DirTree({ nodes, total }: Props) {
               </Fragment>
             ),
           )}
-          {edit?.kind === "new" && edit.parent !== "" && !nodes.some((n) => n.dir === edit.parent) && newRow(edit.parent, 0)}
         </div>
       )}
     </section>

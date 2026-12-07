@@ -94,6 +94,13 @@ describe("trashDir", () => {
     expect(toast()?.actions?.[0].label).toBe(t("fs.undo"));
   });
 
+  it("张数未知（null）也确认，用“全部内容”文案；取消则不调用", async () => {
+    vi.mocked(askConfirm).mockResolvedValue(false);
+    await trashDir("a", null);
+    expect(vi.mocked(askConfirm).mock.calls[0][0].body).toBe(t("dir.trash.confirmBodyUnknown", { name: "a" }));
+    expect(fsTrashDir).not.toHaveBeenCalled();
+  });
+
   it("空文件夹不确认", async () => {
     vi.mocked(fsTrashDir).mockResolvedValue({ token: 5, dir: "a" });
     await trashDir("a", 0);

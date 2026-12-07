@@ -64,13 +64,13 @@ export async function renameDir(dir: string, name: string): Promise<FsErrorCode 
   return null;
 }
 
-/** 把 dir 移到废纸篓；里面有图（imageCount > 0）先确认。 */
-export async function trashDir(dir: string, imageCount: number): Promise<void> {
+/** 把 dir 移到废纸篓；里面有图（imageCount > 0）或张数未知（null）先确认。 */
+export async function trashDir(dir: string, imageCount: number | null): Promise<void> {
   const name = lastSegment(dir);
-  if (imageCount > 0) {
+  if (imageCount === null || imageCount > 0) {
     const ok = await askConfirm({
       title: t("dir.trash.confirmTitle"),
-      body: t("dir.trash.confirmBody", { name, n: imageCount }),
+      body: imageCount === null ? t("dir.trash.confirmBodyUnknown", { name }) : t("dir.trash.confirmBody", { name, n: imageCount }),
       confirm: t("dir.trash.confirm"),
     });
     if (!ok) return;

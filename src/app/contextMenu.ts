@@ -226,9 +226,10 @@ export function buildDirMenu(rel: string): MenuNode[] {
   return out;
 }
 
-/** 删除目录：里面的图张数取目录树的合计（含下级），空目录不用确认 */
+/** 删除目录：张数只在递归会话且扫描已完成时可靠（取目录树该节点的合计），否则传 null 一律确认 */
 async function trashDirNode(rel: string): Promise<void> {
-  const { entries } = useCatalog.getState();
+  const { entries, root, scanning } = useCatalog.getState();
+  if (!root?.recursive || scanning) return trashDir(rel, null);
   let n = 0;
   for (const e of entries.values()) if (e.relPath.startsWith(rel + "/")) n++;
   await trashDir(rel, n);

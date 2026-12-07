@@ -382,6 +382,7 @@ export const zhCN = {
   "dir.trashed": "已把文件夹 {name} 移到废纸篓",
   "dir.trash.confirmTitle": "删除文件夹",
   "dir.trash.confirmBody": "把“{name}”连同里面 {n} 张图移到废纸篓？",
+  "dir.trash.confirmBodyUnknown": "把“{name}”和里面的全部内容移到废纸篓？",
   "dir.trash.confirm": "移到废纸篓",
   "dir.guard.library": "这是素材库，请先在设置里移除",
   "dir.guard.containsLibrary": "里面有素材库，请先在设置里移除",

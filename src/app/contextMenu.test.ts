@@ -394,6 +394,26 @@ describe("目录树右键菜单", () => {
     useLibrary.setState({ rootLibs: [], rootInboxRel: null });
   });
 
+  it("“移到废纸篓”：非递归或扫描未完成时张数未知（null），递归且扫完取目录下张数", async () => {
+    const { buildDirMenu } = await import("./contextMenu");
+    const dirOps = await import("./dirOps");
+    const spy = vi.spyOn(dirOps, "trashDir").mockResolvedValue();
+    const entry = (relPath: string) => [relPath, { relPath }] as never;
+    const root = (recursive: boolean) => ({ generation: 1, kind: "folder", path: "/r", name: "r", recursive, focus: null }) as never;
+    const trash = () => (buildDirMenu("a")[2] as Item).run();
+    useCatalog.setState({ root: root(false), scanning: false, entries: new Map([entry("a/x.png")]) });
+    trash();
+    expect(spy).toHaveBeenLastCalledWith("a", null);
+    useCatalog.setState({ root: root(true), scanning: true });
+    trash();
+    expect(spy).toHaveBeenLastCalledWith("a", null);
+    useCatalog.setState({ scanning: false });
+    trash();
+    expect(spy).toHaveBeenLastCalledWith("a", 1);
+    spy.mockRestore();
+    useCatalog.setState({ scanning: false, entries: new Map() });
+  });
+
   it("“新建子文件夹”以该目录为父开始新建", async () => {
     const { buildDirMenu } = await import("./contextMenu");
     const { useDirEdit } = await import("../stores/dirEdit");

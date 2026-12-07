@@ -384,6 +384,7 @@ export const en: Record<MessageKey, string> = {
   "dir.trashed": "Moved folder {name} to the Trash",
   "dir.trash.confirmTitle": "Delete folder",
   "dir.trash.confirmBody": "Move “{name}” and the {n} images in it to the Trash?",
+  "dir.trash.confirmBodyUnknown": "Move “{name}” and everything in it to the Trash?",
   "dir.trash.confirm": "Move to Trash",
   "dir.guard.library": "This is a library. Remove it in Settings first",
   "dir.guard.containsLibrary": "It contains a library. Remove it in Settings first",

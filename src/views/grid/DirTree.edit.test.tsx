@@ -92,6 +92,35 @@ describe("DirTree 原地编辑", () => {
     expect(useListView.getState().dirFilter).toBeNull();
   });
 
+  it("编辑中换根（generation 变）收起编辑行", () => {
+    useDirEdit.setState({ edit: { kind: "new", parent: "" } });
+    const { container } = render(<DirTree nodes={nodes} total={3} />);
+    expect(container.querySelector(".dir-edit")).not.toBeNull();
+    act(() => useCatalog.setState({ root: { generation: 2, kind: "folder", path: "/r2", name: "r2", recursive: true, focus: null } }));
+    expect(useDirEdit.getState().edit).toBeNull();
+    expect(container.querySelector(".dir-edit")).toBeNull();
+  });
+
+  it("编辑中进搜索会话收起编辑行，不会对虚拟根建目录", () => {
+    useDirEdit.setState({ edit: { kind: "new", parent: "" } });
+    const { container } = render(<DirTree nodes={nodes} total={3} />);
+    act(() => useCatalog.setState({ root: { generation: 1, kind: "search", path: "", name: "s", recursive: true, focus: null } }));
+    expect(container.querySelector(".dir-edit")).toBeNull();
+    expect(useDirEdit.getState().edit).toBeNull();
+    expect(createDir).not.toHaveBeenCalled();
+  });
+
+  it("编辑的目标目录从树里消失时收起（new 的父目录、rename 的目录）", () => {
+    useDirEdit.setState({ edit: { kind: "new", parent: "a" } });
+    const { rerender } = render(<DirTree nodes={nodes} total={3} />);
+    expect(useDirEdit.getState().edit).not.toBeNull();
+    rerender(<DirTree nodes={nodes.filter((n) => n.dir !== "a")} total={3} />);
+    expect(useDirEdit.getState().edit).toBeNull();
+    useDirEdit.setState({ edit: { kind: "rename", dir: "c" } });
+    rerender(<DirTree nodes={nodes.filter((n) => n.dir !== "c")} total={3} />);
+    expect(useDirEdit.getState().edit).toBeNull();
+  });
+
   it("Mod+Shift+N 有选中图时也只新建空文件夹", () => {
     const off = registerCommands(fileCommands(false));
     try {
