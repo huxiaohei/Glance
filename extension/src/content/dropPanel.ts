@@ -37,12 +37,16 @@ export function installDropPanel(
   root: ShadowRoot | (() => ShadowRoot),
   deps: PanelDeps,
   onDrop: (src: string, t: Target) => void,
-  opts: { allowUntrusted?: boolean; legacy?: () => () => void } = {},
+  opts: { allowUntrusted?: boolean; legacy?: () => (() => void) & { show(src: string): void } } = {},
 ): () => void {
   let panel: HTMLElement | null = null;
   let seq = 0;
   let treeSeq = 0;
-  let stopLegacy: (() => void) | null = null;
+  let legacyZone: (((() => void) & { show(src: string): void })) | null = null;
+  const stopLegacy = () => {
+    legacyZone?.();
+    legacyZone = null;
+  };
   let timers: { tab?: ReturnType<typeof setTimeout>; expand?: ReturnType<typeof setTimeout>; scroll?: ReturnType<typeof setInterval> } = {};
   let hoverKey: string | null = null;
 
@@ -301,9 +305,14 @@ export function installDropPanel(
       const s = await deps.state();
       if (my !== seq || !s.hello) return;
       if (!hasPanel(s.hello)) {
-        if (opts.legacy && !stopLegacy) stopLegacy = opts.legacy();
+        // 旧版 Glance：旧投放区，第一次拖动也立刻显示
+        if (opts.legacy) {
+          legacyZone ??= opts.legacy();
+          legacyZone.show(from);
+        }
         return;
       }
+      stopLegacy(); // 期间 Glance 升级到了协议 2：不能两个同时出现
       const lib = defaultLib(s.hello, s.recent);
       if (lib === null) return;
       panel?.remove();
@@ -351,7 +360,6 @@ export function installDropPanel(
     doc.removeEventListener("drop", hide);
     doc.removeEventListener("dragleave", onLeave, true);
     doc.removeEventListener("keydown", onKey, true);
-    stopLegacy?.();
-    stopLegacy = null;
+    stopLegacy();
   };
 }

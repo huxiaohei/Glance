@@ -39,7 +39,9 @@ let recent: Target[];
 let treeFn: ReturnType<typeof vi.fn<(lib: string) => Promise<TreeList | null>>>;
 let pickFn: ReturnType<typeof vi.fn<(h: Hello, lib: string) => Promise<Target | null>>>;
 let enabled: boolean;
-let legacy: ReturnType<typeof vi.fn<() => () => void>>;
+let legacy: ReturnType<typeof vi.fn<() => (() => void) & { show(src: string): void }>>;
+let legacyShow: ReturnType<typeof vi.fn<(s: string) => void>>;
+let legacyOff: ReturnType<typeof vi.fn<() => void>>;
 
 const q = (s: string) => root.querySelector(s) as HTMLElement | null;
 const qa = (s: string) => Array.from(root.querySelectorAll(s)) as HTMLElement[];
@@ -67,7 +69,9 @@ beforeEach(() => {
   h = hello();
   recent = [];
   enabled = true;
-  legacy = vi.fn<() => () => void>(() => () => undefined);
+  legacyShow = vi.fn<(s: string) => void>();
+  legacyOff = vi.fn<() => void>();
+  legacy = vi.fn(() => Object.assign(() => legacyOff(), { show: (src: string) => legacyShow(src) }));
   treeFn = vi.fn<(lib: string) => Promise<TreeList | null>>(async (lib: string) => trees[lib] ?? null);
   pickFn = vi.fn<(h: Hello, lib: string) => Promise<Target | null>>(async () => null);
   deps = {
@@ -247,9 +251,29 @@ describe("installDropPanel", () => {
     h = hello({ v: 1 });
     await startDrag();
     expect(legacy).toHaveBeenCalledTimes(1);
+    expect(legacyShow).toHaveBeenCalledWith("https://x.test/a.png"); // 第一次拖动就显示
     expect(q(".drop-panel")).toBeNull();
     await startDrag();
     expect(legacy).toHaveBeenCalledTimes(1);
+    expect(legacyShow).toHaveBeenCalledTimes(2);
+  });
+
+  it("legacy zone does not show once the setting is turned off", async () => {
+    h = hello({ v: 1 });
+    await startDrag();
+    expect(legacyShow).toHaveBeenCalledTimes(1);
+    enabled = false;
+    await startDrag();
+    expect(legacyShow).toHaveBeenCalledTimes(1);
+  });
+
+  it("upgrading to protocol 2 stops the legacy zone", async () => {
+    h = hello({ v: 1 });
+    await startDrag();
+    h = hello({ v: 2 });
+    await startDrag();
+    expect(legacyOff).toHaveBeenCalledTimes(1);
+    expect(q(".drop-panel")).not.toBeNull();
   });
 
   it("disabled setting shows nothing", async () => {

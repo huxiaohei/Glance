@@ -33,8 +33,8 @@ export function installDropZone(
   onDrop: (src: string, t: Target) => void,
   label: Labeler = (t) => (t.lib === null ? "Inbox" : `${t.lib}${t.rel ? " / " + t.rel : ""}`),
   /** 只给测试：jsdom 里派发的事件都不可信。正式代码不传。 */
-  opts: { allowUntrusted?: boolean } = {},
-): () => void {
+  opts: { allowUntrusted?: boolean; manual?: boolean } = {},
+): (() => void) & { show(src: string): void } {
   let zone: HTMLElement | null = null;
   let seq = 0;
 
@@ -94,12 +94,13 @@ export function installDropZone(
     if (e.key === "Escape" && zone) hide();
   };
 
-  doc.addEventListener("dragstart", onStart, true);
+  // manual：不自己听 dragstart，由调用方（拖图面板）在判断完后用 show 手动显示
+  if (!opts.manual) doc.addEventListener("dragstart", onStart, true);
   doc.addEventListener("dragend", hide, true);
   doc.addEventListener("drop", hide); // 拖动源被页面移除时收不到 dragend
   doc.addEventListener("dragleave", onLeave, true);
   doc.addEventListener("keydown", onKey, true);
-  return () => {
+  const off = () => {
     hide();
     doc.removeEventListener("dragstart", onStart, true);
     doc.removeEventListener("dragend", hide, true);
@@ -107,4 +108,5 @@ export function installDropZone(
     doc.removeEventListener("dragleave", onLeave, true);
     doc.removeEventListener("keydown", onKey, true);
   };
+  return Object.assign(off, { show: (src: string) => void show(src) });
 }

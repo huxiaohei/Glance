@@ -241,6 +241,7 @@ if (claimInstance(globalThis, undefined, isTop ? document : undefined)) {
             },
             collect,
             label,
+            { manual: true }, // 显示时机由拖图面板决定（含设置开关与协议判断）
           ),
       },
     );
