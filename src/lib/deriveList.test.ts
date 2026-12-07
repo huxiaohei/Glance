@@ -78,6 +78,14 @@ describe("dirTree", () => {
   });
 });
 
+describe("dirTree 空目录", () => {
+  it("dirTree 合并报来的空目录及其祖先，张数为 0", () => {
+    const nodes = dirTree([e(1, "a/p.png")], ["a/empty", "z/y"]);
+    expect(nodes.map((n) => [n.dir, n.total])).toEqual([["a", 1], ["a/empty", 0], ["z", 0], ["z/y", 0]]);
+    expect(nodes.find((n) => n.dir === "a/empty")).toMatchObject({ name: "empty", depth: 1, count: 0 });
+  });
+});
+
 describe("comparePaths", () => {
   it("逐段比较：父目录在前、子目录紧随，根最先", () => {
     expect(["蜀国/五虎", "蜀国 2", "蜀国", ""].sort(comparePaths)).toEqual(["", "蜀国", "蜀国/五虎", "蜀国 2"]);

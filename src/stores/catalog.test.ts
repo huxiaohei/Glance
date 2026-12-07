@@ -417,3 +417,50 @@ describe("catalog store", () => {
     });
   });
 });
+
+describe("目录集合", () => {
+  it("dirs 与 dirsChanged 更新目录集合并递增 dirsVersion", () => {
+    const s = useCatalog.getState();
+    s.begin(root(2));
+    const v0 = useCatalog.getState().dirsVersion;
+    s.apply({ type: "dirs", generation: 2, dirs: ["a", "b"] });
+    expect([...useCatalog.getState().dirs].sort()).toEqual(["a", "b"]);
+    expect(useCatalog.getState().dirsVersion).toBe(v0 + 1);
+    s.apply({ type: "dirsChanged", generation: 2, added: ["c"], removed: ["a"] });
+    expect([...useCatalog.getState().dirs].sort()).toEqual(["b", "c"]);
+    expect(useCatalog.getState().dirsVersion).toBe(v0 + 2);
+  });
+
+  it("keep_refresh_drops_dirs_not_reported_again", () => {
+    const s = useCatalog.getState();
+    s.begin(root(2));
+    s.apply({ type: "dirs", generation: 2, dirs: ["a", "b"] });
+    s.apply({ type: "done", generation: 2, total: 0 });
+    s.begin(root(3), { keep: true });
+    s.apply({ type: "dirs", generation: 3, dirs: ["a"] });
+    expect([...useCatalog.getState().dirs].sort()).toEqual(["a", "b"]);
+    s.apply({ type: "done", generation: 3, total: 0 });
+    expect([...useCatalog.getState().dirs]).toEqual(["a"]);
+  });
+
+  it("generation 不符的目录事件丢弃", () => {
+    const s = useCatalog.getState();
+    s.begin(root(2));
+    s.apply({ type: "dirs", generation: 1, dirs: ["x"] });
+    s.apply({ type: "dirsChanged", generation: 1, added: ["y"], removed: [] });
+    expect(useCatalog.getState().dirs.size).toBe(0);
+  });
+
+  it("addDirs 乐观加入且与随后的事件幂等；begin 非 keep 清空", () => {
+    const s = useCatalog.getState();
+    s.begin(root(2));
+    s.addDirs(["n"]);
+    const v = useCatalog.getState().dirsVersion;
+    s.addDirs(["n"]);
+    expect(useCatalog.getState().dirsVersion).toBe(v);
+    s.apply({ type: "dirsChanged", generation: 2, added: ["n"], removed: [] });
+    expect(useCatalog.getState().dirsVersion).toBe(v);
+    s.begin(root(3));
+    expect(useCatalog.getState().dirs.size).toBe(0);
+  });
+});

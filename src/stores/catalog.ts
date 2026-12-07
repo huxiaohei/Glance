@@ -12,6 +12,12 @@ export interface CatalogState {
   rootGone: boolean;                    // 根目录已被移走或删除；begin、reset 时清除
   version: number;                      // 每次 entries 变化加一（含尺寸补全），供格子占位比例用
   listVersion: number;                  // 仅在条目集合变化（begin/reset/非空批次/删除/改名）时加一，供列表与目录树派生缓存用
+  /** 后端报来的目录（相对根、`/` 连接，含空文件夹）；目录树与图片条目合并显示。 */
+  dirs: ReadonlySet<string>;
+  /** 目录集合每变一次加一；begin 非 keep 与 reset 清空并加一。 */
+  dirsVersion: number;
+  /** 本地乐观加入目录（新建文件夹后立即显示），与随后到达的事件幂等。 */
+  addDirs(rels: string[]): void;
   /** 本次打开是从最近目录恢复的（root.focus 是上次看到的图片）：网格只选中并定位，不进入单张视图。 */
   restored: boolean;
   /** 拍摄时间已读完（后端发来 finished 的进度）；刷新（begin keep）时保持，换目录与 reset 时复位。 */
@@ -41,6 +47,8 @@ export function changedIds(entries: ReadonlyMap<FileId, ImageEntry>, batch: Wire
 // keep 模式下尚未被新一轮扫描确认的 id；只在 begin/apply/reset 里读写，不进入状态。
 // 因此可以就地修改而不产生新状态（全部未变的批次只从这里确认 id，不让订阅者重算）
 let stale = new Set<FileId>();
+// 同上，针对目录：keep 模式下尚未被新一轮扫描的 dirs 事件确认的目录
+let staleDirs = new Set<string>();
 
 export const useCatalog = create<CatalogState>((set) => ({
   root: null,
@@ -50,9 +58,20 @@ export const useCatalog = create<CatalogState>((set) => ({
   rootGone: false,
   version: 0,
   listVersion: 0,
+  dirs: new Set(),
+  dirsVersion: 0,
   restored: false,
   metaReady: false,
   metaProgress: null,
+
+  addDirs: (rels) =>
+    set((s) => {
+      const fresh = rels.filter((r) => r !== "" && !s.dirs.has(r));
+      if (fresh.length === 0) return s;
+      const dirs = new Set(s.dirs);
+      for (const r of fresh) dirs.add(r);
+      return { dirs, dirsVersion: s.dirsVersion + 1 };
+    }),
 
   begin: (root, opts) => {
     // 标注与素材库归属跟着目录会话的代号走
@@ -63,6 +82,7 @@ export const useCatalog = create<CatalogState>((set) => ({
         const entries = opts.entries ?? s.entries;
         const metaReady = opts.metaReady ?? s.metaReady;
         stale = new Set(entries.keys());
+        staleDirs = new Set(s.dirs);
         // 读取未完时进度从头开始，免得旧数字先显示再倒退；已读完则两者都保留
         return {
           root, scanning: true, watchFailed: false, rootGone: false, restored: false, version: s.version + 1,
@@ -72,8 +92,11 @@ export const useCatalog = create<CatalogState>((set) => ({
         };
       }
       stale = new Set();
+      staleDirs = new Set();
       return {
         root,
+        dirs: new Set(),
+        dirsVersion: s.dirsVersion + 1,
         entries: new Map(),
         scanning: true,
         watchFailed: false,
@@ -115,10 +138,45 @@ export const useCatalog = create<CatalogState>((set) => ({
         case "done": {
           const gone = [...stale].filter((id) => s.entries.has(id));
           stale = new Set();
-          if (gone.length === 0) return { scanning: false };
+          const goneDirs = [...staleDirs].filter((d) => s.dirs.has(d));
+          staleDirs = new Set();
+          const dirPart: Partial<CatalogState> = {};
+          if (goneDirs.length > 0) {
+            const dirs = new Set(s.dirs);
+            for (const d of goneDirs) dirs.delete(d);
+            dirPart.dirs = dirs;
+            dirPart.dirsVersion = s.dirsVersion + 1;
+          }
+          if (gone.length === 0) return { scanning: false, ...dirPart };
           const entries = new Map(s.entries);
           for (const id of gone) entries.delete(id);
-          return { scanning: false, entries, version: s.version + 1, listVersion: s.listVersion + 1 };
+          return { scanning: false, ...dirPart, entries, version: s.version + 1, listVersion: s.listVersion + 1 };
+        }
+        case "dirs": {
+          let dirs: Set<string> | null = null;
+          for (const d of e.dirs) {
+            staleDirs.delete(d);
+            if (d === "" || s.dirs.has(d)) continue;
+            dirs ??= new Set(s.dirs);
+            dirs.add(d);
+          }
+          return dirs ? { dirs, dirsVersion: s.dirsVersion + 1 } : s;
+        }
+        case "dirsChanged": {
+          let dirs: Set<string> | null = null;
+          for (const d of e.removed) {
+            staleDirs.delete(d);
+            if (!(dirs ?? s.dirs).has(d)) continue;
+            dirs ??= new Set(s.dirs);
+            dirs.delete(d);
+          }
+          for (const d of e.added) {
+            staleDirs.delete(d);
+            if (d === "" || (dirs ?? s.dirs).has(d)) continue;
+            dirs ??= new Set(s.dirs);
+            dirs.add(d);
+          }
+          return dirs ? { dirs, dirsVersion: s.dirsVersion + 1 } : s;
         }
         case "dims": {
           let entries: Map<FileId, ImageEntry> | null = null;
@@ -179,8 +237,11 @@ export const useCatalog = create<CatalogState>((set) => ({
   reset: () =>
     set((s) => {
       stale = new Set();
+      staleDirs = new Set();
       return {
         root: null,
+        dirs: new Set(),
+        dirsVersion: s.dirsVersion + 1,
         entries: new Map(),
         scanning: false,
         watchFailed: false,

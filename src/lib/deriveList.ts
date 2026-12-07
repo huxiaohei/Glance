@@ -165,9 +165,17 @@ export function deriveList(entries: Iterable<ImageEntry>, opts: ListOptions): Im
 
 export interface DirNode { dir: string; name: string; depth: number; count: number; total: number }
 
-/** 所有含图片的目录及其祖先，按路径自然排序（深度优先）；不含根。count 为直属张数，total 含下级。 */
-export function dirTree(entries: Iterable<ImageEntry>): DirNode[] {
+/** 所有含图片的目录及其祖先，加上后端报来的目录（含空文件夹）及其祖先，按路径自然排序（深度优先）；不含根。count 为直属张数，total 含下级。 */
+export function dirTree(entries: Iterable<ImageEntry>, dirs: Iterable<string> = []): DirNode[] {
   const nodes = new Map<string, DirNode>();
+  for (const d of dirs) {
+    if (d === "") continue;
+    const parts = d.split("/");
+    for (let i = 0; i < parts.length; i++) {
+      const dir = parts.slice(0, i + 1).join("/");
+      if (!nodes.has(dir)) nodes.set(dir, { dir, name: parts[i], depth: i, count: 0, total: 0 });
+    }
+  }
   for (const e of entries) {
     if (e.dir === "") continue;
     const parts = e.dir.split("/");

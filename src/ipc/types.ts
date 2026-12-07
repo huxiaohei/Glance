@@ -35,6 +35,8 @@ export type CatalogEvent =
   | { type: "metaProgress"; generation: number; done: number; total: number; finished: boolean }
   | { type: "removed"; generation: number; ids: FileId[] }
   | { type: "renamed"; generation: number; items: { id: FileId; relPath: string }[] }
+  | { type: "dirs"; generation: number; dirs: string[] }
+  | { type: "dirsChanged"; generation: number; added: string[]; removed: string[] }
   | { type: "watchFailed"; generation: number }
   | { type: "rootGone"; generation: number };
 

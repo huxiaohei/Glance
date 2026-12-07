@@ -70,6 +70,8 @@ export default function GridView({ hidden = false }: { hidden?: boolean }) {
   const scanning = useCatalog((s) => s.scanning);
   const rootGone = useCatalog((s) => s.rootGone);
   const listVersion = useCatalog((s) => s.listVersion);
+  const dirs = useCatalog((s) => s.dirs);
+  const dirsVersion = useCatalog((s) => s.dirsVersion);
   const includeSubdirs = useListView((s) => s.includeSubdirs);
   const dirFilter = useListView((s) => s.dirFilter);
   const cell = useListView((s) => s.cell);
@@ -80,7 +82,7 @@ export default function GridView({ hidden = false }: { hidden?: boolean }) {
 
   // 目录树按 catalog.listVersion 缓存；滚动、缩略图事件和尺寸补全不会触发重算
   const list = useImageList();
-  const tree = useMemo(() => dirTree(entries.values()), [listVersion]);
+  const tree = useMemo(() => dirTree(entries.values(), dirs), [listVersion, dirsVersion]);
 
   const [scroller, setScroller] = useState<HTMLDivElement | null>(null);
   const [size, setSize] = useState({ width: 0, height: 0 });

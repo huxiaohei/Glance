@@ -61,7 +61,7 @@ function DirTree({ nodes, total }: Props) {
               onContextMenu={onMenu(n.dir)}
             >
               <span className="dir-name">{n.name}</span>
-              <span className="dir-count">{n.total}</span>
+              <span className={n.total === 0 ? "dir-count dir-count-zero" : "dir-count"}>{n.total}</span>
             </button>
           ))}
         </div>
