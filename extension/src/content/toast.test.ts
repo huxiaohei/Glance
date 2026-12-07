@@ -66,5 +66,6 @@ describe("showToast", () => {
     expect(img.hidden).toBe(false);
     img.dispatchEvent(new Event("error"));
     expect(img.hidden).toBe(true);
+    expect(root.querySelector(".toast")!.classList.contains("has-thumb")).toBe(false);
   });
 });

@@ -38,6 +38,7 @@ export function showToast(
     img.alt = "";
     img.addEventListener("error", () => {
       img.hidden = true;
+      el.classList.remove("has-thumb");
     });
     img.src = extra.thumb;
     el.classList.add("has-thumb");
