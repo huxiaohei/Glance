@@ -124,7 +124,10 @@ export function buildImageMenu(ctx: MenuCtx): MenuNode[] {
     // 查找相似图：只对一张图
     ctx.view === "grid" || ctx.view === "single" ? commandItem("search.similar", single) : [],
     ctx.readOnly || compare || ctx.view === "edit" ? [] : [
-      { kind: "item", label: t("menu.newDirWith", { n: ctx.count }), enabled: true, run: () => void transferToNewChild("move") },
+      // 搜索会话的根是虚拟的，没有“当前目录”可在其下新建文件夹
+      ...(isSearchRoot(useCatalog.getState().root) ? [] : [
+        { kind: "item" as const, label: t("menu.newDirWith", { n: ctx.count }), enabled: true, run: () => void transferToNewChild("move") },
+      ]),
       ...commandItem("file.rename", single),
       transferSubmenu("move", ctx.recent),
       transferSubmenu("copy", ctx.recent),

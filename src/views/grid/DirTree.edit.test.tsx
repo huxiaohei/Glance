@@ -92,6 +92,39 @@ describe("DirTree 原地编辑", () => {
     expect(useListView.getState().dirFilter).toBeNull();
   });
 
+  it("非递归会话里子目录行不显示张数（只读了第一层，0 会被误读为空），“全部”照常显示", () => {
+    setRoot(false);
+    const { container } = render(<DirTree nodes={nodes} total={3} />);
+    expect(container.querySelector(".dir-item[title='a'] .dir-count")).toBeNull();
+    expect(container.querySelector(".dir-item[title='c'] .dir-count")).toBeNull();
+    expect(container.querySelector(".dir-item:not([title]) .dir-count")?.textContent).toBe("3");
+  });
+
+  it("新建文件夹成功后把选中的新行滚到可见", async () => {
+    const spy = vi.fn();
+    const orig = HTMLElement.prototype.scrollIntoView;
+    HTMLElement.prototype.scrollIntoView = spy;
+    try {
+      vi.mocked(createDir).mockImplementationOnce(async () => {
+        useListView.setState({ dirFilter: `c/${t("dir.new.default")}` });
+        return null;
+      });
+      useListView.setState({ dirFilter: "c" });
+      const { container, getByLabelText, rerender } = render(<DirTree nodes={nodes} total={3} />);
+      fireEvent.click(getByLabelText(t("tree.newDir")));
+      const input = container.querySelector(".dir-edit input") as HTMLInputElement;
+      await act(async () => { fireEvent.keyDown(input, { key: "Enter" }); });
+      expect(spy).not.toHaveBeenCalled(); // 新行还没进树
+      rerender(<DirTree nodes={[...nodes, { dir: `c/${t("dir.new.default")}`, name: t("dir.new.default"), depth: 1, count: 0, total: 0 }]} total={3} />);
+      expect(spy).toHaveBeenCalledTimes(1);
+      expect(spy.mock.contexts[0]).toBe(container.querySelector(`.dir-item[title='c/${t("dir.new.default")}']`));
+      rerender(<DirTree nodes={[...nodes, { dir: `c/${t("dir.new.default")}`, name: t("dir.new.default"), depth: 1, count: 0, total: 0 }]} total={4} />);
+      expect(spy).toHaveBeenCalledTimes(1); // 只滚一次
+    } finally {
+      HTMLElement.prototype.scrollIntoView = orig;
+    }
+  });
+
   it("编辑中换根（generation 变）收起编辑行", () => {
     useDirEdit.setState({ edit: { kind: "new", parent: "" } });
     const { container } = render(<DirTree nodes={nodes} total={3} />);

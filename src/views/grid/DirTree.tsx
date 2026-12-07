@@ -40,6 +40,19 @@ function DirTree({ nodes, total }: Props) {
     const dir = edit.kind === "new" ? edit.parent : edit.dir;
     if (changed || virtual || (dir !== "" && !nodes.some((n) => n.dir === dir))) stopDirEdit();
   }, [edit, generation, virtual, nodes]);
+  // 新建文件夹成功后把选中的新行滚到可见：新行要等目录事件或乐观加入后才进树，进树那一次滚一下
+  const listRef = useRef<HTMLDivElement>(null);
+  const revealNew = useRef<string | null>(null); // 待滚到的新目录（提交前按后端同样的规则拼出）
+  useEffect(() => {
+    const want = revealNew.current;
+    if (want === null || filter !== want) return;
+    const row = [...(listRef.current?.querySelectorAll<HTMLElement>(".dir-item-active") ?? [])].find((el) => el.title === want);
+    if (!row) return;
+    revealNew.current = null;
+    row.scrollIntoView?.({ block: "nearest" });
+  }, [filter, nodes]);
+  // 非递归会话只读了根的第一层：子目录的张数不可知，显示 0 会被误读为空，一律不显示
+  const showCounts = virtual || recursive;
   const dropAttr = (dir: string) => (virtual ? {} : { "data-drop-dir": dir });
   const select = (dir: string | null) => useListView.getState().setDirFilter(dir);
   // 非递归会话里点子目录是打开那个子目录，不是筛选
@@ -52,8 +65,10 @@ function DirTree({ nodes, total }: Props) {
       stopDirEdit();
       return null;
     }
+    revealNew.current = parent === "" ? name : `${parent}/${name}`;
     const code = await createDir(parent, name);
     if (code === null) stopDirEdit();
+    else revealNew.current = null;
     return code;
   };
   const commitRename = (dir: string, oldName: string) => async (name: string): Promise<FsErrorCode | null> => {
@@ -97,7 +112,7 @@ function DirTree({ nodes, total }: Props) {
         )}
       </div>
       {!collapsed && (
-        <div className="dir-tree-list">
+        <div className="dir-tree-list" ref={listRef}>
           <button
             type="button"
             className={itemClass(filter === null, dropTarget === "")}
@@ -132,7 +147,7 @@ function DirTree({ nodes, total }: Props) {
                   onContextMenu={onMenu(n.dir)}
                 >
                   <span className="dir-name">{n.name}</span>
-                  <span className={n.total === 0 ? "dir-count dir-count-zero" : "dir-count"}>{n.total}</span>
+                  {showCounts && <span className={n.total === 0 ? "dir-count dir-count-zero" : "dir-count"}>{n.total}</span>}
                 </button>
                 {edit?.kind === "new" && edit.parent === n.dir && newRow(n.dir, n.depth + 1)}
               </Fragment>

@@ -53,29 +53,39 @@ export async function createDir(parent: string, name: string): Promise<FsErrorCo
 
 /** 把 dir 改名为 name。成功返回 null；筛选在它之内时跟着换前缀。 */
 export async function renameDir(dir: string, name: string): Promise<FsErrorCode | null> {
+  // 改名的事件常先于应答到达、已让筛选跟过去：按调用前的筛选换前缀
+  const before = useListView.getState().dirFilter;
   const r = await run(t("dir.busy.rename"), () => fsRenameDir(dir, name));
   if (r === null) return "other";
   if ("err" in r) return r.err;
-  const { dirFilter, setDirFilter } = useListView.getState();
-  if (dirFilter !== null && (dirFilter === dir || dirFilter.startsWith(dir + "/"))) {
-    setDirFilter(r.ok.dir + dirFilter.slice(dir.length));
+  // 应答先到时本地先换名，免得在事件到达前筛选指向“不存在”的目录被清掉
+  useCatalog.getState().renameDirs(dir, r.ok.dir);
+  if (before !== null && (before === dir || before.startsWith(dir + "/"))) {
+    useListView.getState().setDirFilter(r.ok.dir + before.slice(dir.length));
   }
   toastWithUndo(t("dir.renamed", { name: lastSegment(r.ok.dir) }), r.ok.token);
   return null;
 }
 
-/** 把 dir 移到废纸篓；里面有图（imageCount > 0）或张数未知（null）先确认。 */
+/**
+ * 把 dir 移到废纸篓；里面有图（imageCount > 0）或张数未知（null）先确认。
+ * 没有图片（0）时不确认，但请后端核对确实是空的（系统生成的 .DS_Store 等不算）；
+ * 里面其实有别的文件（notEmpty）时按“全部内容”确认，确认后不带核对再删。
+ */
 export async function trashDir(dir: string, imageCount: number | null): Promise<void> {
   const name = lastSegment(dir);
-  if (imageCount === null || imageCount > 0) {
-    const ok = await askConfirm({
+  const confirm = (n: number | null) =>
+    askConfirm({
       title: t("dir.trash.confirmTitle"),
-      body: imageCount === null ? t("dir.trash.confirmBodyUnknown", { name }) : t("dir.trash.confirmBody", { name, n: imageCount }),
+      body: n === null ? t("dir.trash.confirmBodyUnknown", { name }) : t("dir.trash.confirmBody", { name, n }),
       confirm: t("dir.trash.confirm"),
     });
-    if (!ok) return;
+  if (imageCount !== 0 && !(await confirm(imageCount))) return;
+  let r = await run(t("fs.busy.trash"), () => fsTrashDir(dir, imageCount === 0));
+  if (r !== null && "err" in r && r.err === "notEmpty") {
+    if (!(await confirm(null))) return;
+    r = await run(t("fs.busy.trash"), () => fsTrashDir(dir, false));
   }
-  const r = await run(t("fs.busy.trash"), () => fsTrashDir(dir));
   if (r === null) return;
   if ("err" in r) {
     showToast({ text: dirErrorText(r.err, dir) });

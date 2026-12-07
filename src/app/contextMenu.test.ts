@@ -110,6 +110,14 @@ describe("buildImageMenu", () => {
     expect(labels(sub.children)).toEqual([T("menu.pickDir")]);
   });
 
+  it("搜索会话里图片菜单没有“用选中的 N 张新建文件夹…”", () => {
+    useCatalog.setState({ root: { generation: 9, kind: "search", path: "", name: "搜索", recursive: true, focus: null } });
+    const m = buildImageMenu({ view: "grid", count: 2, recent: [] });
+    expect(find(m, t("menu.newDirWith", { n: 2 }))).toBeUndefined();
+    expect(find(m, T("menu.moveTo"))).toBeDefined();
+    useCatalog.setState({ root: null });
+  });
+
   it("移动到的子菜单：最近目标在前，随后是选择目录；没有最近目标时不出现多余的分隔线", () => {
     const withRecent = find(buildImageMenu({ view: "grid", count: 1, recent: ["/a/pics", "/b/misc"] }), T("menu.moveTo")) as Sub;
     expect(labels(withRecent.children)).toEqual(["pics", "misc", "-", T("menu.pickDir")]);

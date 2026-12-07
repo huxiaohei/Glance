@@ -18,6 +18,8 @@ export interface CatalogState {
   dirsVersion: number;
   /** 本地乐观加入目录（新建文件夹后立即显示），与随后到达的事件幂等。 */
   addDirs(rels: string[]): void;
+  /** 本地乐观把目录 from（连同下级）换名为 to（改名文件夹的应答先于事件到达时用），与随后到达的事件幂等。 */
+  renameDirs(from: string, to: string): void;
   /** 本次打开是从最近目录恢复的（root.focus 是上次看到的图片）：网格只选中并定位，不进入单张视图。 */
   restored: boolean;
   /** 拍摄时间已读完（后端发来 finished 的进度）；刷新（begin keep）时保持，换目录与 reset 时复位。 */
@@ -71,6 +73,20 @@ export const useCatalog = create<CatalogState>((set) => ({
       const dirs = new Set(s.dirs);
       for (const r of fresh) dirs.add(r);
       return { dirs, dirsVersion: s.dirsVersion + 1 };
+    }),
+
+  renameDirs: (from, to) =>
+    set((s) => {
+      if (from === "" || from === to) return s;
+      const prefix = from + "/";
+      let dirs: Set<string> | null = null;
+      for (const d of s.dirs) {
+        if (d !== from && !d.startsWith(prefix)) continue;
+        dirs ??= new Set(s.dirs);
+        dirs.delete(d);
+        dirs.add(to + d.slice(from.length));
+      }
+      return dirs ? { dirs, dirsVersion: s.dirsVersion + 1 } : s;
     }),
 
   begin: (root, opts) => {

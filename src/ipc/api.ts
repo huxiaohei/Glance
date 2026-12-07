@@ -149,8 +149,9 @@ export function fsRenameDir(dir: string, name: string): Promise<DirOpOk> {
   return invoke<DirOpOk>("fs_rename_dir", { dir, name });
 }
 
-export function fsTrashDir(dir: string): Promise<DirOpOk> {
-  return invoke<DirOpOk>("fs_trash_dir", { dir });
+/** expectEmpty：前端以为是空文件夹（没有图片）而没有确认；里面其实有别的东西时后端不删、回 notEmpty。 */
+export function fsTrashDir(dir: string, expectEmpty: boolean): Promise<DirOpOk> {
+  return invoke<DirOpOk>("fs_trash_dir", { dir, expectEmpty });
 }
 
 export function fsOpenSubdir(dir: string): Promise<void> {

@@ -35,10 +35,40 @@ function hasEntriesUnder(entries: ReadonlyMap<FileId, ImageEntry>, dir: string):
   return false;
 }
 
-// 目录树选中的目录被删除或改名（它和它的下级都没有条目了）时回到“全部图片”；根目录（""）不受影响
+const within = (d: string, dir: string) => d === dir || d.startsWith(dir + "/");
+const parentOf = (d: string) => (d.includes("/") ? d.slice(0, d.lastIndexOf("/")) : "");
+/** 列表里不在其他项之下的那些（一次改名或删除报的是整棵子树，取最上面一层）。 */
+const tops = (list: string[]) => list.filter((d) => !list.some((o) => o !== d && within(d, o)));
+
+/**
+ * 目录集合的一次变化之后，筛选 dir 该变成什么：不受影响返回 undefined；
+ * 它（或其上级）被删掉、同时恰有一个同级的新目录出现（改名）时换前缀；否则（删除、撤销新建、移到别处）为 null。
+ */
+export function followDirFilter(dir: string, removed: string[], added: string[]): string | null | undefined {
+  const gone = tops(removed);
+  const hit = gone.find((r) => within(dir, r));
+  if (hit === undefined) return undefined;
+  const fresh = tops(added);
+  if (gone.length === 1 && fresh.length === 1 && parentOf(fresh[0]) === parentOf(hit)) {
+    return fresh[0] + dir.slice(hit.length);
+  }
+  return null;
+}
+
+// 目录树选中的目录被删除或改名时：改名跟着换前缀，删除回到“全部图片”；根目录（""）不受影响。
+// 只在后端报的目录里没有它、它下面也没有图片时才算不在（空文件夹被选中时其他图片的变化不影响它）。
 useCatalog.subscribe((state, prev) => {
-  if (state.listVersion === prev.listVersion) return;
-  const dir = useListView.getState().dirFilter;
-  if (dir === null || dir === "" || hasEntriesUnder(state.entries, dir)) return;
-  useListView.getState().setDirFilter(null);
+  const dirsChanged = state.dirsVersion !== prev.dirsVersion;
+  if (state.listVersion === prev.listVersion && !dirsChanged) return;
+  const lv = useListView.getState();
+  let dir = lv.dirFilter;
+  if (dir === null || dir === "") return;
+  if (dirsChanged && state.root?.generation === prev.root?.generation) {
+    const removed = [...prev.dirs].filter((d) => !state.dirs.has(d));
+    const added = [...state.dirs].filter((d) => !prev.dirs.has(d));
+    const next = followDirFilter(dir, removed, added);
+    if (next !== undefined) dir = next;
+  }
+  if (dir !== null && !state.dirs.has(dir) && !hasEntriesUnder(state.entries, dir)) dir = null;
+  if (dir !== lv.dirFilter) lv.setDirFilter(dir);
 });

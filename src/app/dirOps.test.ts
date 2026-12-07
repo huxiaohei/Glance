@@ -66,6 +66,27 @@ describe("renameDir", () => {
     expect(toast()?.text).toBe(t("dir.renamed", { name: "c" }));
   });
 
+  it("改名事件先于应答到达（筛选已换过）时，按调用前的筛选换前缀", async () => {
+    useListView.setState({ dirFilter: "a/b" });
+    vi.mocked(fsRenameDir).mockImplementation(async () => {
+      useListView.setState({ dirFilter: "c/b" }); // 事件已让筛选跟过去
+      return { token: 4, dir: "c" };
+    });
+    expect(await renameDir("a", "c")).toBeNull();
+    expect(useListView.getState().dirFilter).toBe("c/b");
+  });
+
+  it("应答先到：本地先把目录换名，之后其他变化不会把筛选清掉", async () => {
+    useCatalog.setState({ dirs: new Set(["a", "a/b", "z"]), dirsVersion: 1 });
+    useListView.setState({ dirFilter: "a" });
+    vi.mocked(fsRenameDir).mockResolvedValue({ token: 4, dir: "c" });
+    expect(await renameDir("a", "c")).toBeNull();
+    expect([...useCatalog.getState().dirs].sort()).toEqual(["c", "c/b", "z"]);
+    expect(useListView.getState().dirFilter).toBe("c");
+    useCatalog.setState((s) => ({ listVersion: s.listVersion + 1 }));
+    expect(useListView.getState().dirFilter).toBe("c");
+  });
+
   it("无关的筛选不动；失败返回错误码", async () => {
     useListView.setState({ dirFilter: "z" });
     vi.mocked(fsRenameDir).mockResolvedValueOnce({ token: 4, dir: "c" });
@@ -101,11 +122,29 @@ describe("trashDir", () => {
     expect(fsTrashDir).not.toHaveBeenCalled();
   });
 
-  it("空文件夹不确认", async () => {
+  it("没有图片时不确认，但要求后端核对确实是空的", async () => {
     vi.mocked(fsTrashDir).mockResolvedValue({ token: 5, dir: "a" });
     await trashDir("a", 0);
     expect(askConfirm).not.toHaveBeenCalled();
-    expect(fsTrashDir).toHaveBeenCalledWith("a");
+    expect(fsTrashDir).toHaveBeenCalledWith("a", true);
+    expect(toast()?.text).toBe(t("dir.trashed", { name: "a" }));
+  });
+
+  it("没有图片但里面有别的文件（notEmpty）：按“全部内容”确认后再删", async () => {
+    vi.mocked(fsTrashDir).mockRejectedValueOnce("notEmpty").mockResolvedValueOnce({ token: 6, dir: "a" });
+    vi.mocked(askConfirm).mockResolvedValue(true);
+    await trashDir("a", 0);
+    expect(vi.mocked(askConfirm).mock.calls[0][0].body).toBe(t("dir.trash.confirmBodyUnknown", { name: "a" }));
+    expect(vi.mocked(fsTrashDir).mock.calls).toEqual([["a", true], ["a", false]]);
+    expect(toast()?.text).toBe(t("dir.trashed", { name: "a" }));
+  });
+
+  it("notEmpty 后取消确认：不再调用，也不提示", async () => {
+    vi.mocked(fsTrashDir).mockRejectedValueOnce("notEmpty");
+    vi.mocked(askConfirm).mockResolvedValue(false);
+    await trashDir("a", 0);
+    expect(fsTrashDir).toHaveBeenCalledTimes(1);
+    expect(toast()).toBeNull();
   });
 
   it("notAllowed 提示守卫文字（不区分种类时用素材库那句）", async () => {

@@ -73,6 +73,53 @@ describe("selection store", () => {
     c.apply({ type: "removed", generation: 1, ids: [3] });
     expect(useListView.getState().dirFilter).toBe("");
   });
+  it("选中的空文件夹不因根下其他图片变化被清掉", () => {
+    const c = useCatalog.getState();
+    c.begin(root(1));
+    c.apply({ type: "dirs", generation: 1, dirs: ["e"] });
+    useListView.getState().setDirFilter("e");
+    c.apply({ type: "batch", generation: 1, entries: [w(1)] });
+    c.apply({ type: "removed", generation: 1, ids: [1] });
+    expect(useListView.getState().dirFilter).toBe("e");
+  });
+  it("文件夹改名的事件先于命令应答到达：筛选跟着换前缀", () => {
+    const c = useCatalog.getState();
+    c.begin(root(1));
+    c.apply({ type: "dirs", generation: 1, dirs: ["a", "a/b"] });
+    c.apply({ type: "batch", generation: 1, entries: [{ id: 1, relPath: "a/b/x.png", size: 1, mtimeMs: 1 }] });
+    useListView.getState().setDirFilter("a/b");
+    c.apply({ type: "renamed", generation: 1, items: [{ id: 1, relPath: "n/b/x.png" }] });
+    expect(useListView.getState().dirFilter).toBe("a/b");
+    c.apply({ type: "dirsChanged", generation: 1, added: ["n", "n/b"], removed: ["a", "a/b"] });
+    expect(useListView.getState().dirFilter).toBe("n/b");
+  });
+  it("选中的文件夹或其上级被删掉（如撤销新建）时回到“全部图片”", () => {
+    const c = useCatalog.getState();
+    c.begin(root(1));
+    c.apply({ type: "dirs", generation: 1, dirs: ["x", "p", "p/q"] });
+    useListView.getState().setDirFilter("x");
+    c.apply({ type: "dirsChanged", generation: 1, added: [], removed: ["x"] });
+    expect(useListView.getState().dirFilter).toBeNull();
+    useListView.getState().setDirFilter("p/q");
+    c.apply({ type: "dirsChanged", generation: 1, added: [], removed: ["p", "p/q"] });
+    expect(useListView.getState().dirFilter).toBeNull();
+  });
+  it("删掉又在别的层级出现（移动而非改名）不算改名", () => {
+    const c = useCatalog.getState();
+    c.begin(root(1));
+    c.apply({ type: "dirs", generation: 1, dirs: ["a", "p"] });
+    useListView.getState().setDirFilter("a");
+    c.apply({ type: "dirsChanged", generation: 1, added: ["p/a"], removed: ["a"] });
+    expect(useListView.getState().dirFilter).toBeNull();
+  });
+  it("无关的文件夹变化不动筛选", () => {
+    const c = useCatalog.getState();
+    c.begin(root(1));
+    c.apply({ type: "dirs", generation: 1, dirs: ["a", "z"] });
+    useListView.getState().setDirFilter("a");
+    c.apply({ type: "dirsChanged", generation: 1, added: ["y"], removed: ["z"] });
+    expect(useListView.getState().dirFilter).toBe("a");
+  });
   it("换目录清空选中，刷新同一目录不清空", () => {
     const c = useCatalog.getState();
     c.begin(root(1));
