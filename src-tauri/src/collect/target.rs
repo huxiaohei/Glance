@@ -1,10 +1,12 @@
 //! 把 `{素材库 uid, 相对目录}` 解析成库内的安全绝对目录（只读，不写任何东西）。
 
 use super::proto::ErrCode;
+use crate::catalog::scan::IGNORED_DIRS;
 use crate::library::list::{ListFile, load_checked};
 use crate::library::paths;
 use crate::library::state::{GLANCE_DIR, lib_name};
 use crate::library::store::{self, Probe};
+use serde::Serialize;
 use std::path::{Path, PathBuf};
 
 const MAX_DIRS: usize = 2000;
@@ -143,6 +145,96 @@ fn list_dirs_within(dir: &Path, max: usize, max_bytes: usize) -> Vec<String> {
         .count();
     v.truncate(keep);
     v
+}
+
+const MAX_TREE: usize = 2000;
+const MAX_TREE_DEPTH: u32 = 8;
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct TreeDir {
+    pub rel: String,
+    pub name: String,
+    /// 库根下第一层为 0。
+    pub depth: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct TreeList {
+    pub dirs: Vec<TreeDir>,
+    pub truncated: bool,
+}
+
+/// 整棵目录树（先序、同层按名字排序），最多 2000 个、深 8 层、JSON 合计不超过 900 KiB；
+/// 略过 `.` 开头与扫描会跳过的文件夹名，不跟随符号链接。
+pub fn list_tree(root: &Path) -> TreeList {
+    list_tree_within(root, MAX_TREE, MAX_TREE_DEPTH, MAX_DIRS_BYTES)
+}
+
+struct TreeWalk {
+    max: usize,
+    max_depth: u32,
+    max_bytes: usize,
+    bytes: usize,
+    out: TreeList,
+}
+
+impl TreeWalk {
+    /// 返回 false 表示已触顶，调用方应停止。
+    fn walk(&mut self, dir: &Path, rel: &str, depth: u32) -> bool {
+        let Ok(rd) = std::fs::read_dir(dir) else {
+            return true;
+        };
+        let mut names: Vec<String> = rd
+            .flatten()
+            .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+            .filter_map(|e| e.file_name().into_string().ok())
+            .filter(|n| !n.starts_with('.') && !IGNORED_DIRS.contains(&n.as_str()))
+            .collect();
+        names.sort();
+        for name in names {
+            if depth > self.max_depth {
+                self.out.truncated = true;
+                return true;
+            }
+            let rel = if rel.is_empty() {
+                name.clone()
+            } else {
+                format!("{rel}/{name}")
+            };
+            let item = TreeDir {
+                rel: rel.clone(),
+                name,
+                depth,
+            };
+            let len = serde_json::to_string(&item).map_or(rel.len() * 12 + 64, |j| j.len() + 1);
+            if self.out.dirs.len() >= self.max || self.bytes + len > self.max_bytes {
+                self.out.truncated = true;
+                return false;
+            }
+            self.bytes += len;
+            let path = dir.join(&item.name);
+            self.out.dirs.push(item);
+            if !self.walk(&path, &rel, depth + 1) {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+fn list_tree_within(root: &Path, max: usize, max_depth: u32, max_bytes: usize) -> TreeList {
+    let mut w = TreeWalk {
+        max,
+        max_depth,
+        max_bytes,
+        bytes: 0,
+        out: TreeList {
+            dirs: Vec::new(),
+            truncated: false,
+        },
+    };
+    w.walk(root, "", 0);
+    w.out
 }
 
 #[cfg(test)]
@@ -315,6 +407,65 @@ mod tests {
         let r = collect_target(&l, true, Some("u"), "").unwrap();
         assert_eq!(r.dir, root);
         assert_eq!(r.place, "素材");
+    }
+
+    #[test]
+    fn tree_preorder_sorted_with_depth() {
+        let t = tempfile::tempdir().unwrap();
+        for d in ["b", "a/x", "a/y", ".hidden", "node_modules"] {
+            fs::create_dir_all(t.path().join(d)).unwrap();
+        }
+        let got = list_tree(t.path());
+        let rels: Vec<&str> = got.dirs.iter().map(|d| d.rel.as_str()).collect();
+        assert_eq!(rels, ["a", "a/x", "a/y", "b"]);
+        let depths: Vec<u32> = got.dirs.iter().map(|d| d.depth).collect();
+        assert_eq!(depths, [0, 1, 1, 0]);
+        assert_eq!(got.dirs[1].name, "x");
+        assert!(!got.truncated);
+    }
+
+    #[test]
+    fn tree_caps_count_depth_and_bytes() {
+        let t = tempfile::tempdir().unwrap();
+        for d in ["a", "b", "c", "d", "e"] {
+            fs::create_dir(t.path().join(d)).unwrap();
+        }
+        let got = list_tree_within(t.path(), 3, 8, usize::MAX);
+        assert_eq!(got.dirs.len(), 3);
+        assert!(got.truncated);
+        let got = list_tree_within(t.path(), 100, 8, 60);
+        assert!(got.dirs.len() < 5);
+        assert!(got.truncated);
+
+        let n = tempfile::tempdir().unwrap();
+        let deep: PathBuf = (0..10).map(|i| format!("d{i}")).collect();
+        fs::create_dir_all(n.path().join(deep)).unwrap();
+        let got = list_tree_within(n.path(), 100, 8, usize::MAX);
+        assert_eq!(got.dirs.iter().map(|d| d.depth).max(), Some(8));
+        assert_eq!(got.dirs.len(), 9);
+        assert!(got.truncated);
+        let got = list_tree_within(n.path(), 100, 9, usize::MAX);
+        assert_eq!(got.dirs.len(), 10);
+        assert!(!got.truncated);
+    }
+
+    #[test]
+    fn tree_empty_library() {
+        let t = tempfile::tempdir().unwrap();
+        let got = list_tree(t.path());
+        assert!(got.dirs.is_empty());
+        assert!(!got.truncated);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn tree_does_not_follow_symlinks() {
+        let t = tempfile::tempdir().unwrap();
+        fs::create_dir(t.path().join("real")).unwrap();
+        std::os::unix::fs::symlink(t.path().join("real"), t.path().join("link")).unwrap();
+        let got = list_tree(t.path());
+        assert_eq!(got.dirs.len(), 1);
+        assert_eq!(got.dirs[0].rel, "real");
     }
 
     #[test]

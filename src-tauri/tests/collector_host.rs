@@ -180,3 +180,45 @@ fn other_extension_is_refused() {
     assert_eq!(wait(&mut child, Duration::from_secs(5)), Some(1));
     assert_eq!(std::fs::read_dir(t.path()).unwrap().count(), 0);
 }
+
+#[test]
+fn tree_lists_library_dirs() {
+    let t = tempfile::tempdir().unwrap();
+    let cfg = t.path().join("cfg");
+    let lib = t.path().join("库名");
+    std::fs::create_dir_all(&cfg).unwrap();
+    std::fs::create_dir_all(lib.join("a/x")).unwrap();
+    std::fs::write(cfg.join("settings.json"), r#"{"language":"zh-CN"}"#).unwrap();
+    save(
+        &cfg,
+        &ListFile {
+            libraries: vec![ListEntry {
+                path: lib.to_string_lossy().into_owned(),
+                uid: "u1".into(),
+                count: None,
+                ..Default::default()
+            }],
+            default: Some("u1".into()),
+            inbox: String::new(),
+        },
+    )
+    .unwrap();
+
+    let mut child = spawn(&cfg, DEV_ID);
+    let mut w = child.0.stdin.take().unwrap();
+    let r = replies(child.0.stdout.take().unwrap());
+    send(
+        &mut w,
+        json!({"type":"hello","id":"1","v":2,"ext":"0.1.0","browser":"chrome","lang":"zh-CN"}),
+    );
+    assert_eq!(recv(&r)["ok"], true);
+    send(&mut w, json!({"type":"tree","id":"t","v":2,"lib":"u1"}));
+    let tr = recv(&r);
+    assert_eq!(tr["ok"], true, "{tr}");
+    assert_eq!(tr["dirs"][0]["rel"], "a");
+    assert_eq!(tr["dirs"][1]["rel"], "a/x");
+    assert_eq!(tr["dirs"][1]["depth"], 1);
+    assert_eq!(tr["truncated"], false);
+    drop(w);
+    assert_eq!(wait(&mut child, Duration::from_secs(5)), Some(0));
+}

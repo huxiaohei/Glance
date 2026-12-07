@@ -14,7 +14,7 @@ use super::queue::{
     Heartbeat, QueueRecord, RecordKind, sanitize_source, sanitize_tags, write_heartbeat,
     write_record,
 };
-use super::target::{Target, collect_target, inbox_name, list_dirs, load_list};
+use super::target::{Target, collect_target, inbox_name, list_dirs, list_tree, load_list};
 use crate::fileops::edit_save::{WriteOutcome, write_new};
 use crate::fileops::fsx::FsError;
 use crate::library::list::ListFile;
@@ -237,9 +237,13 @@ impl Host {
                 let t = collect_target(&list, h.zh, Some(&lib), &rel)?;
                 Ok(json!({ "dirs": list_dirs(&t.dir) }))
             })),
-            Request::Tree { id, .. } | Request::Reveal { id, .. } => {
-                Some(reply_err(&id, ErrCode::UnknownRequest))
-            }
+            Request::Tree { id, v, lib } => Some(self.reply(&id, v, |h| {
+                let list = load_list(&h.config_dir)?;
+                let t = collect_target(&list, h.zh, Some(&lib), "")?;
+                let tree = list_tree(&t.lib_root);
+                Ok(json!({ "dirs": tree.dirs, "truncated": tree.truncated }))
+            })),
+            Request::Reveal { id, .. } => Some(reply_err(&id, ErrCode::UnknownRequest)),
             Request::Begin {
                 id,
                 v,
