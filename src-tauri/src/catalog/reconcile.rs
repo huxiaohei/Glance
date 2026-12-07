@@ -90,6 +90,16 @@ fn fold(name: &OsStr) -> Option<String> {
     name.to_str().map(str::to_lowercase)
 }
 
+/// p 是真目录，且名字与上级目录里的写法完全一致。不区分大小写的卷上旧写法也能
+/// stat 成功，只有对照上级目录里的确切名字才分得出（只改大小写的改名）。
+fn exact_dir(p: &Path) -> bool {
+    let (Some(parent), Some(name)) = (p.parent(), p.file_name()) else {
+        return false;
+    };
+    std::fs::symlink_metadata(p).is_ok_and(|m| m.is_dir())
+        && read_names(parent).is_some_and(|n| n.contains(name))
+}
+
 /// 目录直接下级的确切名字；目录读不了，或有任何一项读出错时为 None。
 fn read_names(dir: &Path) -> Option<HashSet<OsString>> {
     std::fs::read_dir(dir)
@@ -297,7 +307,7 @@ impl Reconciler {
         if !self.under_root(p) {
             return;
         }
-        let is_dir = std::fs::symlink_metadata(p).is_ok_and(|m| m.is_dir());
+        let is_dir = exact_dir(p);
         if is_dir && self.in_scope(p) {
             if !self.dirs.contains(p) && self.dirs.len() < MAX_DIRS {
                 self.dirs.insert(p.to_path_buf());
@@ -369,7 +379,7 @@ impl Reconciler {
             .range::<Path, _>((Bound::Excluded(dir), Bound::Unbounded))
             .take_while(|k| k.starts_with(dir))
             .filter(|k| k.parent() == Some(dir))
-            .filter(|k| std::fs::symlink_metadata(k).is_err())
+            .filter(|k| !exact_dir(k))
             .cloned()
             .collect();
         for g in gone {
@@ -1594,6 +1604,32 @@ mod tests {
             "{c:?}"
         );
         assert!(c.removed.is_empty() && c.upserts.is_empty());
+    }
+
+    #[test]
+    fn case_only_directory_rename_swaps_dirs() {
+        if !case_insensitive_volume() {
+            eprintln!("临时目录区分大小写，跳过");
+            return;
+        }
+        for with_listed in [false, true] {
+            let mut f = Fixture::new_with_dirs(&[], &["Sub/deep"], true);
+            fs::rename(f.p("Sub"), f.p("sub")).unwrap();
+            let mut hints = vec![FsHint::Touched(f.p("Sub")), FsHint::Touched(f.p("sub"))];
+            if with_listed {
+                hints.push(FsHint::Listed(f.root.clone()));
+            }
+            let c = f.reconciler.apply(&hints, &f.registry);
+            assert_eq!(c.dirs_removed, strs(&["Sub", "Sub/deep"]), "{c:?}");
+            assert_eq!(c.dirs_added, strs(&["sub", "sub/deep"]), "{c:?}");
+        }
+        // 只给 Listed(root)：旧名也要补掉
+        let mut f = Fixture::new_with_dirs(&[], &["Sub"], true);
+        fs::rename(f.p("Sub"), f.p("sub")).unwrap();
+        let c = f
+            .reconciler
+            .apply(&[FsHint::Listed(f.root.clone())], &f.registry);
+        assert_eq!(c.dirs_removed, strs(&["Sub"]), "{c:?}");
     }
 
     #[test]
