@@ -2,9 +2,9 @@
 
 use super::proto::ErrCode;
 use crate::catalog::scan::IGNORED_DIRS;
-use crate::library::list::{ListFile, load_checked};
+use crate::library::list::{load_checked, ListFile};
 use crate::library::paths;
-use crate::library::state::{GLANCE_DIR, lib_name};
+use crate::library::state::{lib_name, GLANCE_DIR};
 use crate::library::store::{self, Probe};
 use serde::Serialize;
 use std::path::{Path, PathBuf};
@@ -37,11 +37,33 @@ pub fn load_list(config_dir: &Path) -> Result<ListFile, ErrCode> {
     }
 }
 
+/// 单段文件夹名：Windows 与 macOS 都能建、且 Glance 扫描得到的名字。
+fn seg_ok(seg: &str) -> bool {
+    if seg.is_empty() || seg == "." || seg == ".." {
+        return false;
+    }
+    if seg.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|']) {
+        return false;
+    }
+    if seg.ends_with(['.', ' ']) {
+        return false;
+    }
+    // 保留名带扩展名也算（`com1.txt`），不分大小写。
+    let stem = seg.split('.').next().unwrap_or("");
+    let up = stem.to_ascii_uppercase();
+    let reserved = matches!(up.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || ((up.starts_with("COM") || up.starts_with("LPT"))
+            && up.len() == 4
+            && matches!(up.as_bytes()[3], b'1'..=b'9'));
+    // 扫描会跳过这些名字，收进去的图在 Glance 里永远看不到。
+    !reserved && !IGNORED_DIRS.contains(&seg)
+}
+
 fn rel_ok(rel: &str) -> bool {
     if rel.is_empty() {
         return true;
     }
-    if !store::valid_key(rel) || rel.contains(':') {
+    if !store::valid_key(rel) || rel.contains(':') || !rel.split('/').all(seg_ok) {
         return false;
     }
     // Windows 会把 `.glance.`、`.glance ` 当成 `.glance`；大小写在 macOS 与 Windows 上也不分。
@@ -396,6 +418,36 @@ mod tests {
     fn fresh_library_writable() {
         let (_t, _r, l) = setup();
         assert!(collect_target(&l, true, Some("u"), "").is_ok());
+    }
+
+    #[test]
+    fn rel_rejects_bad_folder_names() {
+        let (_t, _r, l) = setup();
+        for rel in [
+            "a*b",
+            "a?",
+            "a\"b",
+            "a<b",
+            "a>b",
+            "a|b",
+            "a\\b",
+            "CON",
+            "x/com1.txt",
+            "Lpt9",
+            "a.",
+            "a ",
+            "node_modules",
+            "x/node_modules",
+        ] {
+            assert_eq!(
+                collect_target(&l, true, Some("u"), rel).unwrap_err(),
+                ErrCode::BadTarget,
+                "{rel}"
+            );
+        }
+        for rel in ["运营商业化/谷歌商店", "CONx", "a.b"] {
+            assert!(collect_target(&l, true, Some("u"), rel).is_ok(), "{rel}");
+        }
     }
 
     #[test]
