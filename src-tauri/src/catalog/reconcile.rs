@@ -1,7 +1,7 @@
 //! 目录监听的比对：拿到“可能变了”的路径提示后，查看磁盘现状并与已知状态比对，
 //! 得出新增、移除、改名与内容变化。只看磁盘、不信事件本身，所以重复的提示是幂等的。
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::ops::Bound;
 use std::path::{Path, PathBuf};
@@ -10,14 +10,19 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::events::{Entry, RenamedItem};
 use super::registry::{FileId, Registry};
-use super::scan::{Stamp, is_image_path, is_skipped_path, scan, stamp_of};
+use super::scan::{
+    MAX_DIRS, Stamp, is_image_path, is_skipped_path, scan, scan_with_dirs, stamp_of,
+};
 use super::session::rel_path;
 
 /// 监听层给出的路径提示。
 #[derive(Debug, Clone, PartialEq)]
 pub enum FsHint {
     Touched(PathBuf),
-    Renamed { from: PathBuf, to: PathBuf },
+    Renamed {
+        from: PathBuf,
+        to: PathBuf,
+    },
     /// 目录的直接下级可能有消失而没有单独报告的（监听层把“新建后很快改名”
     /// 合并成目标处的一次新建时，源的消失会被吞掉）：列一次目录，已知条目所在的
     /// 直接下级已不存在的移除。只移除、不新增，也不深入子目录。
@@ -32,11 +37,18 @@ pub struct Changes {
     pub upserts: Vec<Entry>,
     /// 与 upserts 一一对应，供补尺寸。
     pub upsert_paths: Vec<(u32, PathBuf)>,
+    /// 新增 / 消失的文件夹，相对根、`/` 连接，各自排序去重。
+    pub dirs_added: Vec<String>,
+    pub dirs_removed: Vec<String>,
 }
 
 impl Changes {
     pub fn is_empty(&self) -> bool {
-        self.removed.is_empty() && self.renamed.is_empty() && self.upserts.is_empty()
+        self.removed.is_empty()
+            && self.renamed.is_empty()
+            && self.upserts.is_empty()
+            && self.dirs_added.is_empty()
+            && self.dirs_removed.is_empty()
     }
 }
 
@@ -45,6 +57,8 @@ pub struct Reconciler {
     recursive: bool,
     /// 有序存放：Path 按组成部分比较，目录之下的条目在序列里连续，前缀查询是区间查询。
     known: BTreeMap<PathBuf, (u32, Stamp)>,
+    /// 已知的文件夹（含空文件夹，不含根），与 known 一样有序，子树是区间。
+    dirs: BTreeSet<PathBuf>,
     /// 会话的取消标志：子树扫描据此提前结束。
     cancel: Arc<AtomicBool>,
 }
@@ -170,12 +184,14 @@ impl Reconciler {
         root: PathBuf,
         recursive: bool,
         known: HashMap<PathBuf, (u32, Stamp)>,
+        dirs: Vec<PathBuf>,
         cancel: Arc<AtomicBool>,
     ) -> Self {
         Self {
             root,
             recursive,
             known: known.into_iter().collect(),
+            dirs: dirs.into_iter().collect(),
             cancel,
         }
     }
@@ -186,6 +202,7 @@ impl Reconciler {
     /// 会话取消后尽快返回已得出的部分（子树扫描中途取消时不据此移除任何条目）；
     /// 此时 known 可能只更新了一部分，调用方不应再发出结果，也不应再使用这个比对器。
     pub fn apply(&mut self, hints: &[FsHint], registry: &Registry) -> Changes {
+        let dirs_before = self.dirs.clone();
         let mut batch = Batch::default();
         // 一次 apply 期间看到的磁盘是同一个最终状态：先处理全部改名（迁移 id），
         // 再处理 Touched，否则先到的 Touched 会把改名看成“旧的消失、新的出现”。
@@ -211,7 +228,153 @@ impl Reconciler {
                 self.listed(dir, registry, &mut batch);
             }
         }
-        batch.finish(&self.root)
+        if !self.cancelled() {
+            self.sync_dirs(hints);
+        }
+        let mut changes = batch.finish(&self.root);
+        let rels = |set: Vec<&PathBuf>| {
+            let mut v: Vec<String> = set.into_iter().map(|p| rel_path(&self.root, p)).collect();
+            v.sort();
+            v.dedup();
+            v
+        };
+        changes.dirs_added = rels(self.dirs.difference(&dirs_before).collect());
+        changes.dirs_removed = rels(dirs_before.difference(&self.dirs).collect());
+        changes
+    }
+
+    /// 文件夹集合跟上这批提示：只看磁盘现状，重复提示幂等。
+    fn sync_dirs(&mut self, hints: &[FsHint]) {
+        let mut paths: Vec<&Path> = Vec::new();
+        for hint in hints {
+            match hint {
+                FsHint::Touched(p) => {
+                    if *p == self.root {
+                        self.resync_all_dirs();
+                    } else {
+                        paths.push(p);
+                    }
+                }
+                FsHint::Renamed { from, to } => {
+                    paths.push(from);
+                    paths.push(to);
+                }
+                FsHint::Listed(dir) => {
+                    if *dir != self.root {
+                        paths.push(dir);
+                    }
+                    self.drop_vanished_child_dirs(dir);
+                }
+            }
+        }
+        for p in paths {
+            if self.cancelled() {
+                return;
+            }
+            self.sync_dir_at(p);
+        }
+    }
+
+    /// 整棵核对：以磁盘上遍历到的文件夹为准。
+    fn resync_all_dirs(&mut self) {
+        let mut found = Vec::new();
+        scan_with_dirs(
+            &self.root,
+            self.recursive,
+            &self.cancel,
+            &mut |_| {},
+            &mut |d| found.extend(d),
+        );
+        if self.cancelled() {
+            return;
+        }
+        self.dirs = found.into_iter().collect();
+    }
+
+    /// 提示里的一条路径：是范围内的真目录就记入（递归时连同整棵子树），
+    /// 否则它与其下的已知文件夹都移除；仍存在的文件 / 目录补齐到根之间的各级祖先。
+    fn sync_dir_at(&mut self, p: &Path) {
+        if !self.under_root(p) {
+            return;
+        }
+        let is_dir = std::fs::symlink_metadata(p).is_ok_and(|m| m.is_dir());
+        if is_dir && self.in_scope(p) {
+            if !self.dirs.contains(p) && self.dirs.len() < MAX_DIRS {
+                self.dirs.insert(p.to_path_buf());
+                if self.recursive {
+                    self.add_subtree_dirs(p);
+                }
+            }
+            self.add_ancestors(p);
+        } else {
+            self.remove_dirs_at(p);
+            // 仍存在的已知文件：它的上级目录一并补齐
+            if self.known.contains_key(p) {
+                self.add_ancestors(p);
+            }
+        }
+    }
+
+    fn add_subtree_dirs(&mut self, dir: &Path) {
+        let mut found = Vec::new();
+        scan_with_dirs(dir, true, &self.cancel, &mut |_| {}, &mut |d| {
+            found.extend(d)
+        });
+        for d in found {
+            if self.dirs.len() >= MAX_DIRS {
+                break;
+            }
+            self.dirs.insert(d);
+        }
+    }
+
+    /// p 之上、根之下的各级目录（范围内、仍是目录的）补进集合。
+    fn add_ancestors(&mut self, p: &Path) {
+        if !self.recursive {
+            return;
+        }
+        for a in p.ancestors().skip(1) {
+            if a == self.root || !a.starts_with(&self.root) {
+                break;
+            }
+            if self.dirs.contains(a) {
+                continue;
+            }
+            if self.dirs.len() < MAX_DIRS
+                && self.in_scope(a)
+                && std::fs::symlink_metadata(a).is_ok_and(|m| m.is_dir())
+            {
+                self.dirs.insert(a.to_path_buf());
+            }
+        }
+    }
+
+    /// p 与其下全部已知文件夹。
+    fn remove_dirs_at(&mut self, p: &Path) {
+        let under: Vec<PathBuf> = self
+            .dirs
+            .range::<Path, _>((Bound::Included(p), Bound::Unbounded))
+            .take_while(|k| k.starts_with(p))
+            .cloned()
+            .collect();
+        for k in under {
+            self.dirs.remove(&k);
+        }
+    }
+
+    /// `Listed(dir)`：已知文件夹里 dir 的直接下级、磁盘上已不存在的，连同其下移除。
+    fn drop_vanished_child_dirs(&mut self, dir: &Path) {
+        let gone: Vec<PathBuf> = self
+            .dirs
+            .range::<Path, _>((Bound::Excluded(dir), Bound::Unbounded))
+            .take_while(|k| k.starts_with(dir))
+            .filter(|k| k.parent() == Some(dir))
+            .filter(|k| std::fs::symlink_metadata(k).is_err())
+            .cloned()
+            .collect();
+        for g in gone {
+            self.remove_dirs_at(&g);
+        }
     }
 
     fn cancelled(&self) -> bool {
@@ -432,14 +595,11 @@ impl Reconciler {
         for name in gone {
             let old = dir.join(&name);
             let variant = fold(&name).and_then(|f| {
-                present
-                    .iter()
-                    .map(|n| dir.join(n))
-                    .find(|n| {
-                        n.file_name().and_then(fold).as_deref() == Some(f.as_str())
-                            && !self.is_known(n)
-                            && self.in_scope(n)
-                    })
+                present.iter().map(|n| dir.join(n)).find(|n| {
+                    n.file_name().and_then(fold).as_deref() == Some(f.as_str())
+                        && !self.is_known(n)
+                        && self.in_scope(n)
+                })
             });
             match variant {
                 Some(new) if self.same_kind(&old, &new) => {
@@ -576,6 +736,11 @@ mod tests {
     impl Fixture {
         /// 在临时目录下建好 files（每个 1 字节），全部登记为已知。
         fn new(files: &[&str], recursive: bool) -> Self {
+            Self::new_with_dirs(files, &[], recursive)
+        }
+
+        /// 同 `new`，另外建好 dirs（空文件夹也算已知）；文件所在的各级目录自动算已知。
+        fn new_with_dirs(files: &[&str], dirs: &[&str], recursive: bool) -> Self {
             let dir = tempfile::tempdir().unwrap();
             let root = dir.path().join("root");
             fs::create_dir_all(&root).unwrap();
@@ -587,8 +752,31 @@ mod tests {
                 let id = registry.register(&p).0;
                 known.insert(p.clone(), (id, stamp_of(&p).unwrap()));
             }
+            let mut known_dirs: BTreeSet<PathBuf> = BTreeSet::new();
+            for rel in files {
+                for a in Path::new(rel).ancestors().skip(1) {
+                    if !a.as_os_str().is_empty() && (recursive || a.components().count() == 1) {
+                        known_dirs.insert(root.join(a));
+                    }
+                }
+            }
+            for rel in dirs {
+                let p = root.join(rel);
+                fs::create_dir_all(&p).unwrap();
+                for a in Path::new(rel).ancestors() {
+                    if !a.as_os_str().is_empty() {
+                        known_dirs.insert(root.join(a));
+                    }
+                }
+            }
             let cancel = Arc::new(AtomicBool::new(false));
-            let reconciler = Reconciler::new(root.clone(), recursive, known, cancel.clone());
+            let reconciler = Reconciler::new(
+                root.clone(),
+                recursive,
+                known,
+                known_dirs.into_iter().collect(),
+                cancel.clone(),
+            );
             Fixture {
                 _dir: dir,
                 root,
@@ -618,6 +806,86 @@ mod tests {
             };
             self.reconciler.apply(&[hint], &self.registry)
         }
+    }
+
+    fn strs(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn new_empty_dir_is_reported_added() {
+        let mut f = Fixture::new(&["a.png"], true);
+        fs::create_dir(f.p("x")).unwrap();
+        let c = f.touch("x");
+        assert_eq!(c.dirs_added, strs(&["x"]));
+        assert!(c.dirs_removed.is_empty());
+        assert!(!c.is_empty());
+        assert!(f.touch("x").is_empty());
+    }
+
+    #[test]
+    fn deleted_dir_reports_it_and_its_subdirs_removed() {
+        let mut f = Fixture::new_with_dirs(&[], &["x/y", "z"], true);
+        fs::remove_dir_all(f.p("x")).unwrap();
+        let c = f.touch("x");
+        assert_eq!(c.dirs_removed, strs(&["x", "x/y"]));
+        assert!(c.dirs_added.is_empty());
+    }
+
+    #[test]
+    fn renamed_dir_reports_remove_and_add_with_subdirs() {
+        let mut f = Fixture::new_with_dirs(&[], &["x/y"], true);
+        fs::rename(f.p("x"), f.p("z")).unwrap();
+        let c = f.renamed("x", "z");
+        assert_eq!(c.dirs_removed, strs(&["x", "x/y"]));
+        assert_eq!(c.dirs_added, strs(&["z", "z/y"]));
+    }
+
+    #[test]
+    fn file_moved_into_new_subdir_brings_the_dir() {
+        let mut f = Fixture::new(&["a.png"], true);
+        fs::create_dir(f.p("n")).unwrap();
+        fs::rename(f.p("a.png"), f.p("n/a.png")).unwrap();
+        let c = f.renamed("a.png", "n/a.png");
+        assert_eq!(c.dirs_added, strs(&["n"]));
+    }
+
+    #[test]
+    fn skipped_dir_is_never_reported() {
+        let mut f = Fixture::new(&["a.png"], true);
+        fs::create_dir(f.p(".cache")).unwrap();
+        fs::create_dir_all(f.p("node_modules/q")).unwrap();
+        assert!(f.touch(".cache").dirs_added.is_empty());
+        assert!(f.touch("node_modules/q").dirs_added.is_empty());
+        assert!(f.touch("node_modules").dirs_added.is_empty());
+    }
+
+    #[test]
+    fn non_recursive_tracks_first_level_only() {
+        let mut f = Fixture::new(&["a.png"], false);
+        fs::create_dir_all(f.p("x/y")).unwrap();
+        let c = f.touch("x/y");
+        assert!(c.dirs_added.is_empty() && c.dirs_removed.is_empty());
+        assert_eq!(f.touch("x").dirs_added, strs(&["x"]));
+    }
+
+    #[test]
+    fn listed_removes_vanished_child_dirs() {
+        let mut f = Fixture::new_with_dirs(&[], &["x"], true);
+        fs::remove_dir(f.p("x")).unwrap();
+        let hint = FsHint::Listed(f.root.clone());
+        let c = f.reconciler.apply(&[hint], &f.registry);
+        assert_eq!(c.dirs_removed, strs(&["x"]));
+    }
+
+    #[test]
+    fn touched_root_resyncs_dirs_by_difference() {
+        let mut f = Fixture::new_with_dirs(&[], &["old"], true);
+        fs::remove_dir(f.p("old")).unwrap();
+        fs::create_dir_all(f.p("new/deep")).unwrap();
+        let c = f.touch("");
+        assert_eq!(c.dirs_removed, strs(&["old"]));
+        assert_eq!(c.dirs_added, strs(&["new", "new/deep"]));
     }
 
     fn rels(changes: &Changes) -> Vec<String> {
@@ -701,7 +969,10 @@ mod tests {
     fn new_directory_is_ignored_when_not_recursive() {
         let mut f = Fixture::new(&["a.png"], false);
         write(&f.root, "new/x.png", 1);
-        assert!(f.touch("new").is_empty());
+        // 图片不收；第一层的文件夹本身仍会被报告
+        let c = f.touch("new");
+        assert!(c.upserts.is_empty() && c.removed.is_empty() && c.renamed.is_empty());
+        assert_eq!(c.dirs_added, strs(&["new"]));
     }
 
     #[test]
@@ -1131,7 +1402,16 @@ mod tests {
 
     #[test]
     fn listed_directory_drops_known_children_that_vanished() {
-        let mut f = Fixture::new(&["a.png", "b.png", "sub/c.png", "sub/deep/d.png", "gone/e.png"], true);
+        let mut f = Fixture::new(
+            &[
+                "a.png",
+                "b.png",
+                "sub/c.png",
+                "sub/deep/d.png",
+                "gone/e.png",
+            ],
+            true,
+        );
         let (b, e) = (f.id("b.png"), f.id("gone/e.png"));
         fs::remove_file(f.p("b.png")).unwrap();
         fs::remove_file(f.p("sub/deep/d.png")).unwrap();
@@ -1159,7 +1439,11 @@ mod tests {
         fs::create_dir_all(&other).unwrap();
         let (sub, missing) = (f.p("sub"), f.p("missing"));
         let c = f.reconciler.apply(
-            &[FsHint::Listed(other), FsHint::Listed(sub), FsHint::Listed(missing)],
+            &[
+                FsHint::Listed(other),
+                FsHint::Listed(sub),
+                FsHint::Listed(missing),
+            ],
             &f.registry,
         );
         assert!(c.is_empty());
@@ -1175,11 +1459,20 @@ mod tests {
         let c = f.reconciler.apply(
             &[
                 FsHint::Listed(root),
-                FsHint::Renamed { from: f.p("a.png"), to: f.p("c.png") },
+                FsHint::Renamed {
+                    from: f.p("a.png"),
+                    to: f.p("c.png"),
+                },
             ],
             &f.registry,
         );
-        assert_eq!(c.renamed, vec![RenamedItem { id: a, rel_path: "c.png".into() }]);
+        assert_eq!(
+            c.renamed,
+            vec![RenamedItem {
+                id: a,
+                rel_path: "c.png".into()
+            }]
+        );
         assert!(c.removed.is_empty() && c.upserts.is_empty());
     }
 
@@ -1196,7 +1489,10 @@ mod tests {
         fs::rename(f.p("a.png"), f.p("b.png")).unwrap();
         assert_eq!(f.renamed("a.png", "b.png").renamed.len(), 1);
         let hints = vec![
-            FsHint::Renamed { from: f.p("a.png"), to: f.p("b.png") },
+            FsHint::Renamed {
+                from: f.p("a.png"),
+                to: f.p("b.png"),
+            },
             FsHint::Touched(f.p("a.png")),
             FsHint::Touched(f.p("b.png")),
         ];
@@ -1245,8 +1541,15 @@ mod tests {
             let mut f = Fixture::new(&["Case.png", "other.png"], true);
             let id = f.id("Case.png");
             fs::rename(f.p("Case.png"), f.p("case.png")).unwrap();
-            let (old, new) = (FsHint::Touched(f.p("Case.png")), FsHint::Touched(f.p("case.png")));
-            let mut hints = if old_first { vec![old, new] } else { vec![new, old] };
+            let (old, new) = (
+                FsHint::Touched(f.p("Case.png")),
+                FsHint::Touched(f.p("case.png")),
+            );
+            let mut hints = if old_first {
+                vec![old, new]
+            } else {
+                vec![new, old]
+            };
             hints.push(FsHint::Listed(f.root.clone()));
             let c = f.reconciler.apply(&hints, &f.registry);
             assert_eq!(
@@ -1276,7 +1579,10 @@ mod tests {
         let id = f.id("Case.png");
         fs::rename(f.p("Case.png"), f.p("case.png")).unwrap();
         let c = f.reconciler.apply(
-            &[FsHint::Touched(f.p("Case.png")), FsHint::Listed(f.root.clone())],
+            &[
+                FsHint::Touched(f.p("Case.png")),
+                FsHint::Listed(f.root.clone()),
+            ],
             &f.registry,
         );
         assert_eq!(
@@ -1301,12 +1607,23 @@ mod tests {
             let (a, b) = (f.id("Sub/a.png"), f.id("Sub/deep/b.png"));
             fs::rename(f.p("Sub"), f.p("sub")).unwrap();
             let (old, new) = (FsHint::Touched(f.p("Sub")), FsHint::Touched(f.p("sub")));
-            let mut hints = if old_first { vec![old, new] } else { vec![new, old] };
+            let mut hints = if old_first {
+                vec![old, new]
+            } else {
+                vec![new, old]
+            };
             hints.push(FsHint::Listed(f.root.clone()));
             let c = f.reconciler.apply(&hints, &f.registry);
-            let mut got: Vec<_> = c.renamed.iter().map(|r| (r.id, r.rel_path.clone())).collect();
+            let mut got: Vec<_> = c
+                .renamed
+                .iter()
+                .map(|r| (r.id, r.rel_path.clone()))
+                .collect();
             got.sort();
-            let mut want = vec![(a, "sub/a.png".to_string()), (b, "sub/deep/b.png".to_string())];
+            let mut want = vec![
+                (a, "sub/a.png".to_string()),
+                (b, "sub/deep/b.png".to_string()),
+            ];
             want.sort();
             assert_eq!(got, want, "old_first={old_first} {c:?}");
             assert!(c.removed.is_empty() && c.upserts.is_empty(), "{c:?}");

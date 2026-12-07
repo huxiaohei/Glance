@@ -24,11 +24,14 @@ const WAIT: Duration = Duration::from_secs(15);
 
 fn png() -> Vec<u8> {
     let data = vec![255u8; 4];
-    encode_png_lossless(RgbaView {
-        width: 1,
-        height: 1,
-        data: &data,
-    }, None)
+    encode_png_lossless(
+        RgbaView {
+            width: 1,
+            height: 1,
+            data: &data,
+        },
+        None,
+    )
     .unwrap()
 }
 
@@ -44,6 +47,8 @@ struct Live {
     removed: Vec<u32>,
     renamed: Vec<(u32, String)>,
     root_gone: bool,
+    dirs_added: Vec<String>,
+    dirs_removed: Vec<String>,
 }
 
 impl Live {
@@ -82,6 +87,8 @@ impl Live {
             removed: Vec::new(),
             renamed: Vec::new(),
             root_gone: false,
+            dirs_added: Vec::new(),
+            dirs_removed: Vec::new(),
         }
     }
 
@@ -120,7 +127,11 @@ impl Live {
             }
             CatalogEvent::WatchFailed { .. } => panic!("监听不应失败"),
             CatalogEvent::RootGone { .. } => self.root_gone = true,
-            CatalogEvent::Dirs { .. } | CatalogEvent::DirsChanged { .. } => {}
+            CatalogEvent::Dirs { .. } => {}
+            CatalogEvent::DirsChanged { added, removed, .. } => {
+                self.dirs_added.extend(added);
+                self.dirs_removed.extend(removed);
+            }
         }
     }
 
@@ -296,6 +307,28 @@ fn deleting_the_root_reports_root_gone() {
     fs::remove_dir_all(&root).unwrap();
     live.until("根目录被删：条目移除并报告 RootGone", |l| {
         l.grid.is_empty() && l.root_gone
+    });
+
+    live.stop();
+}
+
+#[test]
+#[ignore]
+fn empty_dir_create_and_delete_are_reported() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("root");
+    fs::create_dir(&root).unwrap();
+    fs::write(root.join("a.png"), png()).unwrap();
+
+    let mut live = Live::start(&root);
+    live.until("Done", |l| l.done);
+    fs::create_dir(root.join("empty")).unwrap();
+    live.until("新建空文件夹被报告", |l| {
+        l.dirs_added.iter().any(|d| d == "empty")
+    });
+    fs::remove_dir(root.join("empty")).unwrap();
+    live.until("删除空文件夹被报告", |l| {
+        l.dirs_removed.iter().any(|d| d == "empty")
     });
 
     live.stop();

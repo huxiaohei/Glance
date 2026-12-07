@@ -3,9 +3,9 @@
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use notify_debouncer_full::notify::event::{EventKind, ModifyKind, RenameMode};
@@ -85,7 +85,7 @@ pub fn hints_from(root: &Path, events: &[DebouncedEvent]) -> Vec<FsHint> {
     hints
 }
 
-/// 把一批变化按固定顺序发出：Removed → Renamed → Batch → Dims（对 upsert_paths 读文件头，
+/// 把一批变化按固定顺序发出：Removed → Renamed → DirsChanged → Batch → Dims（对 upsert_paths 读文件头，
 /// 取按 EXIF 方向转正后的显示尺寸与拍摄时间）。
 /// 空的部分不发；尺寸与拍摄时间都读不出的文件不出现在 Dims 里，只读到其一的仍会出现。
 /// 这里不发 MetaProgress（只有打开时的整体读取才有进度）。
@@ -95,6 +95,8 @@ pub fn emit_changes(generation: u32, changes: Changes, emit: &dyn Fn(CatalogEven
         renamed,
         upserts,
         upsert_paths,
+        dirs_added,
+        dirs_removed,
     } = changes;
     if !removed.is_empty() {
         emit(CatalogEvent::Removed {
@@ -106,6 +108,13 @@ pub fn emit_changes(generation: u32, changes: Changes, emit: &dyn Fn(CatalogEven
         emit(CatalogEvent::Renamed {
             generation,
             items: renamed,
+        });
+    }
+    if !dirs_added.is_empty() || !dirs_removed.is_empty() {
+        emit(CatalogEvent::DirsChanged {
+            generation,
+            added: dirs_added,
+            removed: dirs_removed,
         });
     }
     if !upserts.is_empty() {
@@ -184,7 +193,16 @@ pub fn serve(
     library: crate::library::Handle,
     emit: Box<dyn Fn(CatalogEvent) + Send + Sync>,
 ) {
-    serve_with(generation, target, registry, cancel, inbox, library, emit, start_watcher);
+    serve_with(
+        generation,
+        target,
+        registry,
+        cancel,
+        inbox,
+        library,
+        emit,
+        start_watcher,
+    );
 }
 
 /// [`serve`] 的主体，监听器的启动方式可替换（测试用替身模拟启动很慢的监听器）。
@@ -225,12 +243,19 @@ fn serve_with<W, F>(
         Started::Late => {}
     }
 
-    let known = session::run(generation, &target, &registry, &cancel, &*emit).files;
+    let run = session::run(generation, &target, &registry, &cancel, &*emit);
+    let (known, dirs) = (run.files, run.dirs);
     if !cancel.load(Ordering::Relaxed) {
         let files = known.iter().map(|(p, (id, _))| (*id, p.clone())).collect();
         library.session_opened(generation, target.root.clone(), target.recursive, files);
     }
-    let mut reconciler = Reconciler::new(target.root.clone(), target.recursive, known, cancel.clone());
+    let mut reconciler = Reconciler::new(
+        target.root.clone(),
+        target.recursive,
+        known,
+        dirs,
+        cancel.clone(),
+    );
     let mut root_gone = false;
 
     while !cancel.load(Ordering::Relaxed) {
@@ -520,11 +545,14 @@ mod tests {
 
     fn png(w: u32, h: u32) -> Vec<u8> {
         let data = vec![255u8; (w * h * 4) as usize];
-        encode_png_lossless(RgbaView {
-            width: w,
-            height: h,
-            data: &data,
-        }, None)
+        encode_png_lossless(
+            RgbaView {
+                width: w,
+                height: h,
+                data: &data,
+            },
+            None,
+        )
         .unwrap()
     }
 
@@ -588,6 +616,7 @@ mod tests {
                 },
             ],
             upsert_paths: vec![(3, img), (4, broken)],
+            ..Changes::default()
         };
         let events = RefCell::new(Vec::new());
         emit_changes(5, changes, &|e| events.borrow_mut().push(e));
@@ -655,6 +684,46 @@ mod tests {
         );
     }
 
+    #[test]
+    fn emits_dirs_changed_between_renamed_and_batch() {
+        let changes = Changes {
+            removed: vec![1],
+            renamed: vec![RenamedItem {
+                id: 2,
+                rel_path: "b2.png".into(),
+            }],
+            upserts: vec![Entry {
+                id: 3,
+                rel_path: "new.png".into(),
+                size: 1,
+                mtime_ms: 1,
+                score: None,
+                dup: None,
+            }],
+            dirs_added: vec!["n".into()],
+            dirs_removed: vec!["o".into()],
+            ..Changes::default()
+        };
+        let events = RefCell::new(Vec::new());
+        emit_changes(7, changes, &|e| events.borrow_mut().push(e));
+        let events = events.into_inner();
+        assert!(matches!(events[0], CatalogEvent::Removed { .. }));
+        assert!(matches!(events[1], CatalogEvent::Renamed { .. }));
+        assert_eq!(
+            events[2],
+            CatalogEvent::DirsChanged {
+                generation: 7,
+                added: vec!["n".into()],
+                removed: vec!["o".into()]
+            }
+        );
+        assert!(matches!(events[3], CatalogEvent::Batch { .. }));
+        // 两者都空不发
+        let only = RefCell::new(Vec::new());
+        emit_changes(7, Changes::default(), &|e| only.borrow_mut().push(e));
+        assert!(only.into_inner().is_empty());
+    }
+
     /// 在专属线程里运行的 serve；测试经 inbox 直接投递提示。
     struct Running {
         events: Receiver<CatalogEvent>,
@@ -667,7 +736,11 @@ mod tests {
 
     impl Running {
         fn start(root: PathBuf) -> Running {
-            let target = OpenTarget { root, recursive: true, focus_file: None };
+            let target = OpenTarget {
+                root,
+                recursive: true,
+                focus_file: None,
+            };
             let (etx, events) = channel();
             let inbox = channel();
             let tx = inbox.0.clone();
@@ -686,7 +759,12 @@ mod tests {
                     }),
                 )
             });
-            Running { events, inbox: tx, cancel, handle }
+            Running {
+                events,
+                inbox: tx,
+                cancel,
+                handle,
+            }
         }
 
         fn hint(&self, hints: Vec<FsHint>) {
@@ -694,7 +772,11 @@ mod tests {
         }
 
         /// 收事件直到 pick 认出一条，返回它与之前收到的全部事件。
-        fn until<T>(&self, what: &str, pick: impl Fn(&CatalogEvent) -> Option<T>) -> (T, Vec<CatalogEvent>) {
+        fn until<T>(
+            &self,
+            what: &str,
+            pick: impl Fn(&CatalogEvent) -> Option<T>,
+        ) -> (T, Vec<CatalogEvent>) {
             let mut seen = Vec::new();
             loop {
                 let e = self
@@ -749,11 +831,15 @@ mod tests {
         std::fs::write(root.join("a.png"), png(1, 1)).unwrap();
         std::fs::write(root.join("b.png"), png(1, 1)).unwrap();
         let run = Running::start(root.clone());
-        let (_, before) = run.until("Done", |e| matches!(e, CatalogEvent::Done { .. }).then_some(()));
+        let (_, before) = run.until("Done", |e| {
+            matches!(e, CatalogEvent::Done { .. }).then_some(())
+        });
         let a = before
             .iter()
             .filter_map(|e| match e {
-                CatalogEvent::Batch { entries, .. } => entries.iter().find(|en| en.rel_path == "a.png"),
+                CatalogEvent::Batch { entries, .. } => {
+                    entries.iter().find(|en| en.rel_path == "a.png")
+                }
                 _ => None,
             })
             .map(|en| en.id)
@@ -776,8 +862,12 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let root = std::fs::canonicalize(tmp.path()).unwrap().join("later");
         let run = Running::start(root.clone());
-        run.until("WatchFailed", |e| matches!(e, CatalogEvent::WatchFailed { generation: 1 }).then_some(()));
-        run.until("Done", |e| matches!(e, CatalogEvent::Done { total: 0, .. }).then_some(()));
+        run.until("WatchFailed", |e| {
+            matches!(e, CatalogEvent::WatchFailed { generation: 1 }).then_some(())
+        });
+        run.until("Done", |e| {
+            matches!(e, CatalogEvent::Done { total: 0, .. }).then_some(())
+        });
 
         // 监听没能启动不再让会话线程退出
         std::thread::sleep(CANCEL_POLL * 2);
@@ -787,7 +877,10 @@ mod tests {
         std::fs::write(root.join("a.png"), png(1, 1)).unwrap();
         run.hint(vec![FsHint::Touched(root.join("a.png"))]);
         let (entries, _) = run.until("Batch", |e| match e {
-            CatalogEvent::Batch { generation: 1, entries } => Some(entries.clone()),
+            CatalogEvent::Batch {
+                generation: 1,
+                entries,
+            } => Some(entries.clone()),
             _ => None,
         });
         assert_eq!(entries.len(), 1);
@@ -807,7 +900,9 @@ mod tests {
             if ok {
                 Ok(())
             } else {
-                Err(notify_debouncer_full::notify::Error::generic("替身：启动失败"))
+                Err(notify_debouncer_full::notify::Error::generic(
+                    "替身：启动失败",
+                ))
             }
         }
     }
@@ -906,10 +1001,7 @@ mod tests {
         .unwrap();
         let b = lib.join("b.png");
         eventually("改名后标注跟到新名字上", || {
-            fx.registry
-                .path(a)
-                .is_some_and(|p| p == b)
-                && fx.tags_of(a) == vec!["x".to_string()]
+            fx.registry.path(a).is_some_and(|p| p == b) && fx.tags_of(a) == vec!["x".to_string()]
         });
 
         cancel.store(true, Ordering::Relaxed);
@@ -996,7 +1088,9 @@ mod tests {
         let (_tmp, root) = canonical_tempdir();
         std::fs::write(root.join("a.png"), png(1, 1)).unwrap();
         let run = Running::start(root.clone());
-        let (_, before) = run.until("Done", |e| matches!(e, CatalogEvent::Done { .. }).then_some(()));
+        let (_, before) = run.until("Done", |e| {
+            matches!(e, CatalogEvent::Done { .. }).then_some(())
+        });
         let scanned: Vec<u32> = before
             .iter()
             .filter_map(|e| match e {
@@ -1023,18 +1117,32 @@ mod tests {
 
         run.hint(vec![FsHint::Touched(root.clone())]);
         let later = run.drain_for(Duration::from_millis(600));
-        assert!(!later.iter().any(|e| matches!(e, CatalogEvent::RootGone { .. })), "{later:?}");
+        assert!(
+            !later
+                .iter()
+                .any(|e| matches!(e, CatalogEvent::RootGone { .. })),
+            "{later:?}"
+        );
 
         // 目录回来又再次消失：每个会话只报一次
         std::fs::create_dir(&root).unwrap();
         std::fs::write(root.join("b.png"), png(1, 1)).unwrap();
         run.hint(vec![FsHint::Touched(root.join("b.png"))]);
-        run.until("b.png", |e| matches!(e, CatalogEvent::Batch { .. }).then_some(()));
+        run.until("b.png", |e| {
+            matches!(e, CatalogEvent::Batch { .. }).then_some(())
+        });
         std::fs::remove_dir_all(&root).unwrap();
         run.hint(vec![FsHint::Touched(root.clone())]);
-        run.until("Removed", |e| matches!(e, CatalogEvent::Removed { .. }).then_some(()));
+        run.until("Removed", |e| {
+            matches!(e, CatalogEvent::Removed { .. }).then_some(())
+        });
         let later = run.drain_for(Duration::from_millis(600));
-        assert!(!later.iter().any(|e| matches!(e, CatalogEvent::RootGone { .. })), "{later:?}");
+        assert!(
+            !later
+                .iter()
+                .any(|e| matches!(e, CatalogEvent::RootGone { .. })),
+            "{later:?}"
+        );
         run.stop();
     }
 }
