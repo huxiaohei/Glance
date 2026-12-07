@@ -12,3 +12,4 @@ pub mod consume;
 pub mod commands;
 pub mod register;
 pub mod reveal;
+pub mod launch;

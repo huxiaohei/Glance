@@ -53,10 +53,17 @@ fn recv(rx: &Receiver<Value>) -> Value {
 }
 
 fn spawn(cfg: &Path, id: &str) -> Guard {
+    spawn_with(cfg, id, None)
+}
+
+fn spawn_with(cfg: &Path, id: &str, dryrun: Option<&Path>) -> Guard {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_glance"));
     cmd.arg(format!("chrome-extension://{id}/"));
     if cfg!(windows) {
         cmd.arg("--parent-window=0");
+    }
+    if let Some(d) = dryrun {
+        cmd.env("GLANCE_REVEAL_DRYRUN", d);
     }
     cmd.env("GLANCE_CONFIG_DIR", cfg)
         .stdin(Stdio::piped())
@@ -221,4 +228,116 @@ fn tree_lists_library_dirs() {
     assert_eq!(tr["truncated"], false);
     drop(w);
     assert_eq!(wait(&mut child, Duration::from_secs(5)), Some(0));
+}
+
+/// 建一个带默认库的配置目录，返回（配置目录，库根）。
+fn reveal_setup(t: &Path) -> (std::path::PathBuf, std::path::PathBuf) {
+    let cfg = t.join("cfg");
+    let lib = t.join("库名");
+    std::fs::create_dir_all(&cfg).unwrap();
+    std::fs::create_dir_all(&lib).unwrap();
+    std::fs::write(cfg.join("settings.json"), r#"{"language":"zh-CN"}"#).unwrap();
+    save(
+        &cfg,
+        &ListFile {
+            libraries: vec![ListEntry {
+                path: lib.to_string_lossy().into_owned(),
+                uid: "u1".into(),
+                count: None,
+                ..Default::default()
+            }],
+            default: Some("u1".into()),
+            inbox: String::new(),
+        },
+    )
+    .unwrap();
+    (cfg, lib)
+}
+
+/// 第一个子进程收一张 JPEG，返回（令牌，写出的路径），子进程已关闭。
+fn collect_one(cfg: &Path, lib: &Path) -> (String, std::path::PathBuf) {
+    let mut child = spawn(cfg, DEV_ID);
+    let mut w = child.0.stdin.take().unwrap();
+    let r = replies(child.0.stdout.take().unwrap());
+    send(
+        &mut w,
+        json!({"type":"hello","id":"1","v":2,"ext":"0.1.0","browser":"chrome","lang":"zh-CN"}),
+    );
+    assert_eq!(recv(&r)["ok"], true);
+    let mut data = vec![0xff, 0xd8, 0xff, 0xe0];
+    data.extend((0..3000u32).map(|i| i as u8));
+    send(
+        &mut w,
+        json!({"type":"begin","id":"2","v":2,"lib":null,"rel":"","size":data.len(),
+               "imageUrl":"https://cdn.x.com/a/rv_01.jpg","pageUrl":"https://x.com/p",
+               "title":"T","tags":[],"group":"g"}),
+    );
+    assert_eq!(recv(&r)["ok"], true);
+    send(
+        &mut w,
+        json!({"type":"chunk","id":"3","seq":0,"data":b64(&data)}),
+    );
+    send(&mut w, json!({"type":"end","id":"4"}));
+    let e = recv(&r);
+    assert_eq!(e["status"], "saved", "{e}");
+    let token = e["reveal"].as_str().expect("reveal").to_string();
+    drop(w);
+    assert_eq!(wait(&mut child, Duration::from_secs(5)), Some(0));
+    (token, lib.join("收集箱/rv_01.jpg"))
+}
+
+fn reveal_once(cfg: &Path, dry: &Path, token: &str) -> Value {
+    let mut child = spawn_with(cfg, DEV_ID, Some(dry));
+    let mut w = child.0.stdin.take().unwrap();
+    let r = replies(child.0.stdout.take().unwrap());
+    send(
+        &mut w,
+        json!({"type":"hello","id":"1","v":2,"ext":"0.1.0","browser":"chrome","lang":"zh-CN"}),
+    );
+    assert_eq!(recv(&r)["ok"], true);
+    send(
+        &mut w,
+        json!({"type":"reveal","id":"r","v":2,"token":token}),
+    );
+    let v = recv(&r);
+    drop(w);
+    assert_eq!(wait(&mut child, Duration::from_secs(5)), Some(0));
+    v
+}
+
+#[test]
+fn reveal_opens_collected_file() {
+    let t = tempfile::tempdir().unwrap();
+    let (cfg, lib) = reveal_setup(t.path());
+    let (token, file) = collect_one(&cfg, &lib);
+    let dry = t.path().join("dry.txt");
+    let v = reveal_once(&cfg, &dry, &token);
+    assert_eq!(v["ok"], true, "{v}");
+    assert_eq!(
+        std::fs::read_to_string(&dry).unwrap(),
+        file.to_string_lossy()
+    );
+}
+
+#[test]
+fn reveal_unknown_token_is_gone() {
+    let t = tempfile::tempdir().unwrap();
+    let (cfg, _lib) = reveal_setup(t.path());
+    let dry = t.path().join("dry.txt");
+    let v = reveal_once(&cfg, &dry, "00000000000000000000000000000000");
+    assert_eq!(v["ok"], false);
+    assert_eq!(v["code"], "revealGone", "{v}");
+    assert!(!dry.exists());
+}
+
+#[test]
+fn reveal_file_deleted_is_gone() {
+    let t = tempfile::tempdir().unwrap();
+    let (cfg, lib) = reveal_setup(t.path());
+    let (token, file) = collect_one(&cfg, &lib);
+    std::fs::remove_file(&file).unwrap();
+    let dry = t.path().join("dry.txt");
+    let v = reveal_once(&cfg, &dry, &token);
+    assert_eq!(v["code"], "revealGone", "{v}");
+    assert!(!dry.exists());
 }

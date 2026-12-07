@@ -243,7 +243,9 @@ impl Host {
                 let tree = list_tree(&t.lib_root);
                 Ok(json!({ "dirs": tree.dirs, "truncated": tree.truncated }))
             })),
-            Request::Reveal { id, .. } => Some(reply_err(&id, ErrCode::UnknownRequest)),
+            Request::Reveal { id, v, token } => {
+                Some(self.reply(&id, v, |h| h.reveal(&token)))
+            }
             Request::Begin {
                 id,
                 v,
@@ -315,6 +317,22 @@ impl Host {
             Ok(body) => reply_ok(id, body),
             Err(code) => reply_err(id, code),
         }
+    }
+
+    /// 令牌换路径：查不到、文件没了、或不在任何素材库里都按“已失效”答；交给 Glance 失败才是 `RevealFailed`。
+    fn reveal(&self, token: &str) -> Result<serde_json::Value, ErrCode> {
+        let path = super::reveal::resolve(&self.config_dir, token, now_ms())
+            .ok_or(ErrCode::RevealGone)?;
+        let list = load_list(&self.config_dir)?;
+        let inside = list
+            .libraries
+            .iter()
+            .any(|e| crate::library::paths::contains(Path::new(&e.path), &path));
+        if !inside || !path.is_file() {
+            return Err(ErrCode::RevealGone);
+        }
+        super::launch::open_in_glance(&path).map_err(|_| ErrCode::RevealFailed)?;
+        Ok(json!({}))
     }
 
     fn hello(&self, v: u32, ext: &str, browser: &str) -> serde_json::Value {
