@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { HostClient, IDLE_MS, IMAGE_MS, type Port } from "./client";
-import { CHUNK } from "./proto";
+import { CHUNK, hasPanel, type Hello } from "./proto";
 
 class FakePort implements Port {
   sent: any[] = [];
@@ -41,7 +41,7 @@ describe("HostClient", () => {
     await tick();
     expect(port.sent[0].type).toBe("begin");
     expect(port.sent[0].size).toBe(bytes.length);
-    expect(port.sent[0].v).toBe(1);
+    expect(port.sent[0].v).toBe(2);
     port.reply({ id: port.sent[0].id, ok: true });
     await tick();
     await tick();
@@ -88,7 +88,7 @@ describe("HostClient", () => {
     const c = new HostClient(() => port);
     const h = c.hello({ ext: "1.2.0", browser: "chrome", lang: "zh" });
     await tick();
-    expect(port.sent[0]).toMatchObject({ type: "hello", v: 1, browser: "chrome" });
+    expect(port.sent[0]).toMatchObject({ type: "hello", v: 2, browser: "chrome" });
     port.reply({ id: port.sent[0].id, ok: true, v: 1, min: 1, app: "1", libs: [], inbox: "收集箱" });
     expect(await h).toMatchObject({ ok: true, inbox: "收集箱" });
     const d = c.dirs("u", "a");
@@ -170,5 +170,32 @@ describe("HostClient", () => {
       await vi.advanceTimersByTimeAsync(IDLE_MS * 2);
       expect(c.closed).toBe(false);
     });
+  });
+});
+
+describe("HostClient panel requests", () => {
+  it("tree sends lib and returns the reply as is", async () => {
+    const port = new FakePort();
+    const c = new HostClient(() => port);
+    const p = c.tree("u");
+    await tick();
+    expect(port.sent[0]).toMatchObject({ type: "tree", v: 2, lib: "u" });
+    const dirs = [{ rel: "a", name: "a", depth: 0 }];
+    port.reply({ id: port.sent[0].id, ok: true, dirs, truncated: false });
+    expect(await p).toMatchObject({ ok: true, dirs, truncated: false });
+  });
+  it("reveal sends the token", async () => {
+    const port = new FakePort();
+    const c = new HostClient(() => port);
+    const p = c.reveal("t");
+    await tick();
+    expect(port.sent[0]).toMatchObject({ type: "reveal", v: 2, token: "t" });
+    port.reply({ id: port.sent[0].id, ok: false, code: "revealGone" });
+    expect(await p).toEqual({ ok: false, code: "revealGone" });
+  });
+  it("hasPanel needs protocol 2", () => {
+    const h = { min: 1, app: "", libs: [], inbox: "" };
+    expect(hasPanel({ ...h, v: 1 } as Hello)).toBe(false);
+    expect(hasPanel({ ...h, v: 2 } as Hello)).toBe(true);
   });
 });

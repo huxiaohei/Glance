@@ -9,6 +9,7 @@ import {
   type Hello,
   type HelloInfo,
   type Reply,
+  type TreeList,
   type Request,
 } from "./proto";
 
@@ -111,6 +112,14 @@ export class HostClient {
 
   dirs(lib: string, rel: string): Promise<Reply<{ dirs: string[] }>> {
     return this.queue(() => this.ask({ type: "dirs", id: this.id(), v: PROTO, lib, rel }));
+  }
+
+  tree(lib: string): Promise<Reply<TreeList>> {
+    return this.queue(() => this.ask({ type: "tree", id: this.id(), v: PROTO, lib }));
+  }
+
+  reveal(token: string): Promise<Reply<{}>> {
+    return this.queue(() => this.ask({ type: "reveal", id: this.id(), v: PROTO, token }));
   }
 
   collect(meta: CollectMeta, bytes: Uint8Array): Promise<Reply<CollectResult>> {

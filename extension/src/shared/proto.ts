@@ -1,5 +1,5 @@
 // 与本机收件进程（src-tauri/src/collect/proto.rs）一致的协议类型。
-export const PROTO = 1;
+export const PROTO = 2;
 /** 本扩展还能接受的最旧协议版本。 */
 export const PROTO_MIN = 1;
 /** 正式构建连正式主机名；开发构建（vite --mode development）连 .dev。 */
@@ -44,11 +44,31 @@ export interface CollectResult {
   status: "saved" | "exists";
   name: string;
   place: string;
+  /** 在 Glance 中查看用的令牌（协议 2）。 */
+  reveal?: string;
+}
+
+export interface TreeDir {
+  rel: string;
+  name: string;
+  depth: number;
+}
+
+export interface TreeList {
+  dirs: TreeDir[];
+  truncated: boolean;
+}
+
+/** 主机支持 tree 与 reveal（协议 ≥ 2）。 */
+export function hasPanel(hello: Hello): boolean {
+  return hello.v >= 2;
 }
 
 export type Request =
   | ({ type: "hello"; id: string; v: number } & HelloInfo)
   | { type: "dirs"; id: string; v: number; lib: string; rel: string }
+  | { type: "tree"; id: string; v: number; lib: string }
+  | { type: "reveal"; id: string; v: number; token: string }
   | ({ type: "begin"; id: string; v: number; size: number } & CollectMeta)
   | { type: "chunk"; id: string; seq: number; data: string }
   | { type: "end"; id: string };

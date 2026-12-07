@@ -41,6 +41,12 @@
   "err_queueFailed": {
     "message": "Could not record the pending annotations"
   },
+  "err_revealGone": {
+    "message": "This image is no longer there, so it can't be shown in Glance"
+  },
+  "err_revealFailed": {
+    "message": "Glance could not open this image"
+  },
   "err_unknownRequest": {
     "message": "Glance does not know this request. Please update Glance"
   },

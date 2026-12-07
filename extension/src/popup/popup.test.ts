@@ -61,11 +61,11 @@ describe("连接状态", () => {
   it("两种版本过旧", () => {
     expect(connState({ ...hello, v: 0 })).toBe("hostOld");
     expect(connState(null, "version")).toBe("extOld");
-    expect(connState({ ...hello, min: 2 })).toBe("extOld");
+    expect(connState({ ...hello, min: 3 })).toBe("extOld");
     expect(connState(hello)).toBe("ok");
   });
   it("版本过旧时文案与动作", async () => {
-    replies.hello = { ...hello, min: 2 };
+    replies.hello = { ...hello, min: 3 };
     await open();
     expect(q("[data-field=status]").textContent).toBe("popup_extOld");
     expect((q("[data-action=full]") as HTMLButtonElement).disabled).toBe(true);

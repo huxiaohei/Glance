@@ -18,6 +18,8 @@ export const ERR_CODES = [
   "disconnected",
   "noHost",
   "fetchFailed",
+  "revealGone",
+  "revealFailed",
 ] as const;
 
 export function errorMessageKey(code: string): string {

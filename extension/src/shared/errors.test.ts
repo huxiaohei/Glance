@@ -14,7 +14,7 @@ describe("errors", () => {
     }
   });
   it("covers host codes", () => {
-    for (const c of ["noLibrary", "sequence", "badRequest", "unknownRequest", "disconnected", "noHost", "fetchFailed"])
+    for (const c of ["noLibrary", "sequence", "badRequest", "unknownRequest", "disconnected", "noHost", "fetchFailed", "revealGone", "revealFailed"])
       expect(ERR_CODES).toContain(c);
   });
 });

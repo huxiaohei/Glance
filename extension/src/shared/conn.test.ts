@@ -9,7 +9,7 @@ describe("connState", () => {
     expect(connState(null, "disconnected")).toBe("noHost");
     expect(connState(null, "version")).toBe("extOld");
     expect(connState({ ...h, v: 0 })).toBe("hostOld");
-    expect(connState({ ...h, min: 2 })).toBe("extOld");
+    expect(connState({ ...h, min: 3 })).toBe("extOld");
     expect(connState(h)).toBe("ok");
   });
 });

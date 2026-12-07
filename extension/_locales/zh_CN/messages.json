@@ -41,6 +41,12 @@
   "err_queueFailed": {
     "message": "没能记下待登记的标注"
   },
+  "err_revealGone": {
+    "message": "这张图已不在原处，没法在 Glance 中查看"
+  },
+  "err_revealFailed": {
+    "message": "Glance 没能打开这张图"
+  },
   "err_unknownRequest": {
     "message": "Glance 不认识这个请求，请更新 Glance"
   },
