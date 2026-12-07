@@ -31,6 +31,24 @@ button.primary { background: ${ACCENT}; border-color: ${ACCENT}; color: #fff; }
 @keyframes slide { from { transform: translate(100%, -50%); } to { transform: translate(0, -50%); } }
 .zone .item { border-style: dashed; padding: 14px 10px; word-break: break-all; }
 .zone .item.over { border-color: ${ACCENT}; background: rgba(76,154,255,.18); }
+.drop-panel { position: fixed; top: 24px; left: 50%; transform: translateX(-50%); width: min(560px, calc(100vw - 32px)); height: 300px; display: flex; gap: 12px; animation: drop-in .12s ease-out; }
+@keyframes drop-in { from { opacity: 0; transform: translate(-50%, -8px); } to { opacity: 1; transform: translate(-50%, 0); } }
+.drop-panel .inbox { flex: none; width: 180px; display: flex; align-items: center; justify-content: center; text-align: center; white-space: pre-line; word-break: break-all; padding: 10px; border: 1px dashed ${LINE}; border-radius: 8px; }
+.drop-panel .inbox.over { border-color: ${ACCENT}; background: rgba(76,154,255,.18); }
+.drop-panel .inbox[aria-disabled="true"] { opacity: .45; color: ${MUTED}; }
+.drop-panel .right { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+.drop-panel .tabs { display: flex; gap: 6px; overflow: hidden; flex: none; }
+.drop-panel .tab { padding: 3px 10px; white-space: nowrap; }
+.drop-panel .tab[aria-selected="true"] { border-color: ${ACCENT}; }
+.drop-panel .tab.over { background: rgba(76,154,255,.18); }
+.drop-panel .list { flex: 1; min-height: 0; overflow: auto; }
+.drop-panel .heading { color: ${MUTED}; font-size: 12px; padding: 6px 8px 2px; }
+.drop-panel .row { padding: 4px 8px; border-radius: 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.drop-panel .row.over { background: rgba(76,154,255,.25); }
+.drop-panel .mark { display: inline-block; width: 14px; color: ${MUTED}; }
+.drop-panel .truncated { color: ${MUTED}; padding: 6px 8px; }
+.drop-panel .more { flex: none; border-style: dashed; }
+.drop-panel .more.over { border-color: ${ACCENT}; background: rgba(76,154,255,.18); }
 .backdrop { position: fixed; inset: 0; background: rgba(0,0,0,.35); display: flex; align-items: center; justify-content: center; pointer-events: auto; }
 .picker { width: 340px; max-height: 70vh; display: flex; flex-direction: column; gap: 8px; }
 .picker .list { overflow: auto; display: flex; flex-direction: column; gap: 4px; }

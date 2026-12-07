@@ -322,5 +322,28 @@
   },
   "toast_revealGone": {
     "message": "Open Glance to see it"
+  },
+  "panel_inbox": {
+    "message": "Drop here\nto save to $p1$",
+    "placeholders": {
+      "p1": {
+        "content": "$1"
+      }
+    }
+  },
+  "panel_noDefault": {
+    "message": "Set a default library in Glance first"
+  },
+  "panel_recent": {
+    "message": "Recent"
+  },
+  "panel_all": {
+    "message": "All folders"
+  },
+  "panel_more": {
+    "message": "+ New or choose folder…"
+  },
+  "panel_truncated": {
+    "message": "There are more. Use \"New or choose folder…\""
   }
 }

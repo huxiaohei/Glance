@@ -3,7 +3,7 @@ import type { Target } from "../shared/targets";
 const IMG_URL = /\.(png|jpe?g|gif|webp|avif|bmp|svg)(\?|#|$)/i;
 
 /** 拖动的是不是图片：`<img>`（含 `<picture>` 里的）、或拖拽数据里有图片网址。 */
-function imageSrc(e: DragEvent): string | null {
+export function imageSrc(e: DragEvent): string | null {
   const t = e.target;
   if (t instanceof Element) {
     const img = t instanceof HTMLImageElement ? t : t.closest("picture")?.querySelector("img") ?? null;

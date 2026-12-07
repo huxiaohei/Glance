@@ -2,11 +2,15 @@
 import { MAX_BYTES, readCapped } from "../background/fetchImage";
 import { toBase64 } from "../shared/base64";
 import { newGroupId } from "../shared/groupId";
-import type { CollectMsg, CollectPageMsg, CountMsg, FullPrepareMsg, FullRestoreMsg, FullScrollMsg, HideUiMsg, RegionReply, SelectRegionMsg, DirsMsg, FetchMsg, FetchReply, PickMsg, RevealMsg, StateMsg, StateReply, ToastMsg } from "../shared/messages";
+import type { CollectMsg, CollectPageMsg, CountMsg, FullPrepareMsg, FullRestoreMsg, FullScrollMsg, HideUiMsg, RegionReply, SelectRegionMsg, DirsMsg, FetchMsg, FetchReply, PickMsg, RevealMsg, TreeMsg, StateMsg, StateReply, ToastMsg } from "../shared/messages";
 import { dialogTargets, targetLabel, type Target } from "../shared/targets";
+import type { Reply, TreeList } from "../shared/proto";
+import { getDragPanel } from "../shared/storage";
 import { findCandidates, type Candidate } from "../shared/pageImages";
 import { openCollectDialog } from "./collectDialog";
+import { installDropPanel } from "./dropPanel";
 import { installDropZone } from "./dropZone";
+import { TreeCache } from "./panelModel";
 import { openPicker } from "./picker";
 import { restoreFull, prepareFull, scrollFull } from "./fullPage";
 import { selectRegion } from "./region";
@@ -30,7 +34,7 @@ async function fetchHere(url: string): Promise<FetchReply> {
   }
 }
 
-const ask = <T>(m: StateMsg | DirsMsg): Promise<T> => chrome.runtime.sendMessage(m) as Promise<T>;
+const ask = <T>(m: StateMsg | DirsMsg | TreeMsg): Promise<T> => chrome.runtime.sendMessage(m) as Promise<T>;
 
 /** 让 Glance 打开刚收的图；应答缺失、发送出错或失败都提示去 Glance 里看。 */
 async function reveal(token: string) {
@@ -199,17 +203,46 @@ if (claimInstance(globalThis, undefined, isTop ? document : undefined)) {
   if (isTop) {
     let hello: StateReply["hello"] = null;
     const label = (t: Target) => (hello ? targetLabel(t, hello, msg) || msg("picker_unknown") : "");
-    installDropZone(
+    const dirs = async (lib: string, rel: string) => {
+      const r = await ask<{ ok: boolean; dirs?: string[] }>({ type: "glance:dirs", lib, rel });
+      return r?.ok && r.dirs ? r.dirs : [];
+    };
+    // 同一页面 10 秒内复用目录树；失败、无应答（后台参数不合法）都按 null
+    const trees = new TreeCache(async (lib) => {
+      const r = await ask<Reply<TreeList> | undefined>({ type: "glance:tree", lib });
+      return r && r.ok ? { dirs: r.dirs, truncated: r.truncated } : null;
+    });
+    installDropPanel(
       document,
       mountHost, // 第一次需要界面时才挂宿主
-      async () => {
-        const s = await ask<StateReply>({ type: "glance:state" });
-        hello = s?.hello ?? null;
-        if (!s?.hello || s.hello.libs.length === 0) return [];
-        return [{ lib: null, rel: "" }, ...s.recent.slice(0, 2)];
+      {
+        state: async () => {
+          const s = await ask<StateReply>({ type: "glance:state" });
+          hello = s?.hello ?? null;
+          return { hello, recent: s?.recent ?? [] };
+        },
+        tree: (lib) => trees.get(lib),
+        label,
+        pick: (h) => openPicker(mountHost(), h, dirs),
+        enabled: getDragPanel,
       },
       collect,
-      label,
+      {
+        // 协议 1 的旧 Glance：原来的右侧投放区
+        legacy: () =>
+          installDropZone(
+            document,
+            mountHost,
+            async () => {
+              const s = await ask<StateReply>({ type: "glance:state" });
+              hello = s?.hello ?? null;
+              if (!s?.hello || s.hello.libs.length === 0) return [];
+              return [{ lib: null, rel: "" }, ...s.recent.slice(0, 2)];
+            },
+            collect,
+            label,
+          ),
+      },
     );
   }
 }

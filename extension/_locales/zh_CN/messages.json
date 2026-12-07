@@ -322,5 +322,28 @@
   },
   "toast_revealGone": {
     "message": "请到 Glance 里查看"
+  },
+  "panel_inbox": {
+    "message": "拖到这里\n收进 $p1$",
+    "placeholders": {
+      "p1": {
+        "content": "$1"
+      }
+    }
+  },
+  "panel_noDefault": {
+    "message": "先在 Glance 里设一个默认素材库"
+  },
+  "panel_recent": {
+    "message": "最近"
+  },
+  "panel_all": {
+    "message": "全部文件夹"
+  },
+  "panel_more": {
+    "message": "＋ 新建或选择文件夹…"
+  },
+  "panel_truncated": {
+    "message": "还有更多，用“新建或选择文件夹…”"
   }
 }
