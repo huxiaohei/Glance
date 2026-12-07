@@ -399,3 +399,14 @@
 }
 .ext-tip-actions { display: flex; gap: 8px; align-items: center; }
 .ext-tip-actions button:not(.ext-tip-dismiss) { border-color: var(--accent); }
+
+/* 目录树标题行：标题按钮占满，右端“＋” */
+.dir-tree-head { flex: none; display: flex; align-items: center; }
+.dir-tree-head .dir-tree-title { flex: 1; min-width: 0; width: auto; }
+.dir-tree-add { flex: none; margin-right: var(--gap); padding: 0 6px; line-height: 20px; font-size: 16px; background: none; border: 0; color: var(--text-dim); cursor: pointer; }
+.dir-tree-add:hover { color: var(--text); }
+/* 目录树里的原地编辑行 */
+.dir-edit { box-sizing: border-box; padding-right: calc(2 * var(--gap)); padding-top: 2px; padding-bottom: 2px; }
+.dir-edit-input { width: 100%; box-sizing: border-box; font: inherit; padding: 2px 6px; }
+.dir-edit-input[aria-invalid="true"] { outline: 1px solid var(--danger); }
+.dir-edit-error { margin-top: 2px; font-size: 12px; color: var(--danger); }

@@ -372,18 +372,44 @@ describe("目录树右键菜单", () => {
     const { buildDirMenu } = await import("./contextMenu");
     const { libraryAdd } = await import("../ipc/api");
     const nodes = buildDirMenu("a/b");
-    expect(labels(nodes)).toEqual([T("annot.makeLibrary")]);
-    (nodes[0] as Item).run();
+    expect(labels(nodes)).toEqual([T("menu.dir.newChild"), T("menu.dir.rename"), T("menu.dir.trash"), "-", T("annot.makeLibrary")]);
+    (nodes[4] as Item).run();
     expect(libraryAdd).toHaveBeenLastCalledWith({ kind: "dir", rel: "a/b" });
-    (buildDirMenu("")[0] as Item).run();
+    (buildDirMenu("")[1] as Item).run();
     expect(libraryAdd).toHaveBeenLastCalledWith({ kind: "root" });
+  });
+
+  it("根目录一行只有“新建子文件夹”与“设为素材库”", async () => {
+    const { buildDirMenu } = await import("./contextMenu");
+    expect(labels(buildDirMenu(""))).toEqual([T("menu.dir.newChild"), T("annot.makeLibrary")]);
+  });
+
+  it("素材库目录：重命名与删除置灰，后面带一条置灰的说明项", async () => {
+    const { buildDirMenu } = await import("./contextMenu");
+    const { useLibrary } = await import("../stores/library");
+    useLibrary.setState({ rootLibs: [{ id: 1, rel: "lib" }], rootInboxRel: null });
+    const nodes = buildDirMenu("lib") as Item[];
+    expect(labels(nodes)).toEqual([T("menu.dir.newChild"), T("menu.dir.rename"), T("menu.dir.trash"), T("dir.guard.library"), "-", T("annot.makeLibrary")]);
+    expect(nodes.filter((n) => n.kind === "item").map((n) => n.enabled)).toEqual([true, false, false, false, true]);
+    useLibrary.setState({ rootLibs: [], rootInboxRel: null });
+  });
+
+  it("“新建子文件夹”以该目录为父开始新建", async () => {
+    const { buildDirMenu } = await import("./contextMenu");
+    const { useDirEdit } = await import("../stores/dirEdit");
+    useDirEdit.setState({ edit: null });
+    (buildDirMenu("a")[0] as Item).run();
+    expect(useDirEdit.getState().edit).toEqual({ kind: "new", parent: "a" });
+    useDirEdit.setState({ edit: null });
   });
 
   it("showDirMenu 把菜单交给 popup", async () => {
     const { showDirMenu } = await import("./contextMenu");
     vi.mocked(popup).mockClear();
     showDirMenu("a");
-    expect(vi.mocked(popup).mock.calls[0][0].map((n) => (n.kind === "item" ? n.label : "-"))).toEqual([T("annot.makeLibrary")]);
+    expect(vi.mocked(popup).mock.calls[0][0].map((n) => (n.kind === "item" ? n.label : "-"))).toEqual([
+      T("menu.dir.newChild"), T("menu.dir.rename"), T("menu.dir.trash"), "-", T("annot.makeLibrary"),
+    ]);
   });
 });
 

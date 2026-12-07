@@ -18,6 +18,9 @@ import { addLibrary, removeLibrary, setDefaultLibrary } from "./libraryActions";
 import { useLibrary } from "../stores/library";
 import { openDupDialog } from "../stores/dupDialog";
 import type { LibraryInfo, SmartFolder } from "../ipc/types";
+import { trashDir } from "./dirOps";
+import { dirGuard } from "../lib/dirGuard";
+import { startNewDir, startRenameDir } from "../stores/dirEdit";
 import { deleteSmart, editSmart, renameSmart } from "./smartActions";
 import { singleSource } from "./singleSource";
 import { batchTargets } from "../views/grid/gridCommands";
@@ -201,12 +204,34 @@ function popupQuietly(nodes: MenuNode[]): void {
   });
 }
 
-/** 目录树里一行的右键菜单：“设为素材库”。rel 为 "" 是“全部图片”一行，即当前根目录。 */
+/** 目录树里一行的右键菜单：新建子文件夹、重命名、移到废纸篓，再是“设为素材库”。rel 为 "" 是“全部图片”一行，即当前根目录，只有新建与设为素材库。
+ *  素材库、含素材库、收集箱的目录重命名与删除置灰，并加一条置灰的说明项（原生菜单没有悬停提示）。 */
 export function buildDirMenu(rel: string): MenuNode[] {
   // 搜索会话里的目录树是虚拟的，没有可登记的真实目录
   if (isSearchRoot(useCatalog.getState().root)) return [];
   const target = rel === "" ? ({ kind: "root" } as const) : ({ kind: "dir", rel } as const);
-  return [{ kind: "item", label: t("annot.makeLibrary"), enabled: true, run: () => void addLibrary(target) }];
+  const out: MenuNode[] = [{ kind: "item", label: t("menu.dir.newChild"), enabled: true, run: () => startNewDir(rel) }];
+  if (rel !== "") {
+    const { rootLibs, rootInboxRel } = useLibrary.getState();
+    const guard = dirGuard(rel, rootLibs, rootInboxRel);
+    const free = guard === null;
+    out.push(
+      { kind: "item", label: t("menu.dir.rename"), enabled: free, run: () => startRenameDir(rel) },
+      { kind: "item", label: t("menu.dir.trash"), enabled: free, run: () => void trashDirNode(rel) },
+    );
+    if (!free) out.push({ kind: "item", label: t(`dir.guard.${guard}`), enabled: false, run: () => {} });
+    out.push({ kind: "separator" });
+  }
+  out.push({ kind: "item", label: t("annot.makeLibrary"), enabled: true, run: () => void addLibrary(target) });
+  return out;
+}
+
+/** 删除目录：里面的图张数取目录树的合计（含下级），空目录不用确认 */
+async function trashDirNode(rel: string): Promise<void> {
+  const { entries } = useCatalog.getState();
+  let n = 0;
+  for (const e of entries.values()) if (e.relPath.startsWith(rel + "/")) n++;
+  await trashDir(rel, n);
 }
 
 export function showDirMenu(rel: string): void {

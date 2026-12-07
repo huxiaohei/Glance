@@ -1,0 +1,108 @@
+// @vitest-environment jsdom
+import { act, fireEvent, render } from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("../../ipc/api");
+vi.mock("../../app/nativeMenu", () => ({ popup: vi.fn(async () => {}) }));
+vi.mock("../../app/dirOps", async (orig) => ({
+  ...(await orig<typeof import("../../app/dirOps")>()),
+  createDir: vi.fn(async () => null),
+  renameDir: vi.fn(async () => null),
+  openSubdir: vi.fn(async () => {}),
+}));
+vi.mock("../../app/fileOps", async (orig) => ({ ...(await orig<typeof import("../../app/fileOps")>()), transferTo: vi.fn(async () => {}) }));
+
+import { createDir, openSubdir, renameDir } from "../../app/dirOps";
+import { transferTo } from "../../app/fileOps";
+import { fileCommands } from "../../app/fileCommands";
+import { findCommand, registerCommands } from "../../app/commands";
+import { t } from "../../i18n";
+import { useCatalog } from "../../stores/catalog";
+import { useDirEdit } from "../../stores/dirEdit";
+import { useLibrary } from "../../stores/library";
+import { useListView } from "../../stores/listView";
+import { useSelection } from "../../stores/selection";
+import DirTree from "./DirTree";
+
+const nodes = [
+  { dir: "a", name: "a", depth: 0, count: 1, total: 2 },
+  { dir: "a/b", name: "b", depth: 1, count: 1, total: 1 },
+  { dir: "c", name: "c", depth: 0, count: 0, total: 0 },
+];
+const setRoot = (recursive: boolean) =>
+  useCatalog.setState({ root: { generation: 1, kind: "folder", path: "/r", name: "r", recursive, focus: null } });
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  useDirEdit.setState({ edit: null });
+  useLibrary.setState({ rootLibs: [], rootInboxRel: null });
+  useListView.setState({ dirFilter: null, sidebarCollapsed: { libraries: false, smart: false, tags: false, tree: false } });
+  setRoot(true);
+});
+
+describe("DirTree 原地编辑", () => {
+  it("点“＋”在当前选中目录下插入编辑行，提交调用 createDir", async () => {
+    useListView.setState({ dirFilter: "a" });
+    const { container, getByLabelText } = render(<DirTree nodes={nodes} total={3} />);
+    fireEvent.click(getByLabelText(t("tree.newDir")));
+    expect(useDirEdit.getState().edit).toEqual({ kind: "new", parent: "a" });
+    const rows = [...container.querySelectorAll(".dir-item, .dir-edit")];
+    const i = rows.findIndex((r) => r.classList.contains("dir-edit"));
+    expect(rows[i - 1].getAttribute("title")).toBe("a");
+    const input = container.querySelector(".dir-edit input") as HTMLInputElement;
+    expect(input.value).toBe(t("dir.new.default"));
+    await act(async () => { fireEvent.keyDown(input, { key: "Enter" }); });
+    expect(createDir).toHaveBeenCalledWith("a", t("dir.new.default"));
+    expect(useDirEdit.getState().edit).toBeNull();
+  });
+
+  it("新建带 then 时走 transferTo newChild", async () => {
+    const then = { copy: true, ids: [1 as never], names: new Map() };
+    useDirEdit.setState({ edit: { kind: "new", parent: "", then } });
+    const { container } = render(<DirTree nodes={nodes} total={3} />);
+    const input = container.querySelector(".dir-edit input") as HTMLInputElement;
+    await act(async () => { fireEvent.keyDown(input, { key: "Enter" }); });
+    expect(transferTo).toHaveBeenCalledWith("copy", { kind: "newChild", parent: "", name: t("dir.new.default") }, { ids: then.ids, names: then.names });
+    expect(createDir).not.toHaveBeenCalled();
+  });
+
+  it("双击目录名进入改名，提交调用 renameDir", async () => {
+    const { container } = render(<DirTree nodes={nodes} total={3} />);
+    fireEvent.doubleClick(container.querySelector(".dir-item[title='a/b']")!);
+    expect(useDirEdit.getState().edit).toEqual({ kind: "rename", dir: "a/b" });
+    const input = container.querySelector(".dir-edit input") as HTMLInputElement;
+    expect(input.value).toBe("b");
+    fireEvent.change(input, { target: { value: "bb" } });
+    await act(async () => { fireEvent.keyDown(input, { key: "Enter" }); });
+    expect(renameDir).toHaveBeenCalledWith("a/b", "bb");
+  });
+
+  it("双击受守卫的目录不进入改名", () => {
+    useLibrary.setState({ rootLibs: [{ id: 1, rel: "a" }] });
+    const { container } = render(<DirTree nodes={nodes} total={3} />);
+    fireEvent.doubleClick(container.querySelector(".dir-item[title='a']")!);
+    expect(useDirEdit.getState().edit).toBeNull();
+  });
+
+  it("非递归会话点子目录调用 openSubdir，不设筛选", () => {
+    setRoot(false);
+    const { container } = render(<DirTree nodes={nodes} total={3} />);
+    fireEvent.click(container.querySelector(".dir-item[title='a/b']")!);
+    expect(openSubdir).toHaveBeenCalledWith("a/b");
+    expect(useListView.getState().dirFilter).toBeNull();
+  });
+
+  it("Mod+Shift+N 有选中图时也只新建空文件夹", () => {
+    const off = registerCommands(fileCommands(false));
+    try {
+      useSelection.setState({ ids: new Set([1, 2] as never[]), focus: 1 as never, anchor: 1 as never });
+      const c = findCommand({ key: "N", ctrlKey: true, metaKey: false, altKey: false, shiftKey: true } as KeyboardEvent, "grid", false, false);
+      expect(c?.id).toBe("dir.new");
+      c!.run({ shift: true, repeat: false });
+      const e = useDirEdit.getState().edit;
+      expect(e).toEqual({ kind: "new", parent: "" });
+    } finally {
+      off();
+    }
+  });
+});

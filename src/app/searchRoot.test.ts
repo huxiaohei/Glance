@@ -104,9 +104,9 @@ describe("搜索会话里各处的行为（设计 9.3）", () => {
     expect(refreshSearch).not.toHaveBeenCalled();
   });
 
-  it("右键菜单：目录树行的菜单在搜索会话里没有“设为素材库”", () => {
+  it("右键菜单：目录树行的菜单在搜索会话里没有任何项", () => {
     openRoot(folder);
-    expect(buildDirMenu("a")).toHaveLength(1);
+    expect(buildDirMenu("a")).toHaveLength(5);
     openRoot(search);
     expect(buildDirMenu("a")).toEqual([]);
   });

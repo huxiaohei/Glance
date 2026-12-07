@@ -112,8 +112,10 @@ describe("Sidebar", () => {
     const { container } = render(<Sidebar nodes={[{ dir: "a/b", name: "b", depth: 1, count: 1, total: 1 }]} total={1} />);
     await act(async () => void fireEvent.contextMenu(container.querySelector('[data-drop-dir="a/b"]')!));
     const nodes = vi.mocked(popup).mock.calls[0][0];
-    expect(nodes.map((n) => (n.kind === "item" ? n.label : "|"))).toEqual([t("annot.makeLibrary")]);
-    await act(async () => (nodes[0] as { run(): void }).run());
+    expect(nodes.map((n) => (n.kind === "item" ? n.label : "|"))).toEqual([
+      t("menu.dir.newChild"), t("menu.dir.rename"), t("menu.dir.trash"), "|", t("annot.makeLibrary"),
+    ]);
+    await act(async () => (nodes[4] as { run(): void }).run());
     expect(libraryAdd).toHaveBeenCalledWith({ kind: "dir", rel: "a/b" });
   });
 

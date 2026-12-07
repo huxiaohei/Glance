@@ -3,6 +3,9 @@ import { singleSource } from "./singleSource";
 import { canPaste, pasteClipboard } from "./paste";
 import { copyImage, copyPaths, pickAndTransfer, revealFirst, transferToNewChild, trashTargets, undoLast } from "./fileOps";
 import { startRename } from "../stores/rename";
+import { startNewDir } from "../stores/dirEdit";
+import { useCatalog } from "../stores/catalog";
+import { isSearchRoot } from "../lib/rootKind";
 import { IS_MAC } from "./keys";
 
 /** 页面上没有选中的文字：有的话 Mod+C 留给系统复制文字（例如详情面板里的文字）。 */
@@ -35,6 +38,21 @@ export function fileCommands(isMac: boolean): Command[] {
       views: ["grid", "single"],
       when: notBasket,
       run: () => startRename(),
+    },
+    {
+      id: "dir.new",
+      title: "cmd.dir.new",
+      category: "cmd.cat.file",
+      // 永远只新建空文件夹，有选中的图也不带它们进去
+      keys: ["Mod+Shift+N"],
+      views: ["grid"],
+      when: () => {
+        const root = useCatalog.getState().root;
+        return root !== null && !isSearchRoot(root);
+      },
+      run: (ctx) => {
+        if (!ctx.repeat) startNewDir();
+      },
     },
     {
       id: "file.moveTo",
