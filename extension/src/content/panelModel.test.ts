@@ -45,6 +45,12 @@ describe("defaultLib", () => {
   it("default 缺省取第一个在线库", () => {
     expect(defaultLib(hello({}), [])).toBe("u1");
   });
+  it("最近目标是收集箱（lib 为 null）时按 hello.default 处理", () => {
+    expect(defaultLib(hello({ default: "u2" }), [{ lib: null, rel: "" }, { lib: "u1", rel: "" }])).toBe("u2");
+  });
+  it("hello.default 离线时跳过收集箱项看下一项", () => {
+    expect(defaultLib(hello({ default: "u3" }), [{ lib: null, rel: "" }, { lib: "u1", rel: "" }])).toBe("u1");
+  });
   it("没有在线库返回 null", () => {
     expect(defaultLib(hello({ libs: [{ uid: "u3", name: "三", offline: true }] }), [])).toBeNull();
   });
@@ -79,6 +85,18 @@ describe("TreeCache", () => {
     expect(await c.get("a")).toBe(list);
     expect(fetch).toHaveBeenCalledTimes(3);
   });
+  it("fetch 同步抛错后下一次 get 会重取", async () => {
+    const fetch = vi
+      .fn<(l: string) => Promise<TreeList | null>>()
+      .mockImplementationOnce(() => {
+        throw new Error("sync");
+      })
+      .mockResolvedValue(list);
+    const c = new TreeCache(fetch, () => 0);
+    expect(await c.get("a")).toBeNull();
+    expect(await c.get("a")).toBe(list);
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
   it("并发 get 共用一次请求", async () => {
     const fetch = vi.fn(async () => list);
     const c = new TreeCache(fetch, () => 0);
@@ -94,12 +112,18 @@ describe("edgeDir", () => {
     expect(edgeDir(390, rect)).toBe(1);
     expect(edgeDir(250, rect)).toBe(0);
   });
+  it("恰好 32 px 处不触发（严格小于 / 大于）", () => {
+    expect(edgeDir(132, rect)).toBe(0);
+    expect(edgeDir(131, rect)).toBe(-1);
+    expect(edgeDir(368, rect)).toBe(0);
+    expect(edgeDir(369, rect)).toBe(1);
+  });
 });
 
 describe("validFolderName", () => {
-  it.each(["CON", "con", "com1.txt", "LPT9", "a.", "a ", "a*b", "a/b", "a\\b", "a:b", "a?b", 'a"b', "a<b", "a>b", "a|b", ".", "..", "", "   ", ".glance", ".GLANCE", ".glance.", "node_modules", ".git"])(
+  it.each(["CON", "con", "com1.txt", "LPT9", "a.", "a ", "a*b", "a/b", "a\\b", "a:b", "a?b", 'a"b', "a<b", "a>b", "a|b", ".", "..", "", "   ", ".glance", ".GLANCE", ".glance.", ".glance ", "node_modules", ".git"])(
     "拒绝 %j",
     (n) => expect(validFolderName(n)).toBe(false),
   );
-  it.each(["谷歌商店", "CONx", "a.b", "COM0", "com10", "素材 2"])("接受 %j", (n) => expect(validFolderName(n)).toBe(true));
+  it.each(["谷歌商店", "CONx", "a.b", "COM0", "COM0.txt", "com10", "素材 2"])("接受 %j", (n) => expect(validFolderName(n)).toBe(true));
 });

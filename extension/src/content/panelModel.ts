@@ -29,8 +29,13 @@ export function visibleRows(dirs: TreeDir[], expanded: Set<string>): Row[] {
 /** 面板默认停的库：最近目标里第一个在线的库 → hello.default → 第一个在线库 → null。 */
 export function defaultLib(hello: Hello, recent: Target[]): string | null {
   const online = new Set(hello.libs.filter((l) => !l.offline).map((l) => l.uid));
-  for (const t of recent) if (t.lib !== null && online.has(t.lib)) return t.lib;
-  if (hello.default !== undefined && online.has(hello.default)) return hello.default;
+  const def = hello.default !== undefined && online.has(hello.default) ? hello.default : null;
+  // lib 为 null 的最近目标是默认库的收集箱，按默认库算。
+  for (const t of recent) {
+    const lib = t.lib === null ? def : t.lib;
+    if (lib !== null && online.has(lib)) return lib;
+  }
+  if (def !== null) return def;
   return hello.libs.find((l) => !l.offline)?.uid ?? null;
 }
 
@@ -50,19 +55,23 @@ export class TreeCache {
     if (hit && this.now() - hit.at < this.ttlMs) return Promise.resolve(hit.value);
     const running = this.pending.get(lib);
     if (running) return running;
-    const p = (async () => {
-      try {
-        const value = await this.fetch(lib);
+    let p: Promise<TreeList | null>;
+    try {
+      p = this.fetch(lib);
+    } catch {
+      return Promise.resolve(null); // 同步抛错：不进 pending
+    }
+    const tracked = p.then(
+      (value) => {
         if (value) this.done.set(lib, { at: this.now(), value });
         return value;
-      } catch {
-        return null;
-      } finally {
-        this.pending.delete(lib);
-      }
-    })();
-    this.pending.set(lib, p);
-    return p;
+      },
+      () => null,
+    ).finally(() => {
+      if (this.pending.get(lib) === tracked) this.pending.delete(lib);
+    });
+    this.pending.set(lib, tracked);
+    return tracked;
   }
 }
 
