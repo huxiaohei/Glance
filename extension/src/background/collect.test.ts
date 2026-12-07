@@ -40,14 +40,14 @@ describe("collectOne", () => {
     expect([...bytes]).toEqual([1, 2, 3]);
     expect((await getState()).recent).toEqual([target]);
     expect(rebuildMenu).toHaveBeenCalled();
-    expect(toasts()).toEqual([{ type: "glance:toast", kind: "saved", text: "toast_saved|Refs / cats|b.png" }]);
+    expect(toasts()).toEqual([{ type: "glance:toast", kind: "saved", text: "toast_saved|Refs / cats|b.png", thumb: "https://a/b.png" }]);
     expect(h.sent[0].tabId).toBe(4);
   });
 
   it("exists: shows the already-in toast", async () => {
     collect.mockResolvedValue({ ok: true, status: "exists", name: "b.png", place: "收集箱" });
     await collectOne(item(), { id: 4 }, deps);
-    expect(toasts()).toEqual([{ type: "glance:toast", kind: "exists", text: "toast_exists|收集箱|b.png" }]);
+    expect(toasts()).toEqual([{ type: "glance:toast", kind: "exists", text: "toast_exists|收集箱|b.png", thumb: "https://a/b.png" }]);
   });
 
   it("badTarget: drops the target from recent and rebuilds the menu", async () => {
@@ -74,6 +74,25 @@ describe("collectOne", () => {
     expect(collect).not.toHaveBeenCalled();
     expect(toasts().at(-1)).toMatchObject({ kind: "error", text: "err_fetchFailed" });
     vi.unstubAllGlobals();
+  });
+
+  it("single collect toast carries reveal token and thumb", async () => {
+    collect.mockResolvedValue({ ok: true, status: "saved", name: "b.png", place: "p", reveal: "ab" });
+    await collectOne(item(), { id: 4 }, deps);
+    expect(toasts()[0]).toMatchObject({ kind: "saved", reveal: "ab", thumb: "https://a/b.png" });
+  });
+
+  it("thumb omitted for blob: and other unsafe src", async () => {
+    collect.mockResolvedValue({ ok: true, status: "saved", name: "b.png", place: "p", reveal: "ab" });
+    for (const src of ["blob:https://a/x", "javascript:alert(1)", "data:text/html,hi", "file:///x.png"]) {
+      h.sent.length = 0;
+      await collectOne(item({ src }), { id: 4 }, deps);
+      expect(toasts()[0]).not.toHaveProperty("thumb");
+      expect(toasts()[0]).toMatchObject({ reveal: "ab" });
+    }
+    h.sent.length = 0;
+    await collectOne(item({ src: "DATA:image/png;base64,AA" }), { id: 4 }, deps);
+    expect(toasts()[0].thumb).toBe("DATA:image/png;base64,AA");
   });
 
   it("silent mode sends no toast", async () => {
@@ -114,6 +133,17 @@ describe("collectBatch", () => {
     expect(toasts().slice(0, 3).every((t) => t.kind === "progress")).toBe(true);
     expect(h.sent.every((s) => s.tabId === 7 && s.opts?.frameId === 0)).toBe(true);
     for (const c of collect.mock.calls) expect(c[0]).toMatchObject({ group: "g1", tags: ["x"] });
+  });
+
+  it("batch summary has no reveal", async () => {
+    const { collectBatch } = await import("./collect");
+    (globalThis as any).fetch = vi.fn(async () => new Response(new Uint8Array([1]), { headers: { "content-length": "1" } }));
+    collect.mockResolvedValue({ ok: true, status: "saved", name: "a", place: "p", reveal: "ab" });
+    await collectBatch(batch(2) as any, { id: 7 }, deps);
+    for (const t of toasts()) {
+      expect(t).not.toHaveProperty("reveal");
+      expect(t).not.toHaveProperty("thumb");
+    }
   });
 
   it("a single image shows no progress or summary", async () => {

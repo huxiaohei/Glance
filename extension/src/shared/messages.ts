@@ -14,7 +14,29 @@ export interface ToastMsg {
   type: "glance:toast";
   kind: "saved" | "exists" | "error" | "progress";
   text: string;
+  /** 有它时页面显示“在 Glance 中查看”按钮，停留 6 秒。 */
+  reveal?: string;
+  /** 缩略图地址，只放 http / https / data:image/ 开头的。 */
+  thumb?: string;
 }
+
+/** 页面脚本 → 后台：列某个素材库的整棵目录树。 */
+export interface TreeMsg {
+  type: "glance:tree";
+  lib: string;
+}
+
+/** 页面脚本 → 后台：让 Glance 打开刚收的图（令牌来自收图应答）。 */
+export interface RevealMsg {
+  type: "glance:reveal";
+  token: string;
+}
+
+/** 令牌：1 到 64 位十六进制。 */
+export const isRevealToken = (x: unknown): x is string => typeof x === "string" && /^[0-9a-fA-F]{1,64}$/.test(x);
+
+/** 缩略图地址只放 http / https / data:image/，其余（blob:、javascript:、data:text 等）一律不带。 */
+export const safeThumb = (src: string): string | undefined => (/^(https?:|data:image\/)/i.test(src) ? src : undefined);
 
 /** 后台 → 页面脚本：弹出目录选择框；选定后页面脚本回 `glance:collect`。 */
 export interface PickMsg {
@@ -129,4 +151,4 @@ export interface FullRestoreMsg {
   type: "glance:fullRestore";
 }
 
-export type PageToBackground = CollectMsg | StateMsg | DirsMsg | ShotMsg | CollectFromMsg | HelloMsg | CountMsg;
+export type PageToBackground = CollectMsg | StateMsg | DirsMsg | ShotMsg | CollectFromMsg | HelloMsg | CountMsg | TreeMsg | RevealMsg;

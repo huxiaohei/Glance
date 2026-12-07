@@ -1,6 +1,6 @@
 import type { HostClient } from "../shared/client";
 import { CodedError, errorMessageKey } from "../shared/errors";
-import type { CollectMsg, CollectReply, ToastMsg } from "../shared/messages";
+import { safeThumb, type CollectMsg, type CollectReply, type ToastMsg } from "../shared/messages";
 import type { CollectResult, Failure } from "../shared/proto";
 import { sanitizeTags } from "../shared/tags";
 import type { Target } from "../shared/targets";
@@ -32,8 +32,8 @@ export interface Deps {
   msg(key: string, subs?: string | string[]): string;
 }
 
-async function toast(tabId: number, kind: ToastMsg["kind"], text: string) {
-  const m: ToastMsg = { type: "glance:toast", kind, text };
+async function toast(tabId: number, kind: ToastMsg["kind"], text: string, extra: Pick<ToastMsg, "reveal" | "thumb"> = {}) {
+  const m: ToastMsg = { type: "glance:toast", kind, text, ...extra };
   try {
     await sendToTab(tabId, m);
   } catch {
@@ -48,7 +48,8 @@ export async function collectOne(
   deps: Deps,
   opts: { silent?: boolean } = {},
 ): Promise<CollectResult & { ok: true } | Failure> {
-  const say = (kind: ToastMsg["kind"], text: string) => (opts.silent ? Promise.resolve() : toast(tab.id, kind, text));
+  const say = (kind: ToastMsg["kind"], text: string, extra: Pick<ToastMsg, "reveal" | "thumb"> = {}) =>
+    opts.silent ? Promise.resolve() : toast(tab.id, kind, text, extra);
   const failWith = async (code: string): Promise<Failure> => {
     await say("error", deps.msg(errorMessageKey(code)));
     return { ok: false, code };
@@ -88,7 +89,11 @@ export async function collectOne(
   }
   await noteRecent(item.target);
   await deps.rebuildMenu();
-  await say(r.status === "saved" ? "saved" : "exists", deps.msg(r.status === "saved" ? "toast_saved" : "toast_exists", [r.place, r.name]));
+  const thumb = safeThumb(item.src);
+  await say(r.status === "saved" ? "saved" : "exists", deps.msg(r.status === "saved" ? "toast_saved" : "toast_exists", [r.place, r.name]), {
+    ...(r.reveal ? { reveal: r.reveal } : {}),
+    ...(thumb ? { thumb } : {}),
+  });
   return r;
 }
 

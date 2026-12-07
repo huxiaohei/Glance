@@ -1,5 +1,5 @@
 import { HostClient } from "../shared/client";
-import type { CollectMsg, CollectPageMsg, CountReply, DirsMsg, CountMsg, PageToBackground, PickMsg, StateReply } from "../shared/messages";
+import { isRevealToken, type CollectMsg, type CollectPageMsg, type CountReply, type DirsMsg, type CountMsg, type PageToBackground, type PickMsg, type RevealMsg, type StateReply, type TreeMsg } from "../shared/messages";
 import type { Hello, HelloInfo } from "../shared/proto";
 import type { Target } from "../shared/targets";
 import { isCollectFromMsg, isShotMsg, isTarget } from "../shared/popupMsgs";
@@ -243,6 +243,24 @@ chrome.runtime.onMessage.addListener((m: PageToBackground, sender, sendResponse)
       if (!isStr(d.lib) || !isStr(d.rel)) return;
       void client()
         .then((c) => c.dirs(d.lib, d.rel))
+        .catch(() => ({ ok: false, code: "disconnected" }))
+        .then(sendResponse);
+      return true;
+    }
+    case "glance:tree": {
+      const d = m as TreeMsg;
+      if (!isStr(d.lib)) return;
+      void client()
+        .then((c) => c.tree(d.lib))
+        .catch(() => ({ ok: false, code: "disconnected" }))
+        .then(sendResponse);
+      return true;
+    }
+    case "glance:reveal": {
+      const d = m as RevealMsg;
+      if (!isRevealToken(d.token)) return;
+      void client()
+        .then((c) => c.reveal(d.token))
         .catch(() => ({ ok: false, code: "disconnected" }))
         .then(sendResponse);
       return true;
