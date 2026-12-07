@@ -6,6 +6,7 @@ export const en: Record<MessageKey, string> = {
   "start.tabRecents": "Recent",
   "start.tabLibraries": "Libraries · {n}",
   "start.inboxUnread": "{n} new in Inbox",
+  "start.noRecents": "No folders opened yet. Drop a folder here or click Open Folder above.",
   "start.count": "{n} images",
   "start.defaultLib": "Default",
   "start.newLibrary": "+ New library…",

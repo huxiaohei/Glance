@@ -101,6 +101,7 @@ describe("StartView", () => {
     const { container } = await mount([]);
     expect(screen.queryByRole("list")).toBeNull();
     expect(container.querySelector(".recent-list")).toBeNull();
+    expect(screen.getByText(t("start.noRecents"))).toBeTruthy();
   });
 
   it("每项显示目录名、完整路径、张数和 4 个缩略图位", async () => {

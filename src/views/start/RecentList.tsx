@@ -83,10 +83,10 @@ function RecentItem({ entry }: { entry: RecentEntry }) {
   );
 }
 
-/** 最近目录列表：按 store 里的顺序（后端已把固定项排在前）。为空时不渲染。标题由首页页签承担。 */
+/** 最近目录列表：按 store 里的顺序（后端已把固定项排在前）。为空时给一句说明。标题由首页页签承担。 */
 export default function RecentList() {
   const list = useRecents((s) => s.list);
-  if (list.length === 0) return null;
+  if (list.length === 0) return <p className="start-empty-hint">{t("start.noRecents")}</p>;
   return (
     <section className="recent">
       <ul className="recent-list">

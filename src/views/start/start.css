@@ -382,3 +382,9 @@
 }
 .start-lib-empty p { margin: 0; max-width: 40em; }
 .start-lib-empty .start-lib-actions { margin-top: 0; }
+.start-empty-hint {
+  margin: 0;
+  padding: calc(3 * var(--gap));
+  text-align: center;
+  color: var(--text-dim);
+}

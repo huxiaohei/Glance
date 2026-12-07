@@ -4,6 +4,7 @@ export const zhCN = {
   "start.tabRecents": "最近打开",
   "start.tabLibraries": "素材库 · {n}",
   "start.inboxUnread": "收集箱有 {n} 张新图",
+  "start.noRecents": "还没有打开过文件夹。拖入文件夹或点上面的“打开目录”。",
   "start.count": "{n} 张",
   "start.defaultLib": "默认",
   "start.newLibrary": "＋ 新建素材库…",

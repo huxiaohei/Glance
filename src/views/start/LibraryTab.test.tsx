@@ -75,6 +75,15 @@ describe("LibraryTab", () => {
     expect(openInbox).toHaveBeenCalled();
   });
 
+  it("inbox_row_disabled_when_default_library_offline", () => {
+    useLibrary.setState({ libraries: [lib({ isDefault: true, state: "offline" })] });
+    render(<LibraryTab />);
+    const row = screen.getByText(t("sidebar.inbox")).closest("button")!;
+    expect(row.getAttribute("aria-disabled")).toBe("true");
+    fireEvent.click(row);
+    expect(openInbox).not.toHaveBeenCalled();
+  });
+
   it("no_inbox_row_without_default", () => {
     useLibrary.setState({ libraries: [lib({})] });
     render(<LibraryTab />);

@@ -245,6 +245,11 @@ pub fn mkdir_noreplace(path: &Path) -> Result<(), FsError> {
     std::fs::create_dir(path).map_err(|e| FsError::from(&e))
 }
 
+/// 只删空目录；非空或不存在都失败，绝不删里面的内容。
+pub fn rmdir_empty(path: &Path) -> Result<(), FsError> {
+    std::fs::remove_dir(path).map_err(|e| FsError::from(&e))
+}
+
 /// 文件名或目录名是否可用。拒绝：空、首尾空格、以 '.' 开头、"." 与 ".."、含 '/' '\\' 或 NUL；
 /// 另拒绝 Windows 上不可用的名字（含 <>:"|?* 或控制字符、以 '.' 结尾、保留名 CON PRN AUX NUL COM1–9 LPT1–9，
 /// 不分大小写、带不带扩展名都算）——两个平台用同一套规则，免得在一边起的名字到另一边打不开。
@@ -307,7 +312,7 @@ mod platform {
 mod platform {
     use std::os::windows::ffi::OsStrExt;
     use std::path::Path;
-    use windows_sys::Win32::Storage::FileSystem::{MOVEFILE_WRITE_THROUGH, MoveFileExW};
+    use windows_sys::Win32::Storage::FileSystem::{MoveFileExW, MOVEFILE_WRITE_THROUGH};
 
     fn wide(path: &Path) -> std::io::Result<Vec<u16>> {
         let mut units: Vec<u16> = path.as_os_str().encode_wide().collect();
@@ -364,6 +369,18 @@ mod tests {
             mkdir_noreplace(&d.path().join("无/子")),
             Err(FsError::NotFound)
         );
+    }
+    #[test]
+    fn rmdir_empty_removes_only_empty_dirs() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("库");
+        mkdir_noreplace(&p).unwrap();
+        std::fs::write(p.join("a.txt"), b"x").unwrap();
+        assert!(rmdir_empty(&p).is_err());
+        assert!(p.join("a.txt").exists());
+        std::fs::remove_file(p.join("a.txt")).unwrap();
+        rmdir_empty(&p).unwrap();
+        assert!(!p.exists());
     }
     use std::fs;
     use std::time::{Duration, SystemTime};
@@ -616,12 +633,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let tmp = write_temp(dir.path(), b"data").unwrap();
         assert_eq!(tmp.parent(), Some(dir.path()));
-        assert!(
-            tmp.file_name()
-                .unwrap()
-                .to_string_lossy()
-                .starts_with(".glance-tmp-")
-        );
+        assert!(tmp
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with(".glance-tmp-"));
         assert_eq!(fs::read(&tmp).unwrap(), b"data");
         discard_temp(&tmp);
         assert!(names_in(dir.path()).is_empty());

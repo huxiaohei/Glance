@@ -54,11 +54,18 @@ function LibraryRow({ lib }: { lib: LibraryInfo }) {
   );
 }
 
-function InboxRow() {
+function InboxRow({ offline }: { offline: boolean }) {
   const inbox = useCollector((s) => s.inbox);
   return (
-    <li className="recent-item start-lib-row start-lib-inbox">
-      <button type="button" className="recent-main start-lib-main" onClick={() => void useCollector.getState().openInbox()}>
+    <li className={offline ? "recent-item start-lib-row start-lib-inbox is-missing" : "recent-item start-lib-row start-lib-inbox"}>
+      <button
+        type="button"
+        className="recent-main start-lib-main"
+        aria-disabled={offline}
+        onClick={() => {
+          if (!offline) void useCollector.getState().openInbox();
+        }}
+      >
         <span className="recent-text">
           <span className="recent-name">{t("sidebar.inbox")}</span>
         </span>
@@ -87,7 +94,7 @@ export default function LibraryTab() {
       <ul className="recent-list">
         {libraries.flatMap((lib) =>
           lib.isDefault
-            ? [<LibraryRow key={lib.id} lib={lib} />, <InboxRow key={`inbox-${lib.id}`} />]
+            ? [<LibraryRow key={lib.id} lib={lib} />, <InboxRow key={`inbox-${lib.id}`} offline={lib.state === "offline"} />]
             : [<LibraryRow key={lib.id} lib={lib} />],
         )}
       </ul>

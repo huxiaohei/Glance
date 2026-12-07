@@ -109,7 +109,7 @@ pub(crate) fn add_new(h: &Handle, parent: &Path, name: &str) -> Result<LibraryIn
         _ => LibError::NotWritable,
     })?;
     h.add(AddPath::Abs(dir.clone())).inspect_err(|_| {
-        let _ = std::fs::remove_dir(&dir);
+        let _ = fsx::rmdir_empty(&dir);
     })
 }
 
