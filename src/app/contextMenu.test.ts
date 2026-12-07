@@ -56,7 +56,7 @@ describe("buildImageMenu", () => {
   it("网格单选：四组齐全，顺序与表一致，快捷键取自命令表", () => {
     const m = buildImageMenu({ view: "grid", count: 1, recent: [] });
     expect(labels(m)).toEqual([
-      T("cmd.grid.open"), T("cmd.grid.edit"), "-", T("cmd.file.rename"), T("menu.moveTo"), T("menu.copyTo"), T("cmd.file.trash"), "-", T("cmd.file.copyImage"), T("cmd.file.copyPath"), T("cmd.file.revealMac"),
+      T("cmd.grid.open"), T("cmd.grid.edit"), "-", t("menu.newDirWith", { n: 1 }), T("cmd.file.rename"), T("menu.moveTo"), T("menu.copyTo"), T("cmd.file.trash"), "-", T("cmd.file.copyImage"), T("cmd.file.copyPath"), T("cmd.file.revealMac"),
     ]);
     expect((find(m, T("cmd.grid.open")) as Item).accelerator).toBe("Enter");
     expect((find(m, T("cmd.grid.edit")) as Item).accelerator).toBe("E");
@@ -97,16 +97,24 @@ describe("buildImageMenu", () => {
 
   it("单张视图里没有“打开”", () => {
     const m = buildImageMenu({ view: "single", count: 1, recent: [] });
-    expect(labels(m)).toEqual([T("cmd.file.rename"), T("menu.moveTo"), T("menu.copyTo"), T("cmd.file.trash"), "-", T("cmd.file.copyImage"), T("cmd.file.copyPath"), T("cmd.file.revealMac")]);
+    expect(labels(m)).toEqual([t("menu.newDirWith", { n: 1 }), T("cmd.file.rename"), T("menu.moveTo"), T("menu.copyTo"), T("cmd.file.trash"), "-", T("cmd.file.copyImage"), T("cmd.file.copyPath"), T("cmd.file.revealMac")]);
   });
 
-  it("移动到的子菜单：最近目标在前，随后是新建子目录与选择目录；没有最近目标时不出现多余的分隔线", () => {
-    const withRecent = find(buildImageMenu({ view: "grid", count: 1, recent: ["/a/pics", "/b/misc"] }), T("menu.moveTo")) as Sub;
-    expect(labels(withRecent.children)).toEqual(["pics", "misc", "-", T("menu.newDir"), T("menu.pickDir")]);
-    const none = find(buildImageMenu({ view: "grid", count: 1, recent: [] }), T("menu.moveTo")) as Sub;
-    expect(labels(none.children)).toEqual([T("menu.newDir"), T("menu.pickDir")]);
-    (find(withRecent.children, T("menu.newDir")) as Item).run();
+  it("图片菜单第一层有“用选中的 2 张新建文件夹…”，移动到子菜单里不再有新建子目录", () => {
+    const m = buildImageMenu({ view: "grid", count: 2, recent: [] });
+    const item = find(m, t("menu.newDirWith", { n: 2 })) as Item;
+    expect(item.enabled).toBe(true);
+    item.run();
     expect(transferToNewChild).toHaveBeenCalledWith("move");
+    const sub = find(m, T("menu.moveTo")) as Sub;
+    expect(labels(sub.children)).toEqual([T("menu.pickDir")]);
+  });
+
+  it("移动到的子菜单：最近目标在前，随后是选择目录；没有最近目标时不出现多余的分隔线", () => {
+    const withRecent = find(buildImageMenu({ view: "grid", count: 1, recent: ["/a/pics", "/b/misc"] }), T("menu.moveTo")) as Sub;
+    expect(labels(withRecent.children)).toEqual(["pics", "misc", "-", T("menu.pickDir")]);
+    const none = find(buildImageMenu({ view: "grid", count: 1, recent: [] }), T("menu.moveTo")) as Sub;
+    expect(labels(none.children)).toEqual([T("menu.pickDir")]);
     (find(withRecent.children, T("menu.pickDir")) as Item).run();
     expect(pickAndTransfer).toHaveBeenCalledWith("move");
   });

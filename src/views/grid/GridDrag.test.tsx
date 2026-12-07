@@ -7,7 +7,8 @@ import { dragOut, fsCopy, fsMove, thumbsWant } from "../../ipc/api";
 import type { OpReport } from "../../ipc/types";
 import { useBasket } from "../../stores/basket";
 import { useCatalog } from "../../stores/catalog";
-import { useDrag } from "../../stores/drag";
+import { useDirEdit, stopDirEdit } from "../../stores/dirEdit";
+import { NEW_DIR_TARGET, useDrag } from "../../stores/drag";
 import { useGridCtx } from "../../stores/gridCtx";
 import { useListView } from "../../stores/listView";
 import { topView, useNav } from "../../stores/nav";
@@ -423,6 +424,61 @@ describe("GridView 缩略图拖拽", () => {
       expect(row("").classList.contains("dir-item-drop")).toBe(true);
       fireEvent.pointerUp(scroller, { clientX: 30, clientY: 200 });
       expect(fsMove).toHaveBeenCalledWith(listOrder([1, 2]), { kind: "dir", dir: "" }, "skip");
+    });
+
+    describe("新建文件夹落点", () => {
+      const dropNew = (c: HTMLElement) => c.querySelector("[data-drop-new]") as HTMLElement | null;
+      beforeEach(() => act(() => stopDirEdit()));
+
+      it("拖拽中树底部出现新建落点，松手后进入起名并带上拖的图", () => {
+        const { cell, scroller, container } = setupTree();
+        expect(dropNew(container)).toBeNull();
+        selectIds(1, 2);
+        press(cell(1));
+        move(scroller, 60, 100);
+        const zone = dropNew(container)!;
+        expect(zone.textContent).toBe(t("tree.dropNew"));
+        hit = zone;
+        fireEvent.pointerMove(scroller, { buttons: 1, clientX: 30, clientY: 300 });
+        flush();
+        expect(useDrag.getState().target).toBe(NEW_DIR_TARGET);
+        expect(zone.classList.contains("dir-item-drop")).toBe(true);
+        fireEvent.pointerUp(scroller, { clientX: 30, clientY: 300 });
+        const edit = useDirEdit.getState().edit;
+        expect(edit).toMatchObject({ kind: "new", parent: "", then: { copy: false, ids: listOrder([1, 2]) } });
+        expect(fsMove).not.toHaveBeenCalled();
+        expect(dropNew(container)).toBeNull();
+      });
+
+      it("按住 Alt 松手为复制", () => {
+        const { cell, scroller, container } = setupTree();
+        selectIds(1, 2);
+        dragTo(cell, scroller, 1, null);
+        hit = dropNew(container);
+        fireEvent.pointerUp(scroller, { clientX: 30, clientY: 300, altKey: true });
+        expect(useDirEdit.getState().edit).toMatchObject({ kind: "new", parent: "", then: { copy: true } });
+      });
+
+      it("起名提交后以 newChild + parent 调用移动", async () => {
+        vi.mocked(fsMove).mockResolvedValue(report({}));
+        const { cell, scroller, container } = setupTree();
+        selectIds(1, 2);
+        dragTo(cell, scroller, 1, null);
+        hit = dropNew(container);
+        fireEvent.pointerUp(scroller, { clientX: 30, clientY: 300 });
+        const input = container.querySelector(".dir-edit-input") as HTMLInputElement;
+        fireEvent.change(input, { target: { value: "谷歌商店" } });
+        await act(async () => { fireEvent.keyDown(input, { key: "Enter" }); });
+        expect(fsMove).toHaveBeenCalledWith(listOrder([1, 2]), { kind: "newChild", parent: "", name: "谷歌商店" }, "skip");
+        expect(useDirEdit.getState().edit).toBeNull();
+      });
+
+      it("搜索会话里不出现落点", () => {
+        const { cell, scroller, container } = setupTree();
+        act(() => useCatalog.setState({ root: { generation: 2, kind: "search", path: "", name: "s", recursive: true, focus: null } }));
+        dragTo(cell, scroller, 1, null);
+        expect(dropNew(container)).toBeNull();
+      });
     });
 
     it("松手时以最后的指针位置为准（还没推进的那一帧也算上）", () => {

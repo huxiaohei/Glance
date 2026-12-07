@@ -9,7 +9,8 @@ import { isSearchRoot } from "../../lib/rootKind";
 import { selectOnly } from "../../lib/selection";
 import { copyModifier, dragIds, selectModifier, transferPlan } from "../../lib/thumbDrag";
 import { useCatalog } from "../../stores/catalog";
-import { DRAG_IDLE, useDrag } from "../../stores/drag";
+import { startNewDir } from "../../stores/dirEdit";
+import { DRAG_IDLE, NEW_DIR_TARGET, useDrag } from "../../stores/drag";
 import { useGridCtx } from "../../stores/gridCtx";
 import { useSelection } from "../../stores/selection";
 import { moveBadge } from "./DragBadge";
@@ -38,7 +39,9 @@ interface Press {
 function dropDirAt(x: number, y: number): string | null {
   // 搜索会话里的目录树是虚拟的，不产生落点（DirTree 也不渲染 data-drop-dir，这里再兜一层）
   if (isSearchRoot(useCatalog.getState().root)) return null;
-  const row = document.elementFromPoint(x, y)?.closest<HTMLElement>("[data-drop-dir]");
+  const at = document.elementFromPoint(x, y);
+  if (at?.closest("[data-drop-new]")) return NEW_DIR_TARGET;
+  const row = at?.closest<HTMLElement>("[data-drop-dir]");
   return row?.dataset.dropDir ?? null;
 }
 
@@ -237,6 +240,10 @@ export function useThumbDrag(scroller: HTMLElement | null, enabled: boolean): vo
       retarget(p);
       const { target, plan, copy, names } = p;
       end();
+      if (target === NEW_DIR_TARGET) {
+        if (!isBusy()) startNewDir("", { copy, ids: plan, names });
+        return;
+      }
       if (target !== null && !isBusy()) void transferTo(copy ? "copy" : "move", { kind: "dir", dir: target }, { ids: plan, names });
     };
 

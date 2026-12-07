@@ -76,9 +76,6 @@ function transferSubmenu(kind: TransferKind, recent: string[]): MenuNode {
     run: () => void transferTo(kind, { kind: "path", path }),
   }));
   if (items.length > 0) items.push({ kind: "separator" });
-  if (kind === "move") {
-    items.push({ kind: "item", label: t("menu.newDir"), enabled: true, run: () => void transferToNewChild("move") });
-  }
   items.push({ kind: "item", label: t("menu.pickDir"), enabled: true, run: () => void pickAndTransfer(kind) });
   return { kind: "submenu", label: t(kind === "move" ? "menu.moveTo" : "menu.copyTo"), enabled: true, children: items };
 }
@@ -127,6 +124,7 @@ export function buildImageMenu(ctx: MenuCtx): MenuNode[] {
     // 查找相似图：只对一张图
     ctx.view === "grid" || ctx.view === "single" ? commandItem("search.similar", single) : [],
     ctx.readOnly || compare || ctx.view === "edit" ? [] : [
+      { kind: "item", label: t("menu.newDirWith", { n: ctx.count }), enabled: true, run: () => void transferToNewChild("move") },
       ...commandItem("file.rename", single),
       transferSubmenu("move", ctx.recent),
       transferSubmenu("copy", ctx.recent),

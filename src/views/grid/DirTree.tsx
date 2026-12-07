@@ -9,7 +9,7 @@ import type { DirNode } from "../../lib/deriveList";
 import { isSearchRoot } from "../../lib/rootKind";
 import { useCatalog } from "../../stores/catalog";
 import { useDirEdit, startNewDir, startRenameDir, stopDirEdit } from "../../stores/dirEdit";
-import { useDrag } from "../../stores/drag";
+import { NEW_DIR_TARGET, useDrag } from "../../stores/drag";
 import { useListView } from "../../stores/listView";
 import DirEditRow from "./DirEditRow";
 
@@ -27,6 +27,7 @@ function DirTree({ nodes, total }: Props) {
   // 搜索会话里目录树只用来筛选：不是拖放移动的目标，也没有“设为素材库”
   const virtual = useCatalog((s) => isSearchRoot(s.root));
   const recursive = useCatalog((s) => s.root?.recursive ?? true);
+  const dragging = useDrag((s) => s.count > 0);
   const edit = useDirEdit((s) => s.edit);
   const generation = useCatalog((s) => s.root?.generation);
 
@@ -136,6 +137,11 @@ function DirTree({ nodes, total }: Props) {
                 {edit?.kind === "new" && edit.parent === n.dir && newRow(n.dir, n.depth + 1)}
               </Fragment>
             ),
+          )}
+          {!virtual && dragging && (
+            <div data-drop-new className={"dir-drop-new" + (dropTarget === NEW_DIR_TARGET ? " dir-item-drop" : "")}>
+              {t("tree.dropNew")}
+            </div>
           )}
         </div>
       )}
