@@ -9,7 +9,7 @@ import { useTip } from "../../stores/tip";
 import tigerPeek from "../../assets/tip/tiger_peek.webp";
 import tigerBlink from "../../assets/tip/tiger_peek_blink.webp";
 import DefaultAppTip from "./DefaultAppTip";
-import RecentList from "./RecentList";
+import StartTabs from "./StartTabs";
 import "./start.css";
 
 export default function StartView() {
@@ -36,7 +36,7 @@ export default function StartView() {
           </button>
         </div>
         <DefaultAppTip />
-        <RecentList />
+        <StartTabs />
       </div>
       <div className="start-footer">
         <button type="button" className="start-help" onClick={() => useHelp.setState({ open: true })}>

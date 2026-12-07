@@ -1,7 +1,9 @@
 export const zhCN = {
   "start.dropHint": "拖入文件夹，或点击选择",
   "start.open": "打开目录",
-  "start.recent": "最近打开",
+  "start.tabRecents": "最近打开",
+  "start.tabLibraries": "素材库 · {n}",
+  "start.inboxUnread": "收集箱有 {n} 张新图",
   "start.count": "{n} 张",
   "start.pin": "固定",
   "start.unpin": "取消固定",

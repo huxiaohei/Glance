@@ -3,7 +3,9 @@ import type { MessageKey } from "./index";
 export const en: Record<MessageKey, string> = {
   "start.dropHint": "Drop a folder here, or click to choose",
   "start.open": "Open Folder",
-  "start.recent": "Recent",
+  "start.tabRecents": "Recent",
+  "start.tabLibraries": "Libraries · {n}",
+  "start.inboxUnread": "{n} new in Inbox",
   "start.count": "{n} images",
   "start.pin": "Pin",
   "start.unpin": "Unpin",
