@@ -374,12 +374,19 @@ impl Reconciler {
 
     /// `Listed(dir)`：已知文件夹里 dir 的直接下级、磁盘上已不存在的，连同其下移除。
     fn drop_vanished_child_dirs(&mut self, dir: &Path) {
+        // 上级目录只读一次（逐个子目录调 exact_dir 会每个都 read_dir 一遍上级）；读不了时全部算不在。
+        let names = read_names(dir);
+        let present = |k: &Path| {
+            k.file_name()
+                .is_some_and(|n| names.as_ref().is_some_and(|ns| ns.contains(n)))
+                && std::fs::symlink_metadata(k).is_ok_and(|m| m.is_dir())
+        };
         let gone: Vec<PathBuf> = self
             .dirs
             .range::<Path, _>((Bound::Excluded(dir), Bound::Unbounded))
             .take_while(|k| k.starts_with(dir))
             .filter(|k| k.parent() == Some(dir))
-            .filter(|k| !exact_dir(k))
+            .filter(|k| !present(k))
             .cloned()
             .collect();
         for g in gone {
