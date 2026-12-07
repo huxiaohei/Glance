@@ -17,6 +17,11 @@ button:hover:not(:disabled) { border-color: ${ACCENT}; }
 button:disabled { opacity: .45; cursor: default; }
 button.primary { background: ${ACCENT}; border-color: ${ACCENT}; color: #fff; }
 .toast { position: fixed; left: 20px; bottom: 20px; max-width: 420px; display: flex; flex-direction: column; gap: 2px; }
+.toast button { align-self: flex-start; margin-top: 6px; }
+.toast.has-thumb { display: grid; grid-template-columns: 28px 1fr; column-gap: 10px; align-items: center; }
+.toast.has-thumb > :not(.thumb) { grid-column: 2; }
+.toast .thumb { grid-column: 1; grid-row: 1 / span 3; width: 28px; height: 28px; object-fit: cover; border-radius: 4px; }
+.toast .thumb[hidden] { display: none; }
 .toast.error { border-color: ${ERROR}; }
 .toast .detail { color: ${MUTED}; word-break: break-all; }
 .region { position: fixed; inset: 0; cursor: crosshair; background: rgba(0,0,0,.25); pointer-events: auto; }

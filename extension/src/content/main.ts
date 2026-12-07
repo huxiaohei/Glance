@@ -2,7 +2,7 @@
 import { MAX_BYTES, readCapped } from "../background/fetchImage";
 import { toBase64 } from "../shared/base64";
 import { newGroupId } from "../shared/groupId";
-import type { CollectMsg, CollectPageMsg, CountMsg, FullPrepareMsg, FullRestoreMsg, FullScrollMsg, HideUiMsg, RegionReply, SelectRegionMsg, DirsMsg, FetchMsg, FetchReply, PickMsg, StateMsg, StateReply, ToastMsg } from "../shared/messages";
+import type { CollectMsg, CollectPageMsg, CountMsg, FullPrepareMsg, FullRestoreMsg, FullScrollMsg, HideUiMsg, RegionReply, SelectRegionMsg, DirsMsg, FetchMsg, FetchReply, PickMsg, RevealMsg, StateMsg, StateReply, ToastMsg } from "../shared/messages";
 import { dialogTargets, targetLabel, type Target } from "../shared/targets";
 import { findCandidates, type Candidate } from "../shared/pageImages";
 import { openCollectDialog } from "./collectDialog";
@@ -31,6 +31,18 @@ async function fetchHere(url: string): Promise<FetchReply> {
 }
 
 const ask = <T>(m: StateMsg | DirsMsg): Promise<T> => chrome.runtime.sendMessage(m) as Promise<T>;
+
+/** 让 Glance 打开刚收的图；应答缺失、发送出错或失败都提示去 Glance 里看。 */
+async function reveal(token: string) {
+  let ok = false;
+  try {
+    const r = (await chrome.runtime.sendMessage({ type: "glance:reveal", token } satisfies RevealMsg)) as { ok?: boolean } | undefined;
+    ok = r?.ok === true;
+  } catch {
+    ok = false;
+  }
+  if (!ok) showToast(mountHost(), msg("toast_revealGone"));
+}
 
 function collect(src: string, target: Target) {
   const m: CollectMsg = {
@@ -101,7 +113,12 @@ if (claimInstance(globalThis, undefined, isTop ? document : undefined)) {
         void fetchHere(m.url).then(sendResponse);
         return true;
       case "glance:toast":
-        if (isTop) showToast(mountHost(), m.text, undefined, m.kind === "error" ? "error" : m.kind === "progress" ? "progress" : "ok");
+        if (isTop) {
+          const kind = m.kind === "error" ? "error" : m.kind === "progress" ? "progress" : "ok";
+          const token = m.reveal;
+          const action = token ? { label: msg("toast_reveal"), run: () => void reveal(token) } : undefined;
+          showToast(mountHost(), m.text, undefined, kind, { action, thumb: m.thumb });
+        }
         sendResponse();
         return true;
       case "glance:collectPage":

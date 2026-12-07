@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { showToast } from "./toast";
+import { ACTION_MS, showToast } from "./toast";
 
 let root: ShadowRoot;
 beforeEach(() => {
@@ -42,5 +42,29 @@ describe("showToast", () => {
     expect(root.querySelectorAll(".toast")).toHaveLength(1);
     vi.advanceTimersByTime(1);
     expect(root.querySelectorAll(".toast")).toHaveLength(0);
+  });
+
+  it("action toast stays 6s and runs once", () => {
+    const run = vi.fn();
+    showToast(root, "Saved", undefined, "ok", { action: { label: "Show", run } });
+    const btn = root.querySelector("button") as HTMLButtonElement;
+    expect(btn.textContent).toBe("Show");
+    vi.advanceTimersByTime(ACTION_MS - 100);
+    expect(root.querySelectorAll(".toast")).toHaveLength(1);
+    btn.click();
+    btn.click();
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(btn.disabled).toBe(true);
+    vi.advanceTimersByTime(200);
+    expect(root.querySelectorAll(".toast")).toHaveLength(0);
+  });
+
+  it("thumb hidden on error", () => {
+    showToast(root, "Saved", undefined, "ok", { thumb: "https://x/a.png" });
+    const img = root.querySelector("img") as HTMLImageElement;
+    expect(img.getAttribute("src")).toBe("https://x/a.png");
+    expect(img.hidden).toBe(false);
+    img.dispatchEvent(new Event("error"));
+    expect(img.hidden).toBe(true);
   });
 });

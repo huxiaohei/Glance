@@ -316,5 +316,11 @@
   },
   "menu_hostOld": {
     "message": "Glance 版本过旧，请更新"
+  },
+  "toast_reveal": {
+    "message": "在 Glance 中查看"
+  },
+  "toast_revealGone": {
+    "message": "请到 Glance 里查看"
   }
 }

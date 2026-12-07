@@ -316,5 +316,11 @@
   },
   "menu_hostOld": {
     "message": "Glance is too old, please update it"
+  },
+  "toast_reveal": {
+    "message": "Show in Glance"
+  },
+  "toast_revealGone": {
+    "message": "Open Glance to see it"
   }
 }
