@@ -11,6 +11,7 @@ import { useRecents } from "../../stores/recents";
 import { useTip } from "../../stores/tip";
 import StartView from "./StartView";
 
+vi.mock("./LibraryTab", () => ({ default: () => null }));
 vi.mock("../../ipc/api", () => ({
   appVersion: vi.fn(() => Promise.resolve("0.1.0")),
   recentsList: vi.fn(),

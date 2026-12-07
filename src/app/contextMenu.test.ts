@@ -27,7 +27,7 @@ import { useCatalog } from "../stores/catalog";
 import { useNav } from "../stores/nav";
 import { registerCompareCommands } from "../views/compare/compareCommands";
 import { registerGridCommands } from "../views/grid/gridCommands";
-import { buildBlankMenu, buildImageMenu, buildLibraryMenu, showBlankMenu, showImageMenu, type MenuNode } from "./contextMenu";
+import { buildBlankMenu, buildImageMenu, buildLibraryMenu, buildStartLibraryMenu, showBlankMenu, showImageMenu, type MenuNode } from "./contextMenu";
 import { registerFileCommands } from "./fileCommands";
 import { useEditUi } from "../stores/editUi";
 import { noteAnimated } from "../stores/animated";
@@ -401,5 +401,18 @@ describe("素材库右键菜单", () => {
   it("素材库离线时置灰", () => {
     const [first] = buildLibraryMenu({ ...(lib as object), state: "offline" } as never);
     expect(first).toMatchObject({ enabled: false });
+  });
+});
+
+describe("buildStartLibraryMenu", () => {
+  const lib = { id: 7, name: "素材", path: "/r", count: 1, state: "ready", isDefault: false, thumbs: [] } as never;
+  it("start_library_menu_has_no_find_duplicates", () => {
+    const nodes = buildStartLibraryMenu(lib);
+    expect(labels(nodes)).toEqual([t("menu.setDefaultLibrary"), t("menu.removeLibrary")]);
+    expect(find(nodes, t("menu.setDefaultLibrary"))).toMatchObject({ enabled: true });
+  });
+  it("默认库的“设为默认”置灰", () => {
+    const nodes = buildStartLibraryMenu({ ...(lib as object), isDefault: true } as never);
+    expect(find(nodes, t("menu.setDefaultLibrary"))).toMatchObject({ enabled: false });
   });
 });

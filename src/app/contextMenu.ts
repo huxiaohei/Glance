@@ -227,6 +227,18 @@ export function showLibraryMenu(lib: LibraryInfo): void {
   popupQuietly(buildLibraryMenu(lib));
 }
 
+/** 首页素材库页签一行的右键菜单：设为默认（已是默认时置灰）、移除素材库；首页没有查重入口。 */
+export function buildStartLibraryMenu(lib: LibraryInfo): MenuNode[] {
+  return [
+    { kind: "item", label: t("menu.setDefaultLibrary"), enabled: !lib.isDefault, run: () => void setDefaultLibrary(lib.id) },
+    { kind: "item", label: t("menu.removeLibrary"), enabled: true, run: () => void removeLibrary(lib.id) },
+  ];
+}
+
+export function showStartLibraryMenu(lib: LibraryInfo): void {
+  popupQuietly(buildStartLibraryMenu(lib));
+}
+
 /** 工具栏目录名菜单里的一项：当前根目录在某个素材库里时是不可点的“素材库：X”，否则是“设为素材库”。 */
 export function rootLibraryItem(): MenuNode {
   const { rootLibs, libraries } = useLibrary.getState();

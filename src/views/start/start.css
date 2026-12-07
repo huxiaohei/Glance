@@ -336,3 +336,49 @@
   .default-tip { flex-direction: column; text-align: center; }
   .default-tip-actions { justify-content: center; }
 }
+
+/* 素材库页签：行沿用 .recent-item 的布局，下面只补差异 */
+.start-lib-main { padding-right: var(--gap); }
+.start-lib-main[aria-disabled="true"] { cursor: default; }
+.start-lib-badge {
+  margin-left: var(--gap);
+  padding: 0 6px;
+  font-size: 11px;
+  color: var(--accent);
+  border: 1px solid var(--accent);
+  border-radius: 8px;
+}
+.start-lib-unread {
+  flex: none;
+  min-width: 18px;
+  padding: 0 5px;
+  text-align: center;
+  font-size: 11px;
+  color: var(--on-accent);
+  background: var(--accent);
+  border-radius: 9px;
+}
+.start-lib-actions {
+  display: flex;
+  gap: calc(1.5 * var(--gap));
+  margin-top: var(--gap);
+}
+.start-lib-link {
+  border-color: transparent;
+  background: transparent;
+  color: var(--text-dim);
+}
+.start-lib-link:hover { color: var(--text); }
+.start-lib-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: calc(1.5 * var(--gap));
+  padding: calc(4 * var(--gap));
+  text-align: center;
+  color: var(--text-dim);
+  border: 1px dashed var(--line);
+  border-radius: 8px;
+}
+.start-lib-empty p { margin: 0; max-width: 40em; }
+.start-lib-empty .start-lib-actions { margin-top: 0; }

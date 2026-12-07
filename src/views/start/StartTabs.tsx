@@ -4,6 +4,7 @@ import type { StartTab } from "../../ipc/types";
 import { useCollector } from "../../stores/collector";
 import { useLibrary } from "../../stores/library";
 import { updateSettings, useSettings } from "../../stores/settings";
+import LibraryTab from "./LibraryTab";
 import RecentList from "./RecentList";
 
 const TABS: StartTab[] = ["recents", "libraries"];
@@ -58,7 +59,7 @@ export default function StartTabs() {
         aria-labelledby={`start-tab-${active}`}
         className="start-tabpanel"
       >
-        {active === "recents" ? <RecentList /> : <div />}
+        {active === "recents" ? <RecentList /> : <LibraryTab />}
       </div>
     </section>
   );

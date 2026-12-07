@@ -6,6 +6,7 @@ import { useCollector } from "../../stores/collector";
 import { t } from "../../i18n";
 import StartTabs from "./StartTabs";
 
+vi.mock("./LibraryTab", () => ({ default: () => null }));
 vi.mock("../../ipc/api", () => ({}));
 vi.mock("../../app/openFolder", () => ({ openRecent: vi.fn() }));
 vi.mock("../../stores/settings", async (orig) => ({

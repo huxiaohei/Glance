@@ -13,7 +13,7 @@ const nameOf = (id: number): string => useLibrary.getState().libraries.find((l) 
 const undoAction = (token: number): ToastAction => ({ label: t("fs.undo"), run: () => void undoToken(token) });
 
 /** LibError 的提示文字；认不出的错误用通用失败文字。 */
-function libErrorText(err: unknown): string {
+export function libErrorText(err: unknown): string {
   const e = err as Partial<LibError> | null;
   if (e?.code === "nested") return t("library.err.nested", { name: (e as { name?: string }).name ?? "" });
   if (typeof e?.code === "string") return t(`library.err.${e.code}` as MessageKey);
