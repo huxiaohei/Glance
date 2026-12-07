@@ -37,9 +37,15 @@ pub fn load_list(config_dir: &Path) -> Result<ListFile, ErrCode> {
     }
 }
 
-/// 单段文件夹名：Windows 与 macOS 都能建、且 Glance 扫描得到的名字。
+/// 单段**新建**文件夹名：Windows 与 macOS 都能建、且 Glance 扫描得到的名字。
+/// 只管还不存在、要新建的段；磁盘上已有的文件夹不过这一关。
+/// 要与扩展 `extension/src/content/panelModel.ts` 的 `validFolderName` 保持同步。
 fn seg_ok(seg: &str) -> bool {
     if seg.is_empty() || seg == "." || seg == ".." {
+        return false;
+    }
+    // 点开头的文件夹 Glance 扫描时跳过，收进去等于找不到；控制字符在 Windows 上建不出来。
+    if seg.starts_with('.') || seg.chars().any(|c| c <= '\u{1f}' || c == '\u{7f}') {
         return false;
     }
     if seg.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|']) {
@@ -63,7 +69,7 @@ fn rel_ok(rel: &str) -> bool {
     if rel.is_empty() {
         return true;
     }
-    if !store::valid_key(rel) || rel.contains(':') || !rel.split('/').all(seg_ok) {
+    if !store::valid_key(rel) || rel.contains(':') {
         return false;
     }
     // Windows 会把 `.glance.`、`.glance ` 当成 `.glance`；大小写在 macOS 与 Windows 上也不分。
@@ -71,6 +77,23 @@ fn rel_ok(rel: &str) -> bool {
     !first
         .trim_end_matches(['.', ' '])
         .eq_ignore_ascii_case(GLANCE_DIR)
+}
+
+/// 从库根往下，第一个不是目录的段起（含它）都是要新建的，必须过 `seg_ok`。
+/// 用 `symlink_metadata`，符号链接不算已有目录，不会借它跳出库。
+fn new_segs_ok(root: &Path, rel: &str) -> bool {
+    let mut d = root.to_path_buf();
+    let mut creating = false;
+    for seg in rel.split('/').filter(|s| !s.is_empty()) {
+        d.push(seg);
+        if !creating && !std::fs::symlink_metadata(&d).is_ok_and(|m| m.is_dir()) {
+            creating = true;
+        }
+        if creating && !seg_ok(seg) {
+            return false;
+        }
+    }
+    true
 }
 
 pub fn collect_target(
@@ -112,6 +135,10 @@ pub fn collect_target(
         d
     };
     if !paths::contains(&root, &dir) {
+        return Err(ErrCode::BadTarget);
+    }
+    // 收集箱名由 `valid_inbox_name` 管；其余目标里，还不存在的段才要过 `seg_ok`。
+    if lib.is_some() && !new_segs_ok(&root, &rel) {
         return Err(ErrCode::BadTarget);
     }
     if !root.is_dir() {
@@ -448,6 +475,79 @@ mod tests {
         for rel in ["运营商业化/谷歌商店", "CONx", "a.b"] {
             assert!(collect_target(&l, true, Some("u"), rel).is_ok(), "{rel}");
         }
+    }
+
+    #[test]
+    fn new_segments_reject_dot_prefix_and_control_chars() {
+        let (_t, _r, l) = setup();
+        for rel in [".xxx", "a/.b", "a\u{1}b", "a\u{7f}", "a\tb", "a\u{0}"] {
+            assert_eq!(
+                collect_target(&l, true, Some("u"), rel).unwrap_err(),
+                ErrCode::BadTarget,
+                "{rel:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn existing_dirs_skip_new_name_rules() {
+        let (_t, root, l) = setup();
+        // 名字里的特殊字符在 Windows 上建不出来，只在非 Windows 上造。
+        let mut names = vec!["CON", "a.", "node_modules"];
+        if cfg!(unix) {
+            names.extend(["What?", "\"精选\"", "b ", "x|y"]);
+        } else {
+            names.retain(|n| !n.ends_with('.') && *n != "CON");
+        }
+        for n in &names {
+            fs::create_dir(root.join(n)).unwrap();
+            let t = collect_target(&l, true, Some("u"), n).unwrap();
+            assert_eq!(t.dir, root.join(n), "{n}");
+        }
+        // 已有的段不过关，其下新建的段仍要过。
+        if cfg!(unix) {
+            assert!(collect_target(&l, true, Some("u"), "What?/新").is_ok());
+            assert_eq!(
+                collect_target(&l, true, Some("u"), "What?/new?").unwrap_err(),
+                ErrCode::BadTarget
+            );
+            // 不存在时同名被拒。
+            assert_eq!(
+                collect_target(&l, true, Some("u"), "Nope?").unwrap_err(),
+                ErrCode::BadTarget
+            );
+            assert_eq!(
+                collect_target(&l, true, Some("u"), "zz.").unwrap_err(),
+                ErrCode::BadTarget
+            );
+        }
+        assert_eq!(
+            collect_target(&l, true, Some("u"), "a/..").unwrap_err(),
+            ErrCode::BadTarget
+        );
+    }
+
+    #[test]
+    fn inbox_name_skips_new_name_rules() {
+        let (_t, root, mut l) = setup();
+        l.inbox = "inbox.".into();
+        let t = collect_target(&l, true, None, "").unwrap();
+        assert_eq!(t.dir, root.join("inbox."));
+        l.inbox = "CON".into();
+        assert!(collect_target(&l, true, None, "").is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlink_segment_is_not_existing_dir() {
+        let (t, root, l) = setup();
+        let outside = t.path().join("outside");
+        fs::create_dir(&outside).unwrap();
+        std::os::unix::fs::symlink(&outside, root.join("What?")).unwrap();
+        assert_eq!(
+            collect_target(&l, true, Some("u"), "What?").unwrap_err(),
+            ErrCode::BadTarget
+        );
     }
 
     #[test]
