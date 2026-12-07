@@ -16,6 +16,8 @@ pub enum LibError {
     Unavailable,
     /// 收集箱名字不合法（空、`.`、`..`、含路径分隔符或系统不允许的字符）。
     InvalidName,
+    /// 新建素材库时同名文件夹（或文件）已存在。
+    Exists,
 }
 
 /// macOS 规范化，Windows 原样（与 `canonical_dest` 一致）。

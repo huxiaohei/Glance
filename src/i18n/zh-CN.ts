@@ -561,6 +561,7 @@ export const zhCN = {
   "menu.rating.clear": "清除",
   "annot.sep": "，",
   "hint.annot.tag": "加标签",
+  "library.err.exists": "已有同名文件夹",
   "library.err.invalidName": "名字不能为空，不能含 / \\ : 等字符",
   "library.defaultSet": "已把“{name}”设为默认素材库",
   "library.removed": "已移除素材库，标注仍保存在文件夹里",

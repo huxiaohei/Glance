@@ -563,6 +563,7 @@ export const en: Record<MessageKey, string> = {
   "menu.rating.clear": "Clear",
   "annot.sep": "; ",
   "hint.annot.tag": "Tag",
+  "library.err.exists": "A folder with that name already exists",
   "library.err.invalidName": "Can't be empty or contain / \\ : and similar characters",
   "library.defaultSet": "“{name}” is now the default library",
   "library.removed": "Library removed. Its annotations are still saved in the folder",

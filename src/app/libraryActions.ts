@@ -23,7 +23,7 @@ function libErrorText(err: unknown): string {
 /** 登记素材库（当前根目录、目录树里的文件夹或系统对话框选的路径），成功或失败都给提示条。 */
 export async function addLibrary(target: AddTarget): Promise<void> {
   // 搜索会话没有真实的根目录，后端也解析不出：当前根 / 目录树目标直接不做
-  if (target.kind !== "path" && isSearchRoot(useCatalog.getState().root)) return;
+  if ((target.kind === "root" || target.kind === "dir") && isSearchRoot(useCatalog.getState().root)) return;
   try {
     const info = await libraryAdd(target);
     showToast({ text: t("library.added", { name: info.name }) });

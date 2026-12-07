@@ -9,15 +9,24 @@ use crate::catalog::registry::FileId;
 use crate::catalog::session::Sessions;
 use crate::fileops::undo::{OpKind, Step, UndoLog};
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use tauri::State;
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum AddTarget {
     Root,
-    Dir { rel: String },
-    Path { path: String },
+    Dir {
+        rel: String,
+    },
+    Path {
+        path: String,
+    },
+    /// 在 `parent` 下新建名为 `name` 的文件夹并登记为素材库。
+    New {
+        parent: String,
+        name: String,
+    },
 }
 
 /// 结果字段之外带上撤销号。
@@ -35,6 +44,8 @@ fn resolve_target(sessions: &Sessions, target: AddTarget) -> Result<PathBuf, Lib
             let root = sessions.root().ok_or(LibError::NotFound)?;
             crate::fileops::commands::resolve_rel_dir(&root, &rel).map_err(|_| LibError::NotFound)
         }
+        // `New` 由 `library_add` 先行处理，不经这里。
+        AddTarget::New { .. } => Err(LibError::NotFound),
         AddTarget::Path { path } => {
             let p = PathBuf::from(path);
             if p.is_absolute() {
@@ -78,8 +89,28 @@ pub fn library_add(
     library: State<'_, Handle>,
     sessions: State<'_, Sessions>,
 ) -> Result<LibraryInfo, LibError> {
+    if let AddTarget::New { parent, name } = target {
+        return add_new(&library, &PathBuf::from(parent), &name);
+    }
     let path = resolve_target(&sessions, target)?;
     library.add(AddPath::Abs(path))
+}
+
+/// 新建文件夹并登记为素材库；登记失败时把刚建的空文件夹删掉。已存在的文件夹绝不动。
+pub(crate) fn add_new(h: &Handle, parent: &Path, name: &str) -> Result<LibraryInfo, LibError> {
+    use crate::fileops::fsx::{self, FsError};
+    if !parent.is_absolute() {
+        return Err(LibError::NotFound);
+    }
+    fsx::validate_name(name).map_err(|_| LibError::InvalidName)?;
+    let dir = parent.join(name);
+    fsx::mkdir_noreplace(&dir).map_err(|e| match e {
+        FsError::Exists => LibError::Exists,
+        _ => LibError::NotWritable,
+    })?;
+    h.add(AddPath::Abs(dir.clone())).inspect_err(|_| {
+        let _ = std::fs::remove_dir(&dir);
+    })
 }
 
 #[tauri::command(async)]
@@ -241,6 +272,54 @@ pub fn annot_open_source(id: u32, app: tauri::AppHandle, library: State<'_, Hand
 mod tests {
     use super::*;
     use crate::library::worker::testkit::Fx;
+
+    #[test]
+    fn add_new_creates_and_registers() {
+        let fx = Fx::new();
+        let parent = fx.dir("p");
+        let info = add_new(&fx.h, &parent, "素材").unwrap();
+        assert!(parent.join("素材").is_dir());
+        assert_eq!(info.name, "素材");
+        assert_eq!(fx.h.list().len(), 1);
+    }
+
+    #[test]
+    fn add_new_existing_folder_is_exists_and_untouched() {
+        let fx = Fx::new();
+        let parent = fx.dir("p");
+        fx.dir("p/素材");
+        std::fs::write(parent.join("素材/a.txt"), b"x").unwrap();
+        assert_eq!(
+            add_new(&fx.h, &parent, "素材").unwrap_err(),
+            LibError::Exists
+        );
+        assert!(parent.join("素材/a.txt").exists());
+        assert!(fx.h.list().is_empty());
+    }
+
+    #[test]
+    fn add_new_rolls_back_when_nested() {
+        let fx = Fx::new();
+        let parent = fx.dir("p");
+        fx.h.add(AddPath::Abs(parent.clone())).unwrap();
+        let err = add_new(&fx.h, &parent, "子").unwrap_err();
+        assert!(matches!(err, LibError::Nested { .. }), "{err:?}");
+        assert!(!parent.join("子").exists());
+    }
+
+    #[test]
+    fn add_new_rejects_relative_parent_and_bad_name() {
+        let fx = Fx::new();
+        assert_eq!(
+            add_new(&fx.h, Path::new("rel"), "x").unwrap_err(),
+            LibError::NotFound
+        );
+        let parent = fx.dir("p");
+        assert_eq!(
+            add_new(&fx.h, &parent, "a/b").unwrap_err(),
+            LibError::InvalidName
+        );
+    }
 
     #[test]
     fn checked_page_accepts_only_http_and_https() {

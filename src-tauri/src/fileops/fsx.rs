@@ -240,6 +240,11 @@ pub fn discard_temp(path: &Path) {
     remove_temp(path);
 }
 
+/// 新建一个目录；已存在即失败（含同名文件），父目录不存在返回 NotFound，绝不动已有内容。
+pub fn mkdir_noreplace(path: &Path) -> Result<(), FsError> {
+    std::fs::create_dir(path).map_err(|e| FsError::from(&e))
+}
+
 /// 文件名或目录名是否可用。拒绝：空、首尾空格、以 '.' 开头、"." 与 ".."、含 '/' '\\' 或 NUL；
 /// 另拒绝 Windows 上不可用的名字（含 <>:"|?* 或控制字符、以 '.' 结尾、保留名 CON PRN AUX NUL COM1–9 LPT1–9，
 /// 不分大小写、带不带扩展名都算）——两个平台用同一套规则，免得在一边起的名字到另一边打不开。
@@ -347,6 +352,19 @@ mod platform {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mkdir_noreplace_creates_then_refuses_existing() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("新库");
+        mkdir_noreplace(&p).unwrap();
+        assert!(p.is_dir());
+        assert_eq!(mkdir_noreplace(&p), Err(FsError::Exists));
+        assert_eq!(
+            mkdir_noreplace(&d.path().join("无/子")),
+            Err(FsError::NotFound)
+        );
+    }
     use std::fs;
     use std::time::{Duration, SystemTime};
 

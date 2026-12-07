@@ -54,7 +54,7 @@ describe("addLibrary", () => {
     expect(toast()?.text).toBe(t("library.added", { name: "新库" }));
   });
 
-  it.each(["forbidden", "notFound", "notWritable", "alreadyAdded", "unavailable", "invalidName"] as const)("LibError %s 的提示文字", async (code) => {
+  it.each(["forbidden", "notFound", "notWritable", "alreadyAdded", "unavailable", "invalidName", "exists"] as const)("LibError %s 的提示文字", async (code) => {
     vi.mocked(libraryAdd).mockRejectedValue({ code });
     await addLibrary({ kind: "root" });
     expect(toast()?.text).toBe(t(`library.err.${code}`));

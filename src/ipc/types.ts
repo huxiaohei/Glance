@@ -89,7 +89,7 @@ export interface ImageDetails {
 export type FsErrorCode = "notFound" | "exists" | "invalidName" | "readOnly" | "diskFull" | "denied"
   | "restoreDenied" | "notInTrash" | "tooLarge" | "notAllowed" | "other";
 export type OpKind = "trash" | "rename" | "move" | "copy" | "edit" | "batch" | "paste" | "annotate" | "collect";
-export type PasteTarget = { kind: "dir"; dir: string } | { kind: "beside"; id: FileId } | { kind: "path"; path: string };
+export type PasteTarget = { kind: "dir"; dir: string } | { kind: "beside"; id: FileId } | { kind: "path"; path: string } | { kind: "new"; parent: string; name: string };
 export interface PasteReport {
   source: "files" | "image" | "none";
   ids: FileId[];
@@ -282,7 +282,7 @@ export type WithToken<T> = T & { token: number | null };
 export type AddTarget = { kind: "root" } | { kind: "dir"; rel: string } | { kind: "path"; path: string };
 export type LibError =
   | { code: "nested"; name: string }
-  | { code: "forbidden" | "notFound" | "notWritable" | "alreadyAdded" | "unavailable" | "invalidName" };
+  | { code: "forbidden" | "notFound" | "notWritable" | "alreadyAdded" | "unavailable" | "invalidName" | "exists" };
 
 // ---- 搜索与筛选（V1.2-C）：与 src-tauri/src/search/ 的序列化逐字对应 ----
 
