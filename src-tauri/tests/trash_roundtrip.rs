@@ -103,3 +103,25 @@ fn trash_then_undo_restores_the_tree() {
     assert_eq!(names_and_contents(dir.path()), before);
     drop(dir);
 }
+
+/// 文件夹进废纸篓再放回，里面的文件都在。只操作测试自己在临时目录里建的文件夹。
+#[test]
+#[ignore]
+fn trash_dir_roundtrip() {
+    let home = dirs::home_dir().expect("home dir");
+    let dir = tempfile::Builder::new()
+        .prefix(".glance-test-")
+        .tempdir_in(home)
+        .unwrap();
+    let folder = dir.path().join("文件夹");
+    std::fs::create_dir_all(folder.join("inner")).unwrap();
+    std::fs::write(folder.join("a.png"), b"a").unwrap();
+    std::fs::write(folder.join("inner/b.png"), b"b").unwrap();
+    let out = ops::trash(std::slice::from_ref(&folder));
+    assert!(out.items[0].is_ok());
+    assert!(!folder.exists());
+    let undone = ops::undo(&out.steps);
+    assert!(undone.failed.is_empty(), "{:?}", undone.failed);
+    assert_eq!(std::fs::read(folder.join("a.png")).unwrap(), b"a");
+    assert_eq!(std::fs::read(folder.join("inner/b.png")).unwrap(), b"b");
+}

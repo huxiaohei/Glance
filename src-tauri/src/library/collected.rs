@@ -229,7 +229,7 @@ impl Worker {
     // ---------- 收集箱计数（设计 8 节） ----------
 
     /// 默认素材库的 uid 与收集箱目录。
-    fn inbox_dir(&self) -> Option<(String, PathBuf)> {
+    pub(super) fn inbox_dir(&self) -> Option<(String, PathBuf)> {
         let uid = self.list.default.clone()?;
         let i = self.meta.iter().position(|m| m.uid == uid)?;
         let dir = self.libs[i].root.join(self.inbox());
@@ -241,6 +241,15 @@ impl Worker {
         let n = |p: &Path| paths::norm(p).unwrap_or_else(|_| p.to_path_buf());
         let (a, b) = (n(a), n(b));
         paths::contains(&a, &b) && paths::contains(&b, &a)
+    }
+
+    /// 文件夹改名与删除要保护的目录：全部已登记素材库的根（含离线的）加默认库的收集箱目录。不新建收集箱。
+    pub fn guarded_dirs(&self) -> Vec<PathBuf> {
+        let mut out: Vec<PathBuf> = self.libs.iter().map(|l| l.root.clone()).collect();
+        if let Some((_, inbox)) = self.inbox_dir() {
+            out.push(inbox);
+        }
+        out
     }
 
     /// 是不是默认库的收集箱目录本身。

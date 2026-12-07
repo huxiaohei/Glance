@@ -88,6 +88,9 @@ pub enum LibraryEvent {
         items: Vec<RootLib>,
         /// 会话根就是默认库的收集箱文件夹。
         inbox: bool,
+        /// 默认库的收集箱在会话根之下时的相对写法（`/` 连接）；根就是收集箱时为空串，不在根下为空。
+        #[serde(skip_serializing_if = "Option::is_none")]
+        inbox_rel: Option<String>,
     },
     Annots {
         generation: u32,

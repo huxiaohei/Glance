@@ -5,7 +5,9 @@ use glance_lib::catalog::registry::{FileId, Registry};
 use glance_lib::catalog::session::Sessions;
 use glance_lib::edit::EditState;
 use glance_lib::edit::commands::{SaveMode, run_save};
-use glance_lib::fileops::commands::{Ctx, Dest, RecentTargets, run_rename, run_transfer, run_undo};
+use glance_lib::fileops::commands::{
+    Ctx, Dest, RecentTargets, run_rename, run_rename_dir, run_transfer, run_trash_dir, run_undo,
+};
 use glance_lib::fileops::ops::Conflict;
 use glance_lib::fileops::undo::{OpKind, UndoLog};
 use glance_lib::library::model::Items;
@@ -156,6 +158,32 @@ fn rename_move_copy_keep_annotations() {
     assert!(items["b.png"].is_live());
     assert_eq!(w.tags_at("sub/b.png"), vec!["角色"]);
     assert_eq!(w.tags_at("b.png"), vec!["角色"]);
+}
+
+#[test]
+fn rename_and_trash_dir_keep_annotations() {
+    let w = World::new();
+    let a = w.img("d/a.png", b"aaa");
+    w.tag(a, "x");
+    let root = w.lib.clone();
+    let (tx, _rx) = std::sync::mpsc::channel();
+    w.sessions.note(1);
+    let (generation, _) = w.sessions.begin(1).unwrap();
+    w.sessions.attach_scoped(generation, root, true, tx);
+
+    let ok = run_rename_dir(&w.sessions, &w.undo, &w.library, "d", "n").unwrap();
+    assert_eq!(ok.dir, "n");
+    let items = w.items();
+    assert_eq!(items["n/a.png"].tags, vec!["x"]);
+    assert_eq!(w.tags_at("n/a.png"), vec!["x"]);
+
+    run_undo(&w.sessions, &w.undo, &w.library);
+    let items = w.items();
+    assert_eq!(items["d/a.png"].tags, vec!["x"]);
+    assert_eq!(w.tags_at("d/a.png"), vec!["x"]);
+
+    // 删除（进废纸篓）文件夹：不在 --ignored 里跑真实废纸篓，这里只验素材库根被拒。
+    assert!(run_trash_dir(&w.sessions, &w.undo, &w.library, "").is_err());
 }
 
 #[test]

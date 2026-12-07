@@ -37,6 +37,10 @@ pub enum OpKind {
     Collect,
     /// 新建文件夹。
     Mkdir,
+    /// 文件夹改名。
+    RenameDir,
+    /// 文件夹移进废纸篓。
+    TrashDir,
 }
 
 pub struct UndoEntry {

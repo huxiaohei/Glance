@@ -342,7 +342,15 @@ fn execute_undo(sessions: &Sessions, library: &Handle, entry: UndoEntry) -> Undo
     let (annot, files): (Vec<Step>, Vec<Step>) = entry.steps.into_iter().partition(is_annot);
     let outcome = ops::undo(&files);
     let failed_paths: Vec<PathBuf> = outcome.failed.iter().map(|(p, _)| p.clone()).collect();
-    library.notify(undo_changes(entry.kind, &files, &failed_paths));
+    if matches!(
+        entry.kind,
+        OpKind::RenameDir | OpKind::TrashDir | OpKind::Mkdir
+    ) {
+        // 目录类撤销：按目录提示让素材库展开跟随，不逐文件报变动。
+        library.hints(outcome.hints.clone());
+    } else {
+        library.notify(undo_changes(entry.kind, &files, &failed_paths));
+    }
     send_hints(sessions, outcome.hints);
     let mut done = outcome.done;
     let mut failed: Vec<UndoFailure> = outcome
@@ -447,6 +455,106 @@ pub fn run_mkdir(
         format!("{parent}/{name}")
     };
     Ok(DirOpOk { token, dir })
+}
+
+/// 文件夹改名与删除的共同前置：有会话、`dir` 不是根本身、是已存在的相对目录、
+/// 不等于也不包含任何受保护目录（素材库的根、默认库的收集箱）。返回会话根与目录的绝对路径。
+fn dir_target(
+    sessions: &Sessions,
+    library: &Handle,
+    dir: &str,
+) -> Result<(PathBuf, PathBuf), FsError> {
+    let root = sessions.root().ok_or(FsError::NotFound)?;
+    if dir.is_empty() {
+        return Err(FsError::NotAllowed);
+    }
+    let abs = resolve_rel_dir(&root, dir)?;
+    if library
+        .guarded_dirs()
+        .iter()
+        .any(|g| crate::library::paths::contains(&abs, g))
+    {
+        return Err(FsError::NotAllowed);
+    }
+    Ok((root, abs))
+}
+
+#[tauri::command(async)]
+pub fn fs_rename_dir(
+    dir: String,
+    name: String,
+    sessions: State<'_, Sessions>,
+    undo: State<'_, UndoLog>,
+    library: State<'_, Handle>,
+) -> Result<DirOpOk, FsError> {
+    run_rename_dir(&sessions, &undo, &library, &dir, &name)
+}
+
+/// 把根目录下的相对目录 `dir` 改名为 `name`（目标已存在即 `Exists`）。结果里的 `dir` 是新的相对写法。
+pub fn run_rename_dir(
+    sessions: &Sessions,
+    undo: &UndoLog,
+    library: &Handle,
+    dir: &str,
+    name: &str,
+) -> Result<DirOpOk, FsError> {
+    super::fsx::validate_name(name)?;
+    let (_, abs) = dir_target(sessions, library, dir)?;
+    let mut outcome = ops::rename(&abs, name);
+    outcome.items.remove(0)?;
+    let token = undo.record(OpKind::RenameDir, outcome.steps);
+    sessions.hint(outcome.hints.clone());
+    library.hints(outcome.hints);
+    let new_dir = match dir.rsplit_once('/') {
+        Some((parent, _)) => format!("{parent}/{name}"),
+        None => name.to_string(),
+    };
+    Ok(DirOpOk {
+        token,
+        dir: new_dir,
+    })
+}
+
+#[tauri::command(async)]
+pub fn fs_trash_dir(
+    dir: String,
+    sessions: State<'_, Sessions>,
+    undo: State<'_, UndoLog>,
+    library: State<'_, Handle>,
+) -> Result<DirOpOk, FsError> {
+    run_trash_dir(&sessions, &undo, &library, &dir)
+}
+
+/// 把根目录下的相对目录 `dir` 移进废纸篓（可撤销）。结果里的 `dir` 仍是原来的相对写法。
+pub fn run_trash_dir(
+    sessions: &Sessions,
+    undo: &UndoLog,
+    library: &Handle,
+    dir: &str,
+) -> Result<DirOpOk, FsError> {
+    let (_, abs) = dir_target(sessions, library, dir)?;
+    let mut outcome = ops::trash(std::slice::from_ref(&abs));
+    outcome.items.remove(0)?;
+    let token = undo.record(OpKind::TrashDir, outcome.steps);
+    sessions.hint(outcome.hints.clone());
+    library.hints(outcome.hints);
+    Ok(DirOpOk {
+        token,
+        dir: dir.to_string(),
+    })
+}
+
+/// 在新的目录会话里打开根下的子目录：路径由后端换算，经已有的打开请求交给前端。
+#[tauri::command]
+pub fn fs_open_subdir(
+    app: tauri::AppHandle,
+    dir: String,
+    sessions: State<'_, Sessions>,
+) -> Result<(), FsError> {
+    let root = sessions.root().ok_or(FsError::NotFound)?;
+    let path = resolve_rel_dir(&root, &dir)?;
+    crate::shell::submit(&app, path);
+    Ok(())
 }
 
 /// 一次撤销对素材库的变动。`failed` 是没能撤销的步骤所针对的路径，这些步骤不报。
@@ -1047,6 +1155,104 @@ mod tests {
             }]
         );
         assert!(w.root().join("新建文件夹").is_dir());
+    }
+
+    fn guarded_handle(dirs: Vec<PathBuf>) -> crate::library::Handle {
+        crate::library::Handle::recording().0.with_guarded(dirs)
+    }
+
+    #[test]
+    fn rename_dir_moves_whole_folder_and_undo_restores() {
+        let w = World::new();
+        w.file("sub/a.png", b"a");
+        let ok = run_rename_dir(&w.sessions, &w.undo, &w.library, "sub", "n").unwrap();
+        assert_eq!(ok.dir, "n");
+        assert!(ok.token.is_some());
+        assert!(w.root().join("n/a.png").is_file());
+        assert!(!w.root().join("sub").exists());
+        let undone = run_undo(&w.sessions, &w.undo, &w.library);
+        assert_eq!(undone.kind, Some(OpKind::RenameDir));
+        assert!(undone.failed.is_empty());
+        assert!(w.root().join("sub/a.png").is_file());
+    }
+
+    #[test]
+    fn rename_nested_dir_keeps_parent_in_result() {
+        let w = World::new();
+        w.file("p/sub/a.png", b"a");
+        let ok = run_rename_dir(&w.sessions, &w.undo, &w.library, "p/sub", "n").unwrap();
+        assert_eq!(ok.dir, "p/n");
+    }
+
+    #[test]
+    fn rename_dir_to_existing_is_exists() {
+        let w = World::new();
+        w.mkdir("sub");
+        w.mkdir("n");
+        assert_eq!(
+            run_rename_dir(&w.sessions, &w.undo, &w.library, "sub", "n"),
+            Err(FsError::Exists)
+        );
+        assert!(w.root().join("sub").is_dir());
+    }
+
+    #[test]
+    fn rename_or_trash_root_is_not_allowed() {
+        let w = World::new();
+        assert_eq!(
+            run_rename_dir(&w.sessions, &w.undo, &w.library, "", "x"),
+            Err(FsError::NotAllowed)
+        );
+        assert_eq!(
+            run_trash_dir(&w.sessions, &w.undo, &w.library, ""),
+            Err(FsError::NotAllowed)
+        );
+    }
+
+    #[test]
+    fn rename_dir_refuses_library_root_and_inbox() {
+        let w = World::new();
+        let lib = w.mkdir("lib");
+        let inbox = w.mkdir("lib2/收集箱");
+        let guarded = guarded_handle(vec![lib, inbox]);
+        assert_eq!(
+            run_rename_dir(&w.sessions, &w.undo, &guarded, "lib", "x"),
+            Err(FsError::NotAllowed)
+        );
+        assert_eq!(
+            run_rename_dir(&w.sessions, &w.undo, &guarded, "lib2/收集箱", "x"),
+            Err(FsError::NotAllowed)
+        );
+        assert!(w.root().join("lib").is_dir());
+        assert!(w.root().join("lib2/收集箱").is_dir());
+        // 素材库里的普通子文件夹可以改名
+        w.mkdir("lib/sub");
+        assert!(run_rename_dir(&w.sessions, &w.undo, &guarded, "lib/sub", "x").is_ok());
+    }
+
+    #[test]
+    fn trash_dir_refuses_when_library_nested_deep() {
+        let w = World::new();
+        let deep = w.mkdir("a/b/c/lib");
+        let guarded = guarded_handle(vec![deep]);
+        assert_eq!(
+            run_trash_dir(&w.sessions, &w.undo, &guarded, "a"),
+            Err(FsError::NotAllowed)
+        );
+        assert!(w.root().join("a/b/c/lib").is_dir());
+    }
+
+    #[test]
+    fn dir_ops_without_session_are_not_found() {
+        let w = World::without_session();
+        assert_eq!(
+            run_trash_dir(&w.sessions, &w.undo, &w.library, "x"),
+            Err(FsError::NotFound)
+        );
+        assert_eq!(
+            run_rename_dir(&w.sessions, &w.undo, &w.library, "x", "y"),
+            Err(FsError::NotFound)
+        );
     }
 
     #[test]

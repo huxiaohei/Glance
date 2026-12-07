@@ -79,6 +79,7 @@ impl Worker {
                     })
                     .collect(),
                 inbox: false,
+                inbox_rel: None,
             });
             return;
         }
@@ -95,10 +96,12 @@ impl Worker {
             })
             .collect();
         let inbox = self.is_inbox_dir(root);
+        let inbox_rel = self.inbox_dir().and_then(|(_, dir)| rel_of(root, &dir));
         self.emit(LibraryEvent::RootLibs {
             generation: *generation,
             items,
             inbox,
+            inbox_rel,
         });
     }
 

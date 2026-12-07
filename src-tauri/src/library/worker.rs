@@ -56,6 +56,7 @@ pub(super) enum Msg {
     InboxUnread(Sender<u32>),
     InboxSeen,
     InboxPath(Sender<Option<PathBuf>>),
+    GuardedDirs(Sender<Vec<PathBuf>>),
     /// 测试用：让工作线程在处理消息时 panic。
     #[cfg(test)]
     Panic,
@@ -69,6 +70,8 @@ enum Inner {
         undos: Arc<Mutex<Vec<u64>>>,
         /// 收到的待登记记录：队列文件与是否运行中新到的。
         collected: Arc<Mutex<Vec<(PathBuf, bool)>>>,
+        /// 测试给定的受保护目录。
+        guarded: Arc<Mutex<Vec<PathBuf>>>,
     },
 }
 
@@ -127,9 +130,19 @@ impl Handle {
                 changes: changes.clone(),
                 undos: Arc::new(Mutex::new(Vec::new())),
                 collected: Arc::new(Mutex::new(Vec::new())),
+                guarded: Arc::new(Mutex::new(Vec::new())),
             },
         };
         (h, changes)
+    }
+
+    /// 测试用：给记录型入口指定受保护目录。
+    #[cfg(test)]
+    pub fn with_guarded(self, dirs: Vec<PathBuf>) -> Handle {
+        if let Inner::Rec { guarded, .. } = &self.inner {
+            *guarded.lock().unwrap() = dirs;
+        }
+        self
     }
 
     /// 记录型入口收到过的待登记记录（队列文件、是否运行中新到的），测试用。
@@ -353,6 +366,14 @@ impl Handle {
     pub fn inbox_path(&self) -> Option<PathBuf> {
         self.ask(Msg::InboxPath, None)
     }
+
+    /// 文件夹改名与删除不许动的目录：全部已登记素材库的根（含离线的）加默认库的收集箱目录（不新建）。
+    pub fn guarded_dirs(&self) -> Vec<PathBuf> {
+        if let Inner::Rec { guarded, .. } = &self.inner {
+            return guarded.lock().unwrap().clone();
+        }
+        self.ask(Msg::GuardedDirs, Vec::new())
+    }
 }
 
 /// 收件口轮询周期：驱动写盘防抖与定时外部检查。
@@ -467,6 +488,9 @@ fn handle(w: &mut super::state::Worker, msg: Msg) {
         Msg::InboxSeen => w.inbox_seen(),
         Msg::InboxPath(r) => {
             let _ = r.send(w.inbox_path());
+        }
+        Msg::GuardedDirs(r) => {
+            let _ = r.send(w.guarded_dirs());
         }
         #[cfg(test)]
         Msg::Panic => panic!("测试用的 panic"),
@@ -1401,6 +1425,7 @@ mod tests {
                         rel: String::new(),
                     }],
                     inbox: false,
+                    inbox_rel: None,
                 }
             })
             .expect("rootLibs");
@@ -1427,6 +1452,7 @@ mod tests {
                 rel: "lib".into(),
             }],
             inbox: false,
+            inbox_rel: Some("lib/收集箱".into()),
         }));
 
         // 迟到的旧会话不覆盖新会话。
@@ -1445,6 +1471,7 @@ mod tests {
             generation: 9,
             items: vec![],
             inbox: false,
+            inbox_rel: None,
         }));
     }
 
@@ -1506,6 +1533,7 @@ mod tests {
                         },
                     ],
                     inbox: false,
+                    inbox_rel: None,
                 }
             })
             .expect("rootLibs");
@@ -1578,6 +1606,52 @@ mod tests {
         assert_eq!(last_inbox_flag(&fx, 2), Some(false));
     }
 
+    fn last_inbox_rel(fx: &Fx, generation: u32) -> Option<Option<String>> {
+        fx.events().iter().rev().find_map(|e| match e {
+            LibraryEvent::RootLibs {
+                generation: g,
+                inbox_rel,
+                ..
+            } if *g == generation => Some(inbox_rel.clone()),
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn root_libs_reports_inbox_rel_when_inbox_under_root() {
+        let fx = Fx::new();
+        let lib = fx.dir("lib");
+        fx.h.add(AddPath::Abs(lib.clone())).unwrap();
+        let name = fx.h.inbox();
+        fx.h.session_opened(1, lib.clone(), true, Vec::new());
+        fx.h.list();
+        assert_eq!(last_inbox_rel(&fx, 1), Some(Some(name.clone())));
+        fx.h.session_opened(2, lib.join(&name), true, Vec::new());
+        fx.h.list();
+        assert_eq!(last_inbox_rel(&fx, 2), Some(Some(String::new())));
+        fx.h.session_opened(3, fx.base.clone(), true, Vec::new());
+        fx.h.list();
+        assert_eq!(last_inbox_rel(&fx, 3), Some(Some(format!("lib/{name}"))));
+        fx.h.session_opened(4, fx.dir("elsewhere"), true, Vec::new());
+        fx.h.list();
+        assert_eq!(last_inbox_rel(&fx, 4), Some(None));
+    }
+
+    #[test]
+    fn guarded_dirs_are_library_roots_plus_default_inbox() {
+        let fx = Fx::new();
+        assert!(fx.h.guarded_dirs().is_empty());
+        let lib = fx.dir("lib");
+        let lib2 = fx.dir("lib2");
+        fx.h.add(AddPath::Abs(lib.clone())).unwrap();
+        fx.h.add(AddPath::Abs(lib2.clone())).unwrap();
+        let name = fx.h.inbox();
+        let g = fx.h.guarded_dirs();
+        assert!(g.contains(&lib) && g.contains(&lib2));
+        assert!(g.contains(&lib.join(&name)));
+        assert!(!g.contains(&lib2.join(&name)), "只有默认库的收集箱");
+    }
+
     #[test]
     fn virtual_and_other_library_roots_are_not_inbox() {
         let fx = Fx::new();
@@ -1626,6 +1700,7 @@ mod tests {
                 rel: "lib".into(),
             }],
             inbox: false,
+            inbox_rel: Some("lib/收集箱".into()),
         }));
         fx.events.lock().unwrap().clear();
         fx.h.remove(LibraryId(info.id)).unwrap();
@@ -1633,6 +1708,7 @@ mod tests {
             generation: 4,
             items: vec![],
             inbox: false,
+            inbox_rel: None,
         }));
     }
 

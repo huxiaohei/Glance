@@ -991,6 +991,7 @@ mod tests {
                 rel: String::new(),
             }],
             inbox: false,
+            inbox_rel: Some("收集箱".into()),
         }));
 
         std::fs::rename(lib.join("a.png"), lib.join("b.png")).unwrap();
