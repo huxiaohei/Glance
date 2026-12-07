@@ -428,11 +428,14 @@ impl Host {
         if let Some(hit) = index.find(size, &hash_bytes(&bytes)) {
             write_record(&self.config_dir, &record(RecordKind::Existing, hit.clone()))
                 .map_err(|_| ErrCode::QueueFailed)?;
-            return Ok(json!({
+            let reveal = crate::collect::reveal::issue(&self.config_dir, &hit, ms).ok();
+            let mut reply = json!({
                 "status": "exists",
                 "name": file_name(&hit),
                 "place": place_of(&root, &hit),
-            }));
+            });
+            with_reveal(&mut reply, reveal);
+            return Ok(reply);
         }
         let name = match f.shot.as_deref().and_then(screenshot_name) {
             // 截图一般是 PNG；内容不是时扩展名仍跟内容走。
@@ -445,11 +448,21 @@ impl Host {
             return Err(ErrCode::QueueFailed);
         }
         index.add(out.path.clone(), size);
-        Ok(json!({
+        let reveal = crate::collect::reveal::issue(&self.config_dir, &out.path, ms).ok();
+        let mut reply = json!({
             "status": "saved",
             "name": file_name(&out.path),
             "place": f.target.place,
-        }))
+        });
+        with_reveal(&mut reply, reveal);
+        Ok(reply)
+    }
+}
+
+/// 令牌签发失败不影响收图结果，只是应答不带 `reveal`。
+fn with_reveal(reply: &mut serde_json::Value, token: Option<String>) {
+    if let Some(t) = token {
+        reply["reveal"] = json!(t);
     }
 }
 
@@ -792,6 +805,30 @@ mod tests {
         );
         assert_eq!(r.source.title, "T");
         assert_eq!(r.tags, vec!["角色".to_string()]);
+    }
+
+    #[test]
+    fn finish_reply_carries_reveal_token() {
+        let e = env();
+        let data = jpeg(7);
+        let mut c = Conn::new(&e.cfg);
+        let r = c.put(&data, 1, json!({}));
+        assert_eq!(r["status"], "saved", "{r}");
+        let t = r["reveal"].as_str().expect("reveal").to_string();
+        assert_eq!(t.len(), 32);
+        assert!(t.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)));
+        let f = e.lib.join("收集箱").join("cyber_ronin_03.jpg");
+        assert_eq!(
+            crate::collect::reveal::resolve(&e.cfg, &t, now_ms()),
+            Some(f)
+        );
+        assert!(!r.to_string().contains(&*e.lib.to_string_lossy()));
+        // 已收过的图也带令牌，指向命中的已有文件。
+        let r2 = c.put(&data, 1, json!({}));
+        assert_eq!(r2["status"], "exists", "{r2}");
+        let t2 = r2["reveal"].as_str().expect("reveal on exists");
+        assert!(crate::collect::reveal::resolve(&e.cfg, t2, now_ms()).is_some());
+        c.close();
     }
 
     #[test]
