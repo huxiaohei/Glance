@@ -54,6 +54,11 @@ button.primary { background: ${ACCENT}; border-color: ${ACCENT}; color: #fff; }
 .picker .list { overflow: auto; display: flex; flex-direction: column; gap: 4px; }
 .picker .path { color: ${MUTED}; }
 .picker .empty { color: ${MUTED}; padding: 6px 0; }
+.picker .newdir { display: flex; flex-direction: column; gap: 4px; }
+.picker .newdir input { background: transparent; color: ${TEXT}; font: inherit; border: 1px solid ${LINE}; border-radius: 6px; padding: 6px 10px; outline: none; }
+.picker .newdir input:focus { border-color: ${ACCENT}; }
+.picker .newdir input[aria-invalid="true"] { border-color: ${ERROR}; }
+.picker .newdir .bad { color: ${ERROR}; font-size: 12px; }
 .picker .foot { display: flex; gap: 8px; justify-content: flex-end; border-top: 1px solid ${LINE}; padding-top: 8px; }
 .collect { width: min(880px, 92vw); height: min(540px, 86vh); display: flex; flex-direction: column; padding: 0; }
 .collect .c-head, .collect .c-foot { display: flex; align-items: center; gap: 10px; padding: 12px 16px; }

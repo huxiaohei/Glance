@@ -21,7 +21,7 @@ export function openPicker(
     backdrop.append(panel);
     root.append(backdrop);
 
-    let lib: string | null = hello.libs.some((l) => l.uid === opts?.lib) ? (opts?.lib as string) : null;
+    let lib: string | null = hello.libs.some((l) => l.uid === opts?.lib && !l.offline) ? (opts?.lib as string) : null;
     let inputRow: HTMLElement | null = null;
     let rel = "";
     let seq = 0;
@@ -111,9 +111,10 @@ export function openPicker(
         input.type = "text";
         const bad = document.createElement("div");
         bad.className = "bad";
+        for (const t of ["keyup", "keypress"]) input.addEventListener(t, (e) => e.stopPropagation());
         input.addEventListener("keydown", (e) => {
           e.stopPropagation(); // 输入框里的键不交给页面
-          if (e.key !== "Enter" || e.isComposing) return;
+          if (e.key !== "Enter" || e.isComposing || e.keyCode === 229) return;
           e.preventDefault();
           if (!validFolderName(input.value)) {
             input.setAttribute("aria-invalid", "true");

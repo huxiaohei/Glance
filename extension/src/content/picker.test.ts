@@ -121,4 +121,90 @@ describe("openPicker", () => {
     esc();
     expect(await p).toBeNull();
   });
+
+  it("keyup and keypress in the input do not leak to the page", async () => {
+    document.body.append(root.host);
+    const seen: string[] = [];
+    const on = (e: Event) => seen.push(e.type);
+    document.addEventListener("keyup", on);
+    document.addEventListener("keypress", on);
+    document.addEventListener("keydown", on);
+    const p = openPicker(root, hello, async () => [], { lib: "u1" });
+    await flush();
+    click("[data-action=newDir]");
+    const input = root.querySelector("input") as HTMLInputElement;
+    for (const t of ["keyup", "keypress", "keydown"]) input.dispatchEvent(new KeyboardEvent(t, { key: "a", bubbles: true, composed: true }));
+    document.removeEventListener("keyup", on);
+    document.removeEventListener("keypress", on);
+    document.removeEventListener("keydown", on);
+    expect(seen).toEqual([]);
+    click("[data-action=cancel]");
+    await p;
+  });
+
+  it("Enter during IME composition (keyCode 229) does not submit", async () => {
+    const p = openPicker(root, hello, async () => [], { lib: "u1" });
+    await flush();
+    click("[data-action=newDir]");
+    const input = root.querySelector("input") as HTMLInputElement;
+    input.value = "ok";
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", keyCode: 229, bubbles: true }));
+    expect(root.querySelector(".backdrop")).not.toBeNull();
+    expect(input.hasAttribute("aria-invalid")).toBe(false);
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    expect(await p).toEqual({ lib: "u1", rel: "ok" });
+  });
+
+  it("opts.lib pointing at an offline library shows the library list", async () => {
+    const h: Hello = { ...hello, libs: [{ uid: "u1", name: "Refs", offline: true }] };
+    const listDirs = vi.fn(async () => []);
+    const p = openPicker(root, h, listDirs, { lib: "u1" });
+    await flush();
+    expect(listDirs).not.toHaveBeenCalled();
+    expect(root.querySelector("[data-lib=u1]")).not.toBeNull();
+    click("[data-lib=u1]");
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    await p;
+  });
+
+  it("an existing folder name returns that rel", async () => {
+    const p = openPicker(root, hello, async (_l, rel) => (rel === "" ? ["a"] : []), { lib: "u1" });
+    await flush();
+    click("[data-action=newDir]");
+    const input = root.querySelector("input") as HTMLInputElement;
+    input.value = "a";
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    expect(await p).toEqual({ lib: "u1", rel: "a" });
+  });
+
+  it("typing clears aria-invalid", async () => {
+    const p = openPicker(root, hello, async () => [], { lib: "u1" });
+    await flush();
+    click("[data-action=newDir]");
+    const input = root.querySelector("input") as HTMLInputElement;
+    input.value = "CON";
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    expect(input.getAttribute("aria-invalid")).toBe("true");
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(input.hasAttribute("aria-invalid")).toBe(false);
+    click("[data-action=cancel]");
+    await p;
+  });
+
+  it("Esc with focus inside the input closes only the input row", async () => {
+    let resolved = false;
+    const p = openPicker(root, hello, async () => [], { lib: "u1" });
+    void p.then(() => (resolved = true));
+    await flush();
+    click("[data-action=newDir]");
+    const input = root.querySelector("input") as HTMLInputElement;
+    document.body.append(root.host);
+    input.focus();
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, composed: true }));
+    await flush();
+    expect(root.querySelector("input")).toBeNull();
+    expect(resolved).toBe(false);
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    expect(await p).toBeNull();
+  });
 });
