@@ -89,7 +89,7 @@ export interface ImageDetails {
 export type FsErrorCode = "notFound" | "exists" | "invalidName" | "readOnly" | "diskFull" | "denied"
   | "restoreDenied" | "notInTrash" | "tooLarge" | "notAllowed" | "other";
 export type OpKind = "trash" | "rename" | "move" | "copy" | "edit" | "batch" | "paste" | "annotate" | "collect";
-export type PasteTarget = { kind: "dir"; dir: string } | { kind: "beside"; id: FileId } | { kind: "path"; path: string } | { kind: "new"; parent: string; name: string };
+export type PasteTarget = { kind: "dir"; dir: string } | { kind: "beside"; id: FileId } | { kind: "path"; path: string };
 export interface PasteReport {
   source: "files" | "image" | "none";
   ids: FileId[];
@@ -279,7 +279,7 @@ export type CollectorBrowser = "chrome" | "edge";
 export interface EditResult { snapshot: number | null; done: number; notInLibrary: number; readOnly: number }
 export interface TagOpResult { snapshot: number | null; done: number; skipped: string[] }
 export type WithToken<T> = T & { token: number | null };
-export type AddTarget = { kind: "root" } | { kind: "dir"; rel: string } | { kind: "path"; path: string };
+export type AddTarget = { kind: "root" } | { kind: "dir"; rel: string } | { kind: "path"; path: string } | { kind: "new"; parent: string; name: string };
 export type LibError =
   | { code: "nested"; name: string }
   | { code: "forbidden" | "notFound" | "notWritable" | "alreadyAdded" | "unavailable" | "invalidName" | "exists" };

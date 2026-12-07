@@ -44,6 +44,12 @@ describe("addLibrary 在搜索会话里", () => {
     await addLibrary({ kind: "path", path: "/x" });
     expect(libraryAdd).toHaveBeenCalledWith({ kind: "path", path: "/x" });
   });
+
+  it("新建素材库（new）照常，参数原样传出", async () => {
+    vi.mocked(libraryAdd).mockResolvedValue(lib({ name: "素材" }));
+    await addLibrary({ kind: "new", parent: "/p", name: "素材" });
+    expect(libraryAdd).toHaveBeenCalledWith({ kind: "new", parent: "/p", name: "素材" });
+  });
 });
 
 describe("addLibrary", () => {
