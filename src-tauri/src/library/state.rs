@@ -45,6 +45,7 @@ pub(super) struct Meta {
     /// 写失败已提示过，成功前不再重复提示。
     pub write_failed: bool,
     pub count: Option<u64>,
+    pub thumbs: Vec<String>,
     /// 已应用到内存、等下次写盘成功后才删的待登记记录文件。
     pub collect_pending: Vec<PathBuf>,
 }
@@ -60,6 +61,7 @@ impl Meta {
             changed_at: Instant::now(),
             write_failed: false,
             count,
+            thumbs: Vec::new(),
             collect_pending: Vec::new(),
         }
     }
@@ -284,6 +286,7 @@ impl Worker {
                 LibState::ReadOnly => LibStateWire::ReadOnly,
             },
             is_default: self.list.default.as_deref() == Some(m.uid.as_str()),
+            thumbs: m.thumbs.clone(),
         }
     }
 
@@ -372,6 +375,7 @@ impl Worker {
                 path: l.root.to_string_lossy().into_owned(),
                 uid: m.uid.clone(),
                 count: m.count,
+                thumbs: m.thumbs.clone(),
             })
             .collect();
         let _ = list::save(&self.config_dir, &self.list);
@@ -538,6 +542,25 @@ impl Worker {
         }
     }
 
+    /// 前端打开 `root` 时汇报的前几张缩略图键：`root` 恰是某个库的根才记下，其余忽略。
+    pub(super) fn note_thumbs(&mut self, root: &Path, mut thumbs: Vec<String>) {
+        thumbs.retain(|k| crate::state::recents::is_cache_key(k));
+        thumbs.truncate(crate::state::recents::RECENT_THUMBS);
+        let Ok(root) = paths::norm(root) else { return };
+        let Some(i) = self.libs.iter().position(|l| {
+            let lr = paths::norm(&l.root).unwrap_or_else(|_| l.root.clone());
+            paths::contains(&lr, &root) && paths::contains(&root, &lr)
+        }) else {
+            return;
+        };
+        if self.meta[i].thumbs == thumbs {
+            return;
+        }
+        self.meta[i].thumbs = thumbs;
+        self.save_list();
+        self.emit_libraries();
+    }
+
     pub(super) fn drain_counts(&mut self) {
         while let Ok((id, n)) = self.count_rx.try_recv() {
             self.apply_count(id, n);
@@ -558,6 +581,7 @@ impl Worker {
         let entries = std::mem::take(&mut self.list.libraries);
         for e in entries {
             let i = self.push_lib(PathBuf::from(&e.path), e.uid, e.count, Items::new());
+            self.meta[i].thumbs = e.thumbs;
             self.open_lib(i);
         }
         self.save_list();

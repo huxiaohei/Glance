@@ -17,7 +17,7 @@ import { useSettings } from "../../stores/settings";
 import { useTagManager } from "../../stores/tagManager";
 import LibrarySettings from "./LibrarySettings";
 
-const lib = (o: Partial<LibraryInfo>): LibraryInfo => ({ id: 1, name: "参考", path: "/r/参考", count: 2341, state: "ready", isDefault: true, ...o });
+const lib = (o: Partial<LibraryInfo>): LibraryInfo => ({ id: 1, name: "参考", path: "/r/参考", count: 2341, state: "ready", isDefault: true, thumbs: [], ...o });
 
 beforeEach(() => {
   setLanguage("zh-CN");

@@ -18,7 +18,7 @@ import { pickDirectory } from "./fileOps";
 import { addLibrary, deleteTag, noticeText, openLibrary, pickAndAddLibrary, removeLibrary, renameTag, setInboxName } from "./libraryActions";
 import { openFolder } from "./openFolder";
 
-const lib = (o: Partial<LibraryInfo>): LibraryInfo => ({ id: 1, name: "参考", path: "/r/参考", count: 3, state: "ready", isDefault: true, ...o });
+const lib = (o: Partial<LibraryInfo>): LibraryInfo => ({ id: 1, name: "参考", path: "/r/参考", count: 3, state: "ready", isDefault: true, thumbs: [], ...o });
 const toast = () => useToast.getState().current;
 
 beforeEach(() => {

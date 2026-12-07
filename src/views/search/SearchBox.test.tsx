@@ -15,7 +15,7 @@ vi.mock("../../app/nativeMenu", () => ({ popup: vi.fn() }));
 
 const input = () => screen.getByRole("searchbox") as HTMLInputElement;
 const type = (v: string) => fireEvent.change(input(), { target: { value: v } });
-const lib = (id: number, name: string) => ({ id, name, path: `/${name}`, count: 1, state: "ready" as const, isDefault: id === 1 });
+const lib = (id: number, name: string) => ({ id, name, path: `/${name}`, count: 1, state: "ready" as const, isDefault: id === 1, thumbs: [] });
 
 beforeEach(() => {
   vi.useFakeTimers();

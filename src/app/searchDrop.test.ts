@@ -60,7 +60,7 @@ describe("dropOnSearch", () => {
   });
 
   it("把路径交给 searchProbePath，成功后加相似条件、范围改为全部素材库", async () => {
-    useLibrary.setState({ libraries: [{ id: 1, name: "L", path: "/l", count: 1, state: "ready", isDefault: true }] });
+    useLibrary.setState({ libraries: [{ id: 1, name: "L", path: "/l", count: 1, state: "ready", isDefault: true, thumbs: [] }] });
     vi.mocked(searchProbePath).mockResolvedValue({ probe: 3, label: "a.png", kind: "file" });
     await dropOnSearch("/x/a.png");
     expect(searchProbePath).toHaveBeenCalledWith("/x/a.png");

@@ -121,6 +121,7 @@ fn collects_through_real_process() {
                 path: lib.to_string_lossy().into_owned(),
                 uid: "u1".into(),
                 count: None,
+                ..Default::default()
             }],
             default: Some("u1".into()),
             inbox: String::new(),

@@ -249,7 +249,7 @@ export type DefaultAppOutcome = "done" | "settings" | "failed";
 export type LibraryId = number;
 export type LibStateWire = "loading" | "ready" | "offline" | "readOnly";
 /** path 仅用于显示 */
-export interface LibraryInfo { id: LibraryId; name: string; path: string; count: number | null; state: LibStateWire; isDefault: boolean }
+export interface LibraryInfo { id: LibraryId; name: string; path: string; count: number | null; state: LibStateWire; isDefault: boolean; thumbs: string[] }
 export interface LibrarySource { page: string; title: string; image: string; collectedMs: number }
 export interface AnnotFull { library: LibraryId; tags: string[]; rating: number | null; note: string | null; source: LibrarySource | null }
 export interface TagInfo { name: string; count: number; depth: number }

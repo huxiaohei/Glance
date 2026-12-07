@@ -49,6 +49,7 @@ pub(super) enum Msg {
     TagRename(String, String, Sender<TagOpResult>),
     TagDelete(String, Sender<TagOpResult>),
     Poke,
+    NoteThumbs(PathBuf, Vec<String>),
     /// 收件进程写下的待登记记录（队列文件路径与内容）与本次启动的时刻：
     /// `ms` 不早于它的记录是运行中新到的（逐条判断）。
     Collected(Vec<(PathBuf, QueueRecord)>, i64),
@@ -317,6 +318,11 @@ impl Handle {
         self.send(Msg::Poke);
     }
 
+    /// 前端打开 `root` 时的前几张缩略图键；`root` 是某个素材库的根才记下。不等回信。
+    pub fn note_thumbs(&self, root: PathBuf, thumbs: Vec<String>) {
+        self.send(Msg::NoteThumbs(root, thumbs));
+    }
+
     /// 交来待登记记录（按文件名排好序）；`started_ms` 是本次启动的时刻，
     /// 逐条按 `ms` 判断是不是运行中新到的。不等回信。记录型入口只记下来。
     pub fn collected(&self, items: Vec<(PathBuf, QueueRecord)>, started_ms: i64) {
@@ -453,6 +459,7 @@ fn handle(w: &mut super::state::Worker, msg: Msg) {
             let _ = r.send(w.tag_delete(&name));
         }
         Msg::Poke => w.external_check(),
+        Msg::NoteThumbs(root, thumbs) => w.note_thumbs(&root, thumbs),
         Msg::Collected(items, started_ms) => w.collected(items, started_ms),
         Msg::InboxUnread(r) => {
             let _ = r.send(w.inbox_unread());
@@ -739,6 +746,51 @@ mod tests {
         assert_eq!(r.snapshot, None);
         fx.h.flush(SEC2);
         assert!(!lib.exists());
+    }
+
+    const K: [&str; 5] = [
+        "00000000000000000000000000000001",
+        "00000000000000000000000000000002",
+        "00000000000000000000000000000003",
+        "00000000000000000000000000000004",
+        "00000000000000000000000000000005",
+    ];
+
+    fn keys() -> Vec<String> {
+        K.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn note_thumbs_on_library_root_is_stored_and_emitted() {
+        let mut fx = Fx::new();
+        let lib = fx.dir("lib");
+        fx.h.add(AddPath::Abs(lib.clone())).unwrap();
+        fx.wait_counted();
+        let libs_events = |fx: &Fx| {
+            fx.events()
+                .iter()
+                .filter(|e| matches!(e, LibraryEvent::Libraries { .. }))
+                .count()
+        };
+        let before = libs_events(&fx);
+        fx.h.note_thumbs(lib.clone(), keys());
+        let list = fx.h.list();
+        assert_eq!(list[0].thumbs.len(), 4);
+        assert_eq!(list[0].thumbs, keys()[..4].to_vec());
+        assert!(libs_events(&fx) > before);
+        fx.restart();
+        assert_eq!(fx.h.list()[0].thumbs, keys()[..4].to_vec());
+    }
+
+    #[test]
+    fn note_thumbs_on_subdir_is_ignored() {
+        let fx = Fx::new();
+        let lib = fx.dir("lib");
+        let sub = fx.dir("lib/sub");
+        fx.h.add(AddPath::Abs(lib)).unwrap();
+        fx.h.note_thumbs(sub, keys());
+        fx.h.note_thumbs(fx.dir("other"), keys());
+        assert!(fx.h.list()[0].thumbs.is_empty());
     }
 
     #[test]

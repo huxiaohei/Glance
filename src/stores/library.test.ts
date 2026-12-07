@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import type { LibraryEvent, LibraryInfo } from "../ipc/types";
 import { useLibrary } from "./library";
 
-const lib = (id: number): LibraryInfo => ({ id, name: `L${id}`, path: "/p", count: null, state: "ready", isDefault: false });
+const lib = (id: number): LibraryInfo => ({ id, name: `L${id}`, path: "/p", count: null, state: "ready", isDefault: false, thumbs: [] });
 beforeEach(() => useLibrary.setState({ libraries: [], generation: 0, rootLibs: [], rootIsInbox: false, tags: null }));
 
 describe("useLibrary", () => {

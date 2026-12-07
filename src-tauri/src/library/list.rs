@@ -1,5 +1,6 @@
 //! 素材库清单：`<配置目录>/libraries.json`。
 
+use crate::state::recents::{RECENT_THUMBS, is_cache_key};
 use crate::state::store;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -11,6 +12,16 @@ pub struct ListEntry {
     pub uid: String,
     #[serde(default)]
     pub count: Option<u64>,
+    /// 打开这个库时前几张图的缩略图缓存键（首页卡片用）。
+    #[serde(default, deserialize_with = "clean_thumbs")]
+    pub thumbs: Vec<String>,
+}
+
+fn clean_thumbs<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+    let mut v = Vec::<String>::deserialize(d)?;
+    v.retain(|k| is_cache_key(k));
+    v.truncate(RECENT_THUMBS);
+    Ok(v)
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -67,6 +78,7 @@ mod tests {
                 path: "/a/lib x#".into(),
                 uid: "u1".into(),
                 count: Some(3),
+                thumbs: vec!["0123456789abcdef0123456789abcdef".into()],
             }],
             default: Some("u1".into()),
             inbox: "_inbox".into(),
@@ -82,6 +94,30 @@ mod tests {
         assert_eq!(g.libraries[0].count, None);
         assert_eq!(g.default, None);
         assert_eq!(g.inbox, "");
+    }
+
+    #[test]
+    fn old_list_without_thumbs_reads_empty() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(
+            tmp.path().join(FILE),
+            r#"{"libraries":[{"path":"/b","uid":"u2"}]}"#,
+        )
+        .unwrap();
+        assert!(load(tmp.path()).libraries[0].thumbs.is_empty());
+    }
+
+    #[test]
+    fn invalid_thumb_keys_dropped() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ok = "0123456789abcdef0123456789abcdef";
+        let json = format!(
+            r#"{{"libraries":[{{"path":"/b","uid":"u2","thumbs":["{ok}","BAD","../x","{ok}","{ok}","{ok}","{ok}"]}}]}}"#
+        );
+        std::fs::write(tmp.path().join(FILE), json).unwrap();
+        let t = load(tmp.path()).libraries.remove(0).thumbs;
+        assert_eq!(t.len(), RECENT_THUMBS);
+        assert!(t.iter().all(|k| k == ok));
     }
 
     #[test]

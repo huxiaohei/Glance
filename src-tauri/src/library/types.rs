@@ -47,6 +47,8 @@ pub struct LibraryInfo {
     pub count: Option<u64>,
     pub state: LibStateWire,
     pub is_default: bool,
+    /// 缩略图缓存键（最多 4 个），首页卡片用。
+    pub thumbs: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]

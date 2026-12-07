@@ -95,7 +95,7 @@ describe("GridToolbar", () => {
     };
 
     it("不是素材库：“设为素材库”，点击登记当前根目录", async () => {
-      vi.mocked(libraryAdd).mockResolvedValue({ id: 1, name: "p", path: "/p", count: null, state: "ready", isDefault: true });
+      vi.mocked(libraryAdd).mockResolvedValue({ id: 1, name: "p", path: "/p", count: null, state: "ready", isDefault: true, thumbs: [] });
       useLibrary.setState({ libraries: [], rootLibs: [] });
       const item = await lastItem();
       expect(item.label).toBe(t("annot.makeLibrary"));
@@ -106,7 +106,7 @@ describe("GridToolbar", () => {
 
     it("已在素材库里：显示“素材库：X”，不可点", async () => {
       useLibrary.setState({
-        libraries: [{ id: 4, name: "参考", path: "/p", count: 1, state: "ready", isDefault: true }],
+        libraries: [{ id: 4, name: "参考", path: "/p", count: 1, state: "ready", isDefault: true, thumbs: [] }],
         rootLibs: [{ id: 4, rel: "" }],
       });
       const item = await lastItem();

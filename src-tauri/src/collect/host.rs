@@ -548,6 +548,7 @@ mod tests {
                     path: lib.to_string_lossy().into_owned(),
                     uid: "u1".into(),
                     count: None,
+                    ..Default::default()
                 }],
                 default: Some("u1".into()),
                 inbox: String::new(),
@@ -946,6 +947,7 @@ mod tests {
                     path: "/somewhere/else".into(),
                     uid: "u2".into(),
                     count: None,
+                    ..Default::default()
                 }],
                 default: Some("u2".into()),
                 inbox: String::new(),
@@ -1039,6 +1041,7 @@ mod tests {
                     path: other.to_string_lossy().into_owned(),
                     uid: "u1".into(),
                     count: None,
+                    ..Default::default()
                 }],
                 default: Some("u1".into()),
                 inbox: String::new(),

@@ -55,7 +55,8 @@ pub async fn open_path(
         return Err(OpenError::Superseded);
     };
     // 上一个目录会话已被取代：素材库线程不再把它的根当作正在看的目录。
-    app.state::<crate::library::Handle>().session_closed(generation);
+    app.state::<crate::library::Handle>()
+        .session_closed(generation);
     let focus = focus_file.as_deref().map(|file| registry.register(file).0);
     let info = RootInfo {
         generation,
@@ -200,8 +201,9 @@ pub fn recents_note(
     registry: State<'_, Arc<Registry>>,
     sessions: State<'_, Sessions>,
     recents: State<'_, RecentsState>,
+    library: State<'_, crate::library::Handle>,
 ) {
-    note_recent(
+    let noted = note_recent(
         &registry,
         &sessions,
         &recents,
@@ -213,6 +215,10 @@ pub fn recents_note(
         include_subdirs,
         resolve_group_by(group_by),
     );
+    // 根恰是某个素材库的根时，素材库工作线程顺手记下缩略图键（首页卡片用）。
+    if let Some((root, thumbs)) = noted {
+        library.note_thumbs(root, thumbs);
+    }
 }
 
 /// 旧前端不带 `groupBy`，按“按目录”记。
@@ -234,20 +240,18 @@ pub(crate) fn note_recent(
     sort: SortKey,
     include_subdirs: bool,
     group_by: GroupBy,
-) {
-    let Some((current, root)) = sessions.current() else {
-        return;
-    };
+) -> Option<(PathBuf, Vec<String>)> {
+    let (current, root) = sessions.current()?;
     // 搜索会话没有真实的根，不记最近目录。
     if current != generation || root.as_os_str().is_empty() {
-        return;
+        return None;
     }
     let under_root = |id: u32| {
         registry
             .path(FileId(id))
             .filter(|p| p.starts_with(&root) && p != &root)
     };
-    let thumbs = first
+    let thumbs: Vec<String> = first
         .iter()
         .take(RECENT_THUMBS)
         .filter_map(|&id| under_root(id))
@@ -256,13 +260,14 @@ pub(crate) fn note_recent(
     let last = last.and_then(under_root).map(|p| rel_path(&root, &p));
     let note = Note {
         count,
-        thumbs,
+        thumbs: thumbs.clone(),
         last,
         sort,
         include_subdirs,
         group_by,
     };
     recents.update(|l| l.note(&root.to_string_lossy(), note));
+    Some((root, thumbs))
 }
 
 /// 订阅缩略图事件，替换上一个订阅者。webview 消失后发送失败，直接忽略。
@@ -315,10 +320,7 @@ pub fn image_status(id: u32, registry: State<'_, Arc<Registry>>) -> Result<Image
 /// 按 ID 核对对比篮里的文件（可能在当前目录之外），顺序与 `ids` 一致；
 /// 未登记、文件不在或不是普通文件的位置为 None。读文件，不上主线程。
 #[tauri::command(async)]
-pub fn basket_check(
-    ids: Vec<u32>,
-    registry: State<'_, Arc<Registry>>,
-) -> Vec<Option<BasketEntry>> {
+pub fn basket_check(ids: Vec<u32>, registry: State<'_, Arc<Registry>>) -> Vec<Option<BasketEntry>> {
     ids.into_iter()
         .map(|id| details::basket_entry(&registry, FileId(id)))
         .collect()
@@ -386,7 +388,12 @@ mod tests {
     }
 
     impl World {
-        fn note(&self, generation: u32, first: &[u32], last: Option<u32>) {
+        fn note(
+            &self,
+            generation: u32,
+            first: &[u32],
+            last: Option<u32>,
+        ) -> Option<(PathBuf, Vec<String>)> {
             note_recent(
                 &self.registry,
                 &self.sessions,
@@ -398,7 +405,7 @@ mod tests {
                 SortKey::Mtime,
                 true,
                 GroupBy::Dir,
-            );
+            )
         }
         fn entry(&self) -> crate::state::recents::RecentEntry {
             self.recents
@@ -413,6 +420,23 @@ mod tests {
     fn recents_note_without_group_by_counts_as_dir() {
         assert_eq!(resolve_group_by(None), GroupBy::Dir);
         assert_eq!(resolve_group_by(Some(GroupBy::Day)), GroupBy::Day);
+    }
+
+    #[test]
+    fn note_recent_returns_root_and_thumbs() {
+        let w = world();
+        let a = w.root.join("a.png");
+        png(&a);
+        let id = w.registry.register(&a).0;
+        let r = w.note(w.generation, &[id], Some(id));
+        assert_eq!(
+            r,
+            Some((
+                w.root.clone(),
+                vec![ThumbCache::key_for_file(&a, Tier::S).unwrap()]
+            ))
+        );
+        assert_eq!(w.note(w.generation + 1, &[id], Some(id)), None);
     }
 
     #[test]

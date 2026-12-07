@@ -157,6 +157,7 @@ mod tests {
                 path: root.to_string_lossy().into_owned(),
                 uid: "u".into(),
                 count: None,
+                ..Default::default()
             }],
             default: Some("u".into()),
             inbox: String::new(),

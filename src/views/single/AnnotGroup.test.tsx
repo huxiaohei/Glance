@@ -24,7 +24,7 @@ beforeEach(() => {
   }
   vi.mocked(tagsList).mockResolvedValue([]);
   vi.mocked(libraryAdd).mockReset();
-  vi.mocked(libraryAdd).mockResolvedValue({ id: 9, name: "p", path: "/p", count: null, state: "ready", isDefault: false });
+  vi.mocked(libraryAdd).mockResolvedValue({ id: 9, name: "p", path: "/p", count: null, state: "ready", isDefault: false, thumbs: [] });
   useCatalog.getState().reset();
   useCatalog.getState().begin({ generation: 1, kind: "folder", path: "/p", name: "p", recursive: true, focus: null });
   useCatalog.getState().apply({ type: "batch", generation: 1, entries: [{ id: 1, relPath: "1.png", size: 1, mtimeMs: 1 }] });

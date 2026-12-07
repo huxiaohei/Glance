@@ -26,7 +26,7 @@ beforeEach(() => {
   useSearch.getState().reset();
   useSmart.setState({ items: [{ id: 4, name: "封面", query: Q }], counts: new Map() });
   useCatalog.setState({ root: { generation: 1, kind: "folder", path: "/r/参考/角", name: "角", recursive: true, focus: null } });
-  useLibrary.setState({ libraries: [{ id: 7, name: "参考", path: "/r/参考", count: 1, state: "ready", isDefault: true }], rootLibs: [{ id: 7, rel: "" }] });
+  useLibrary.setState({ libraries: [{ id: 7, name: "参考", path: "/r/参考", count: 1, state: "ready", isDefault: true, thumbs: [] }], rootLibs: [{ id: 7, rel: "" }] });
   vi.mocked(smartSave).mockResolvedValue({ id: 9, name: "新", query: Q });
   vi.mocked(smartUpdate).mockResolvedValue();
   vi.mocked(smartRename).mockResolvedValue();

@@ -205,6 +205,7 @@ impl Worker {
             path: self.libs[i].root.to_string_lossy().into_owned(),
             uid: self.meta[i].uid.clone(),
             count: self.meta[i].count,
+            thumbs: self.meta[i].thumbs.clone(),
         };
         let entry_uid = entry.uid.clone();
         let was_default = self.list.default.as_deref() == Some(entry.uid.as_str());
@@ -268,6 +269,7 @@ impl Worker {
             return false;
         }
         let i = self.push_lib(root, entry.uid.clone(), entry.count, Items::new());
+        self.meta[i].thumbs = entry.thumbs.clone();
         if was_default {
             self.list.default = Some(entry.uid);
         }
