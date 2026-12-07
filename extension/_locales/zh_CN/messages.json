@@ -125,6 +125,12 @@
   "picker_noDirs": {
     "message": "没有子文件夹"
   },
+  "picker_newDir": {
+    "message": "新建文件夹"
+  },
+  "picker_badName": {
+    "message": "这个名字不能用作文件夹名"
+  },
   "picker_unknown": {
     "message": "不可用"
   },

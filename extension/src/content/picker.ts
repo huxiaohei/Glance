@@ -1,5 +1,6 @@
 import type { Hello } from "../shared/proto";
 import type { Target } from "../shared/targets";
+import { validFolderName } from "./panelModel";
 
 const open = new WeakMap<ShadowRoot, () => void>();
 const msg = (k: string) => chrome.i18n.getMessage(k);
@@ -9,6 +10,7 @@ export function openPicker(
   root: ShadowRoot,
   hello: Hello,
   listDirs: (lib: string, rel: string) => Promise<string[]>,
+  opts?: { lib?: string },
 ): Promise<Target | null> {
   open.get(root)?.(); // 已有一个在开着：先关掉（它返回 null），不叠加
   return new Promise((resolve) => {
@@ -19,7 +21,8 @@ export function openPicker(
     backdrop.append(panel);
     root.append(backdrop);
 
-    let lib: string | null = null;
+    let lib: string | null = hello.libs.some((l) => l.uid === opts?.lib) ? (opts?.lib as string) : null;
+    let inputRow: HTMLElement | null = null;
     let rel = "";
     let seq = 0;
     let done = false;
@@ -35,6 +38,11 @@ export function openPicker(
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         e.stopPropagation();
+        if (inputRow) {
+          inputRow.remove();
+          inputRow = null;
+          return;
+        }
         finish(null);
       }
     };
@@ -55,6 +63,7 @@ export function openPicker(
 
     const render = async () => {
       const my = ++seq;
+      inputRow = null;
       panel.replaceChildren();
       const list = document.createElement("div");
       list.className = "list";
@@ -90,7 +99,39 @@ export function openPicker(
       cancel.addEventListener("click", () => finish(null));
       const foot = document.createElement("div");
       foot.className = "foot";
-      foot.append(cancel, confirm);
+      const newDir = btn(msg("picker_newDir"), { action: "newDir" });
+      newDir.addEventListener("click", () => {
+        if (inputRow) {
+          inputRow.querySelector("input")?.focus();
+          return;
+        }
+        const row = document.createElement("div");
+        row.className = "newdir";
+        const input = document.createElement("input");
+        input.type = "text";
+        const bad = document.createElement("div");
+        bad.className = "bad";
+        input.addEventListener("keydown", (e) => {
+          e.stopPropagation(); // 输入框里的键不交给页面
+          if (e.key !== "Enter" || e.isComposing) return;
+          e.preventDefault();
+          if (!validFolderName(input.value)) {
+            input.setAttribute("aria-invalid", "true");
+            bad.textContent = msg("picker_badName");
+            return;
+          }
+          finish({ lib: here, rel: rel ? `${rel}/${input.value}` : input.value });
+        });
+        input.addEventListener("input", () => {
+          input.removeAttribute("aria-invalid");
+          bad.textContent = "";
+        });
+        row.append(input, bad);
+        inputRow = row;
+        panel.insertBefore(row, list);
+        input.focus();
+      });
+      foot.append(newDir, cancel, confirm);
       panel.append(path, back, list, foot);
 
       let dirs: string[] = [];

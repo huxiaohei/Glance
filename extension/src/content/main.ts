@@ -223,7 +223,7 @@ if (claimInstance(globalThis, undefined, isTop ? document : undefined)) {
         },
         tree: (lib) => trees.get(lib),
         label,
-        pick: (h) => openPicker(mountHost(), h, dirs),
+        pick: (h, lib) => openPicker(mountHost(), h, dirs, { lib }),
         enabled: getDragPanel,
       },
       collect,

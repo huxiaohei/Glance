@@ -125,6 +125,12 @@
   "picker_noDirs": {
     "message": "No subfolders"
   },
+  "picker_newDir": {
+    "message": "New folder"
+  },
+  "picker_badName": {
+    "message": "This name can’t be used for a folder"
+  },
   "picker_unknown": {
     "message": "Unavailable"
   },
