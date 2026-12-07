@@ -14,6 +14,8 @@ pub struct ScanEntry {
 }
 
 pub const BATCH_SIZE: usize = 500;
+/// 一次扫描最多报出的目录数（不含根），防止超大目录树撑爆事件与内存。
+pub const MAX_DIRS: usize = 20_000;
 pub const BATCH_INTERVAL: Duration = Duration::from_millis(50);
 pub const IGNORED_DIRS: [&str; 6] = [
     ".git",
@@ -158,6 +160,29 @@ pub fn scan(
     cancel: &AtomicBool,
     on_batch: &mut dyn FnMut(Vec<ScanEntry>),
 ) -> usize {
+    scan_with_dirs(root, recursive, cancel, on_batch, &mut |_| {})
+}
+
+/// 同 [`scan`]，并把目录（含空目录，不含根本身）按 BATCH_SIZE 分批交给 on_dirs；
+/// 与图片同一次遍历、同一跳过规则，累计至多 MAX_DIRS 个；符号链接目录不算。
+pub fn scan_with_dirs(
+    root: &Path,
+    recursive: bool,
+    cancel: &AtomicBool,
+    on_batch: &mut dyn FnMut(Vec<ScanEntry>),
+    on_dirs: &mut dyn FnMut(Vec<PathBuf>),
+) -> usize {
+    scan_inner(root, recursive, cancel, on_batch, on_dirs, MAX_DIRS)
+}
+
+fn scan_inner(
+    root: &Path,
+    recursive: bool,
+    cancel: &AtomicBool,
+    on_batch: &mut dyn FnMut(Vec<ScanEntry>),
+    on_dirs: &mut dyn FnMut(Vec<PathBuf>),
+    max_dirs: usize,
+) -> usize {
     let mut walker = WalkDir::new(root).follow_links(false);
     if !recursive {
         walker = walker.max_depth(1);
@@ -168,6 +193,8 @@ pub fn scan(
         .filter_entry(|e| e.depth() == 0 || !is_skipped(e));
 
     let mut total = 0;
+    let mut dirs_total = 0usize;
+    let mut pending_dirs: Vec<PathBuf> = Vec::new();
     let mut pending: Vec<ScanEntry> = Vec::new();
     let mut last_emit = Instant::now();
     for entry in iter {
@@ -179,6 +206,16 @@ pub fn scan(
             last_emit = Instant::now();
         }
         let Ok(entry) = entry else { continue };
+        if entry.depth() > 0 && entry.file_type().is_dir() {
+            if dirs_total < max_dirs {
+                dirs_total += 1;
+                pending_dirs.push(entry.path().to_path_buf());
+                if pending_dirs.len() >= BATCH_SIZE {
+                    on_dirs(std::mem::take(&mut pending_dirs));
+                }
+            }
+            continue;
+        }
         if !entry.file_type().is_file() || !is_image_path(entry.path()) {
             continue;
         }
@@ -192,8 +229,13 @@ pub fn scan(
             last_emit = Instant::now();
         }
     }
-    if !pending.is_empty() && !cancel.load(Ordering::Relaxed) {
-        on_batch(pending);
+    if !cancel.load(Ordering::Relaxed) {
+        if !pending.is_empty() {
+            on_batch(pending);
+        }
+        if !pending_dirs.is_empty() {
+            on_dirs(pending_dirs);
+        }
     }
     total
 }
@@ -402,6 +444,75 @@ mod tests {
             .unwrap()
             .as_millis() as i64;
         assert_eq!(got[0].mtime_ms, expected);
+    }
+
+    fn rel(root: &Path, p: &Path) -> String {
+        p.strip_prefix(root)
+            .unwrap()
+            .components()
+            .map(|c| c.as_os_str().to_string_lossy().into_owned())
+            .collect::<Vec<_>>()
+            .join("/")
+    }
+
+    fn dirs_of(root: &Path, recursive: bool) -> Vec<String> {
+        let mut dirs = vec![];
+        scan_with_dirs(
+            root,
+            recursive,
+            &AtomicBool::new(false),
+            &mut |_| {},
+            &mut |d| dirs.extend(d),
+        );
+        let mut rels: Vec<String> = dirs.iter().map(|p| rel(root, p)).collect();
+        rels.sort();
+        rels
+    }
+
+    #[test]
+    fn scan_with_dirs_reports_empty_and_nested_dirs_but_not_skipped() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir.path().join("a/b")).unwrap();
+        fs::create_dir_all(dir.path().join("empty")).unwrap();
+        fs::create_dir_all(dir.path().join(".hidden/x")).unwrap();
+        fs::create_dir_all(dir.path().join("node_modules/y")).unwrap();
+        touch(dir.path(), "a/b/p.png");
+        assert_eq!(dirs_of(dir.path(), true), vec!["a", "a/b", "empty"]);
+    }
+
+    #[test]
+    fn scan_with_dirs_non_recursive_reports_first_level_only() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir.path().join("a/b")).unwrap();
+        fs::create_dir_all(dir.path().join("empty")).unwrap();
+        assert_eq!(dirs_of(dir.path(), false), vec!["a", "empty"]);
+    }
+
+    #[test]
+    fn scan_with_dirs_caps_at_max_dirs() {
+        let dir = tempfile::tempdir().unwrap();
+        for i in 0..25 {
+            fs::create_dir_all(dir.path().join(format!("d{i:02}"))).unwrap();
+        }
+        let mut n = 0;
+        scan_inner(
+            dir.path(),
+            true,
+            &AtomicBool::new(false),
+            &mut |_| {},
+            &mut |d| n += d.len(),
+            10,
+        );
+        assert_eq!(n, 10);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn scan_with_dirs_ignores_symlinked_dirs() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir.path().join("real")).unwrap();
+        std::os::unix::fs::symlink(dir.path().join("real"), dir.path().join("link")).unwrap();
+        assert_eq!(dirs_of(dir.path(), true), vec!["real"]);
     }
 
     #[test]

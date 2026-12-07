@@ -36,6 +36,10 @@ pub struct Dim {
 pub enum CatalogEvent {
     Batch { generation: u32, entries: Vec<Entry> },
     Done { generation: u32, total: usize },
+    /// 扫描到的文件夹（含空文件夹，不含根），相对根、`/` 连接；都排在 `Done` 之前。
+    Dirs { generation: u32, dirs: Vec<String> },
+    /// 监听发现文件夹增减，路径同 `Dirs`。
+    DirsChanged { generation: u32, added: Vec<String>, removed: Vec<String> },
     Dims { generation: u32, items: Vec<Dim> },
     /// 补尺寸与拍摄时间的读取进度，最后一条 `finished` 为 true（搜索会话只发这一条）。
     MetaProgress { generation: u32, done: usize, total: usize, finished: bool },

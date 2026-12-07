@@ -10,7 +10,7 @@ use super::details::file_meta;
 use super::events::{CatalogEvent, Dim, Entry, OpenError};
 use super::reconcile::FsHint;
 use super::registry::{FileId, Registry};
-use super::scan::{Stamp, is_image_path, scan};
+use super::scan::{Stamp, is_image_path, scan_with_dirs};
 use super::watch::SessionMsg;
 use crate::decode::{CodecState, Decoder};
 use crate::search::worker::{EntryMeta, KnownItems};
@@ -96,15 +96,19 @@ pub(crate) fn rel_path(root: &Path, path: &Path) -> String {
 /// 取消是尽力而为：cancel 置位后会尽快停止，但已在途的少量事件仍可能发出；
 /// 它们带着旧的 generation，消费方据此丢弃。
 ///
-/// 返回已登记并推送给前端的条目（路径 → id 与扫描时的版本），供之后的监听比对；
-/// 扫描期间被取消时返回空表。
+/// 返回已登记并推送给前端的条目（路径 → id 与扫描时的版本）与扫描到的文件夹（绝对路径），
+/// 供之后的监听比对；`Dirs` 事件都在 `Done` 之前发出；扫描期间被取消时两者都为空。
 pub fn run(
     generation: u32,
     target: &OpenTarget,
     registry: &Registry,
     cancel: &AtomicBool,
     emit: &(dyn Fn(CatalogEvent) + Sync),
-) -> HashMap<PathBuf, (u32, Stamp)> {
+) -> RunResult {
+    let cancelled = || RunResult {
+        files: HashMap::new(),
+        dirs: Vec::new(),
+    };
     // 每次发出前检查取消；取消是尽力而为，见上方文档注释
     let send = |event: CatalogEvent| -> bool {
         if cancel.load(Ordering::Relaxed) {
@@ -117,41 +121,55 @@ pub fn run(
     let mut registered: Vec<(u32, PathBuf)> = Vec::new();
     let mut known: HashMap<PathBuf, (u32, Stamp)> = HashMap::new();
     let mut emitted = 0usize;
-    scan(&target.root, target.recursive, cancel, &mut |batch| {
-        let entries: Vec<Entry> = batch
-            .into_iter()
-            .map(|item| {
-                let id = registry.register(&item.path).0;
-                let rel_path = rel_path(&target.root, &item.path);
-                let stamp = Stamp {
-                    size: item.size,
-                    mtime_ms: item.mtime_ms,
-                };
-                known.insert(item.path.clone(), (id, stamp));
-                registered.push((id, item.path));
-                Entry {
-                    id,
-                    rel_path,
-                    size: item.size,
-                    mtime_ms: item.mtime_ms,
-                    score: None,
-                    dup: None,
-                }
-            })
-            .collect();
-        let n = entries.len();
-        if send(CatalogEvent::Batch {
-            generation,
-            entries,
-        }) {
-            emitted += n;
-        }
-    });
+    let mut all_dirs: Vec<PathBuf> = Vec::new();
+    scan_with_dirs(
+        &target.root,
+        target.recursive,
+        cancel,
+        &mut |batch| {
+            let entries: Vec<Entry> = batch
+                .into_iter()
+                .map(|item| {
+                    let id = registry.register(&item.path).0;
+                    let rel_path = rel_path(&target.root, &item.path);
+                    let stamp = Stamp {
+                        size: item.size,
+                        mtime_ms: item.mtime_ms,
+                    };
+                    known.insert(item.path.clone(), (id, stamp));
+                    registered.push((id, item.path));
+                    Entry {
+                        id,
+                        rel_path,
+                        size: item.size,
+                        mtime_ms: item.mtime_ms,
+                        score: None,
+                        dup: None,
+                    }
+                })
+                .collect();
+            let n = entries.len();
+            if send(CatalogEvent::Batch {
+                generation,
+                entries,
+            }) {
+                emitted += n;
+            }
+        },
+        &mut |dirs| {
+            let rels = dirs.iter().map(|d| rel_path(&target.root, d)).collect();
+            all_dirs.extend(dirs);
+            send(CatalogEvent::Dirs {
+                generation,
+                dirs: rels,
+            });
+        },
+    );
     if !send(CatalogEvent::Done {
         generation,
         total: emitted,
     }) {
-        return HashMap::new();
+        return cancelled();
     }
 
     let threads = std::thread::available_parallelism()
@@ -225,12 +243,21 @@ pub fn run(
         total,
         finished: true,
     }) {
-        return HashMap::new();
+        return cancelled();
     }
     if cancel.load(Ordering::Relaxed) {
-        return HashMap::new();
+        return cancelled();
     }
-    known
+    RunResult {
+        files: known,
+        dirs: all_dirs,
+    }
+}
+
+/// [`run`] 的结果：已登记的文件与扫描到的文件夹。
+pub struct RunResult {
+    pub files: HashMap<PathBuf, (u32, Stamp)>,
+    pub dirs: Vec<PathBuf>,
 }
 
 /// 当前目录会话已推给前端的条目（与前端看到的一致，随事件更新）：“当前文件夹”搜索懒建索引时用。
@@ -666,7 +693,7 @@ mod tests {
             focus_file: None,
         };
 
-        let known = run(1, &target, &registry, &AtomicBool::new(false), &|_| {});
+        let known = run(1, &target, &registry, &AtomicBool::new(false), &|_| {}).files;
         assert_eq!(known.len(), 2);
         let a = dir.join("a.png");
         let (id, stamp) = known[&a];
@@ -677,10 +704,51 @@ mod tests {
         assert_eq!(Some(stamp), crate::catalog::scan::stamp_of(&a));
 
         let cancel = AtomicBool::new(false);
-        let known = run(2, &target, &registry, &cancel, &|_| {
+        let res = run(2, &target, &registry, &cancel, &|_| {
             cancel.store(true, Ordering::Relaxed)
         });
-        assert!(known.is_empty());
+        assert!(res.files.is_empty() && res.dirs.is_empty());
+    }
+
+    #[test]
+    fn run_emits_dirs_before_done_and_returns_them() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        fs::create_dir_all(dir.join("empty")).unwrap();
+        fs::create_dir_all(dir.join("sub")).unwrap();
+        fs::write(dir.join("sub/a.png"), png(2, 2)).unwrap();
+        let target = OpenTarget {
+            root: dir.to_path_buf(),
+            recursive: true,
+            focus_file: None,
+        };
+        let events = Mutex::new(Vec::new());
+        let res = run(
+            3,
+            &target,
+            &Registry::default(),
+            &AtomicBool::new(false),
+            &|e| events.lock().unwrap().push(e),
+        );
+        let events = events.into_inner().unwrap();
+        let done = events
+            .iter()
+            .position(|e| matches!(e, CatalogEvent::Done { .. }))
+            .unwrap();
+        let mut got: Vec<String> = vec![];
+        for (i, e) in events.iter().enumerate() {
+            if let CatalogEvent::Dirs { generation, dirs } = e {
+                assert_eq!(*generation, 3);
+                assert!(i < done);
+                got.extend(dirs.clone());
+            }
+        }
+        got.sort();
+        assert_eq!(got, vec!["empty", "sub"]);
+        let mut dirs = res.dirs.clone();
+        dirs.sort();
+        assert_eq!(dirs, vec![dir.join("empty"), dir.join("sub")]);
+        assert!(res.files.contains_key(&dir.join("sub/a.png")));
     }
 
     #[test]
@@ -736,7 +804,7 @@ mod tests {
         );
         for (i, e) in events.iter().enumerate() {
             match e {
-                CatalogEvent::Batch { .. } => assert!(i < done_at),
+                CatalogEvent::Batch { .. } | CatalogEvent::Dirs { .. } => assert!(i < done_at),
                 CatalogEvent::Dims { .. } => assert!(i > done_at),
                 CatalogEvent::Done { .. } | CatalogEvent::MetaProgress { .. } => {}
                 other => panic!("打开流程不应发出 {other:?}"),
@@ -775,6 +843,7 @@ mod tests {
                 }
                 CatalogEvent::Done { generation, .. } => assert_eq!(*generation, 9),
                 CatalogEvent::MetaProgress { generation, .. } => assert_eq!(*generation, 9),
+                CatalogEvent::Dirs { generation, .. } => assert_eq!(*generation, 9),
                 other => panic!("打开流程不应发出 {other:?}"),
             }
         }

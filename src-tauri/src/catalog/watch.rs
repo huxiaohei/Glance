@@ -225,7 +225,7 @@ fn serve_with<W, F>(
         Started::Late => {}
     }
 
-    let known = session::run(generation, &target, &registry, &cancel, &*emit);
+    let known = session::run(generation, &target, &registry, &cancel, &*emit).files;
     if !cancel.load(Ordering::Relaxed) {
         let files = known.iter().map(|(p, (id, _))| (*id, p.clone())).collect();
         library.session_opened(generation, target.root.clone(), target.recursive, files);

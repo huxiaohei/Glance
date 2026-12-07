@@ -120,6 +120,7 @@ impl Live {
             }
             CatalogEvent::WatchFailed { .. } => panic!("监听不应失败"),
             CatalogEvent::RootGone { .. } => self.root_gone = true,
+            CatalogEvent::Dirs { .. } | CatalogEvent::DirsChanged { .. } => {}
         }
     }
 
