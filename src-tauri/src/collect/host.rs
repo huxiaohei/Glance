@@ -237,6 +237,9 @@ impl Host {
                 let t = collect_target(&list, h.zh, Some(&lib), &rel)?;
                 Ok(json!({ "dirs": list_dirs(&t.dir) }))
             })),
+            Request::Tree { id, .. } | Request::Reveal { id, .. } => {
+                Some(reply_err(&id, ErrCode::UnknownRequest))
+            }
             Request::Begin {
                 id,
                 v,
@@ -703,7 +706,7 @@ mod tests {
         assert_eq!(r["ok"], true, "{r}");
         assert_eq!(r["id"], "h");
         assert_eq!(r["libs"], json!([]));
-        assert_eq!(r["v"], 1);
+        assert_eq!(r["v"], 2);
         assert_eq!(r["min"], 1);
         assert_eq!(r["default"], Value::Null);
         assert_eq!(c.close(), 0);

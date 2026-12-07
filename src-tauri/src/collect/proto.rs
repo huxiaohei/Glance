@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 use std::io::{self, Read, Write};
 
-pub const PROTO: u32 = 1;
+pub const PROTO: u32 = 2;
 pub const PROTO_MIN: u32 = 1;
 /// 扩展发来的单帧上限。
 pub const MAX_FRAME: usize = 16 << 20;
@@ -74,6 +74,10 @@ pub enum Request {
         rel: String,
     },
     #[serde(rename_all = "camelCase")]
+    Tree { id: String, v: u32, lib: String },
+    #[serde(rename_all = "camelCase")]
+    Reveal { id: String, v: u32, token: String },
+    #[serde(rename_all = "camelCase")]
     Begin {
         id: String,
         v: u32,
@@ -100,7 +104,7 @@ pub enum ParseFail {
     Bad { id: Option<String> },
 }
 
-const KNOWN: [&str; 5] = ["hello", "dirs", "begin", "chunk", "end"];
+const KNOWN: [&str; 7] = ["hello", "dirs", "tree", "reveal", "begin", "chunk", "end"];
 
 pub fn parse_request(bytes: &[u8]) -> Result<Request, ParseFail> {
     let value: serde_json::Value =
@@ -134,6 +138,8 @@ pub enum ErrCode {
     UnknownRequest,
     BadRequest,
     Sequence,
+    RevealGone,
+    RevealFailed,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -249,5 +255,40 @@ mod tests {
         assert_eq!(negotiate(0), Err(ErrCode::Version));
         assert_eq!(negotiate(1), Ok(()));
         assert_eq!(negotiate(2), Ok(()));
+    }
+
+    #[test]
+    fn parse_tree_and_reveal() {
+        assert_eq!(
+            parse_request(br#"{"type":"tree","id":"1","v":2,"lib":"u"}"#).unwrap(),
+            Request::Tree {
+                id: "1".into(),
+                v: 2,
+                lib: "u".into()
+            }
+        );
+        assert_eq!(
+            parse_request(br#"{"type":"reveal","id":"2","v":2,"token":"abc"}"#).unwrap(),
+            Request::Reveal {
+                id: "2".into(),
+                v: 2,
+                token: "abc".into()
+            }
+        );
+    }
+
+    #[test]
+    fn reveal_error_codes_serialize() {
+        let v: serde_json::Value =
+            serde_json::from_slice(&reply_err("1", ErrCode::RevealGone)).unwrap();
+        assert_eq!(v["code"], "revealGone");
+        let v: serde_json::Value =
+            serde_json::from_slice(&reply_err("1", ErrCode::RevealFailed)).unwrap();
+        assert_eq!(v["code"], "revealFailed");
+    }
+
+    #[test]
+    fn proto_is_2_min_1() {
+        assert_eq!((PROTO, PROTO_MIN), (2, 1));
     }
 }
