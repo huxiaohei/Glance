@@ -24,7 +24,8 @@ export interface Hello {
   min: number;
   app: string;
   libs: LibBrief[];
-  default?: string;
+  /** 没有默认库时主机发 `null`；旧主机可能不带这个字段。 */
+  default?: string | null;
   inbox: string;
 }
 

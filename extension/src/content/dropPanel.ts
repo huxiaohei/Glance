@@ -274,7 +274,7 @@ export function installDropPanel(
     const p = el(doc, "div", "panel drop-panel");
     const inbox = el(doc, "div", "inbox");
     inbox.dataset.inbox = "";
-    if (h.default === undefined) {
+    if (h.default == null) {
       inbox.setAttribute("aria-disabled", "true");
       inbox.textContent = msg("panel_noDefault");
     } else {

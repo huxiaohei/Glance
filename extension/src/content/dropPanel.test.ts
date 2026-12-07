@@ -207,13 +207,21 @@ describe("installDropPanel", () => {
   });
 
   it("no default library disables inbox", async () => {
-    h = hello({ default: undefined });
+    // 主机没有默认库时线上格式是 `"default": null`。
+    h = hello({ default: null });
     await startDrag();
     const inbox = q("[data-inbox]")!;
     expect(inbox.getAttribute("aria-disabled")).toBe("true");
     expect(inbox.textContent).toBe("panel_noDefault");
     inbox.dispatchEvent(ev("drop"));
     expect(onDrop).not.toHaveBeenCalled();
+  });
+
+  it("missing default field also disables inbox", async () => {
+    h = hello();
+    delete h.default;
+    await startDrag();
+    expect(q("[data-inbox]")!.getAttribute("aria-disabled")).toBe("true");
   });
 
   it("truncated tree shows note", async () => {
