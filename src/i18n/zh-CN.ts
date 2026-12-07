@@ -127,6 +127,8 @@ export const zhCN = {
   "help.g.dblThumb": "双击缩略图",
   "help.m.rename": "重命名",
   "help.g.dblName": "双击文件名",
+  "help.m.renameDir": "重命名文件夹",
+  "help.g.dblDirName": "双击目录树里的文件夹名",
   "help.m.addSel": "加选 / 取消选中",
   "help.g.modClick": "{mod} + 点击",
   "help.m.rangeSel": "连续选择",

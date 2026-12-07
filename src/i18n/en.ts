@@ -129,6 +129,8 @@ export const en: Record<MessageKey, string> = {
   "help.g.dblThumb": "Double-click a thumbnail",
   "help.m.rename": "Rename",
   "help.g.dblName": "Double-click the name",
+  "help.m.renameDir": "Rename a folder",
+  "help.g.dblDirName": "Double-click the folder name in the tree",
   "help.m.addSel": "Add to / remove from selection",
   "help.g.modClick": "{mod} + click",
   "help.m.rangeSel": "Select a range",

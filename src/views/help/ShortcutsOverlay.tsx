@@ -23,6 +23,7 @@ const MOUSE: [MessageKey, MouseRow[]][] = [
     [
       ["help.m.view", "help.g.dblThumb"],
       ["help.m.rename", "help.g.dblName"],
+      ["help.m.renameDir", "help.g.dblDirName"],
       ["help.m.addSel", "help.g.modClick"],
       ["help.m.rangeSel", "help.g.shiftClick"],
       ["help.m.boxSel", "help.g.dragEmpty"],
