@@ -283,7 +283,7 @@ fn collect_one(cfg: &Path, lib: &Path) -> (String, std::path::PathBuf) {
     let token = e["reveal"].as_str().expect("reveal").to_string();
     drop(w);
     assert_eq!(wait(&mut child, Duration::from_secs(5)), Some(0));
-    (token, lib.join("收集箱/rv_01.jpg"))
+    (token, lib.join("收集箱").join("rv_01.jpg"))
 }
 
 fn reveal_once(cfg: &Path, dry: &Path, token: &str) -> Value {
