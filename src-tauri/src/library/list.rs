@@ -31,6 +31,20 @@ pub struct ListFile {
     pub default: Option<String>,
     /// 空串表示“还没定”，由 worker 按界面语言补上。
     pub inbox: String,
+    /// 首页收集箱行：上次打开收集箱时记下的张数与缩略图键。
+    /// 只在 `uid` 仍是默认库、`name` 仍是收集箱名时有效，否则当作没有。
+    pub inbox_card: Option<InboxCard>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InboxCard {
+    pub uid: String,
+    pub name: String,
+    #[serde(default)]
+    pub count: Option<u64>,
+    #[serde(default, deserialize_with = "clean_thumbs")]
+    pub thumbs: Vec<String>,
 }
 
 const FILE: &str = "libraries.json";
@@ -82,6 +96,7 @@ mod tests {
             }],
             default: Some("u1".into()),
             inbox: "_inbox".into(),
+            inbox_card: None,
         };
         save(tmp.path(), &f).unwrap();
         assert_eq!(load(tmp.path()), f);

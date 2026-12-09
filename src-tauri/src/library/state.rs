@@ -2,7 +2,7 @@
 //! 标注改动与撤销在 `annot.rs`，登记与移除在 `register.rs`。
 
 use super::follow::{self, Change, Disk, Lib};
-use super::list::{self, ListEntry, ListFile};
+use super::list::{self, InboxCard, ListEntry, ListFile};
 use super::model::{Items, LibraryId, Record};
 use super::paths::{self, Forbidden};
 use super::recover::{self, FileInfo, RealDisk};
@@ -285,9 +285,29 @@ impl Worker {
                 LibState::Offline => LibStateWire::Offline,
                 LibState::ReadOnly => LibStateWire::ReadOnly,
             },
-            is_default: self.list.default.as_deref() == Some(m.uid.as_str()),
+            is_default: self.is_default_uid(&m.uid),
             thumbs: m.thumbs.clone(),
+            inbox: self.is_default_uid(&m.uid).then(|| {
+                let name = self.inbox();
+                let card = self.inbox_card();
+                InboxInfo {
+                    path: self.libs[i].root.join(&name).to_string_lossy().into_owned(),
+                    count: card.and_then(|c| c.count),
+                    thumbs: card.map(|c| c.thumbs.clone()).unwrap_or_default(),
+                }
+            }),
         }
+    }
+
+    fn is_default_uid(&self, uid: &str) -> bool {
+        self.list.default.as_deref() == Some(uid)
+    }
+
+    /// 首页收集箱行记下的张数与缩略图：默认库或收集箱名换过就作废。
+    pub(super) fn inbox_card(&self) -> Option<&InboxCard> {
+        let card = self.list.inbox_card.as_ref()?;
+        (self.list.default.as_deref() == Some(card.uid.as_str()) && card.name == self.inbox())
+            .then_some(card)
     }
 
     pub fn infos(&self) -> Vec<LibraryInfo> {
@@ -542,10 +562,28 @@ impl Worker {
         }
     }
 
-    /// 前端打开 `root` 时汇报的前几张缩略图键：`root` 恰是某个库的根才记下，其余忽略。
-    pub(super) fn note_thumbs(&mut self, root: &Path, mut thumbs: Vec<String>) {
+    /// 前端打开 `root` 时汇报的前几张缩略图键与张数：`root` 恰是某个库的根时记下缩略图，
+    /// 是默认库的收集箱时记下缩略图与张数（首页收集箱行），其余忽略。
+    pub(super) fn note_thumbs(&mut self, root: &Path, mut thumbs: Vec<String>, count: u64) {
         thumbs.retain(|k| crate::state::recents::is_cache_key(k));
         thumbs.truncate(crate::state::recents::RECENT_THUMBS);
+        if self.is_inbox_dir(root) {
+            let Some((uid, _)) = self.inbox_dir() else {
+                return;
+            };
+            let card = InboxCard {
+                uid,
+                name: self.inbox(),
+                count: Some(count),
+                thumbs,
+            };
+            if self.list.inbox_card.as_ref() != Some(&card) {
+                self.list.inbox_card = Some(card);
+                self.save_list();
+                self.emit_libraries();
+            }
+            return;
+        }
         let Ok(root) = paths::norm(root) else { return };
         let Some(i) = self.libs.iter().position(|l| {
             let lr = paths::norm(&l.root).unwrap_or_else(|_| l.root.clone());

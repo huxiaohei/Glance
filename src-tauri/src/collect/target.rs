@@ -2,9 +2,9 @@
 
 use super::proto::ErrCode;
 use crate::catalog::scan::IGNORED_DIRS;
-use crate::library::list::{load_checked, ListFile};
+use crate::library::list::{ListFile, load_checked};
 use crate::library::paths;
-use crate::library::state::{lib_name, GLANCE_DIR};
+use crate::library::state::{GLANCE_DIR, lib_name};
 use crate::library::store::{self, Probe};
 use serde::Serialize;
 use std::path::{Path, PathBuf};
@@ -302,6 +302,7 @@ mod tests {
             }],
             default: Some("u".into()),
             inbox: String::new(),
+            inbox_card: None,
         }
     }
 

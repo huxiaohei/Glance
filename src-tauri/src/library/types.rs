@@ -49,6 +49,18 @@ pub struct LibraryInfo {
     pub is_default: bool,
     /// 缩略图缓存键（最多 4 个），首页卡片用。
     pub thumbs: Vec<String>,
+    /// 只有默认库带：首页的收集箱行。
+    pub inbox: Option<InboxInfo>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InboxInfo {
+    /// 仅用于显示；打开收集箱走 `library_open_inbox`。
+    pub path: String,
+    /// 上次打开收集箱时的张数加之后收进来的；没打开过为 `None`。
+    pub count: Option<u64>,
+    pub thumbs: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]

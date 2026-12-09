@@ -215,9 +215,9 @@ pub fn recents_note(
         include_subdirs,
         resolve_group_by(group_by),
     );
-    // 根恰是某个素材库的根时，素材库工作线程顺手记下缩略图键（首页卡片用）。
+    // 根恰是某个素材库的根或默认库的收集箱时，素材库工作线程顺手记下缩略图键与张数（首页卡片用）。
     if let Some((root, thumbs)) = noted {
-        library.note_thumbs(root, thumbs);
+        library.note_thumbs(root, thumbs, u64::from(count));
     }
 }
 

@@ -49,7 +49,7 @@ pub(super) enum Msg {
     TagRename(String, String, Sender<TagOpResult>),
     TagDelete(String, Sender<TagOpResult>),
     Poke,
-    NoteThumbs(PathBuf, Vec<String>),
+    NoteThumbs(PathBuf, Vec<String>, u64),
     /// 收件进程写下的待登记记录（队列文件路径与内容）与本次启动的时刻：
     /// `ms` 不早于它的记录是运行中新到的（逐条判断）。
     Collected(Vec<(PathBuf, QueueRecord)>, i64),
@@ -340,9 +340,9 @@ impl Handle {
         self.send(Msg::Poke);
     }
 
-    /// 前端打开 `root` 时的前几张缩略图键；`root` 是某个素材库的根才记下。不等回信。
-    pub fn note_thumbs(&self, root: PathBuf, thumbs: Vec<String>) {
-        self.send(Msg::NoteThumbs(root, thumbs));
+    /// 前端打开 `root` 时的前几张缩略图键与张数；`root` 是某个素材库的根或默认库的收集箱才记下。不等回信。
+    pub fn note_thumbs(&self, root: PathBuf, thumbs: Vec<String>, count: u64) {
+        self.send(Msg::NoteThumbs(root, thumbs, count));
     }
 
     /// 交来待登记记录（按文件名排好序）；`started_ms` 是本次启动的时刻，
@@ -490,7 +490,7 @@ fn handle(w: &mut super::state::Worker, msg: Msg) {
             let _ = r.send(w.tag_delete(&name));
         }
         Msg::Poke => w.external_check(),
-        Msg::NoteThumbs(root, thumbs) => w.note_thumbs(&root, thumbs),
+        Msg::NoteThumbs(root, thumbs, count) => w.note_thumbs(&root, thumbs, count),
         Msg::Collected(items, started_ms) => w.collected(items, started_ms),
         Msg::InboxUnread(r) => {
             let _ = r.send(w.inbox_unread());
@@ -807,7 +807,7 @@ mod tests {
                 .count()
         };
         let before = libs_events(&fx);
-        fx.h.note_thumbs(lib.clone(), keys());
+        fx.h.note_thumbs(lib.clone(), keys(), 5);
         let list = fx.h.list();
         assert_eq!(list[0].thumbs.len(), 4);
         assert_eq!(list[0].thumbs, keys()[..4].to_vec());
@@ -822,9 +822,49 @@ mod tests {
         let lib = fx.dir("lib");
         let sub = fx.dir("lib/sub");
         fx.h.add(AddPath::Abs(lib)).unwrap();
-        fx.h.note_thumbs(sub, keys());
-        fx.h.note_thumbs(fx.dir("other"), keys());
+        fx.h.note_thumbs(sub, keys(), 5);
+        fx.h.note_thumbs(fx.dir("other"), keys(), 5);
         assert!(fx.h.list()[0].thumbs.is_empty());
+    }
+
+    #[test]
+    fn default_library_carries_inbox_card() {
+        let mut fx = Fx::new();
+        let l1 = fx.dir("l1");
+        let l2 = fx.dir("l2");
+        fx.h.add(AddPath::Abs(l1.clone())).unwrap();
+        let i2 = fx.h.add(AddPath::Abs(l2.clone())).unwrap();
+        fx.wait_counted();
+        let list = fx.h.list();
+        let card = list[0].inbox.clone().expect("默认库带收集箱");
+        assert_eq!(PathBuf::from(&card.path), l1.join("收集箱"));
+        assert_eq!(card.count, None);
+        assert!(card.thumbs.is_empty());
+        assert!(list[1].inbox.is_none(), "非默认库不带收集箱");
+
+        fx.h.note_thumbs(l1.join("收集箱"), keys(), 7);
+        let card = fx.h.list()[0].inbox.clone().unwrap();
+        assert_eq!(card.thumbs, keys()[..4].to_vec());
+        assert_eq!(card.count, Some(7));
+        assert!(fx.h.list()[0].thumbs.is_empty(), "收集箱的缩略图不算库根的");
+        fx.restart();
+        let card = fx.h.list()[0].inbox.clone().unwrap();
+        assert_eq!((card.thumbs.len(), card.count), (4, Some(7)));
+
+        // 默认库换了：新默认库的收集箱从空开始，不沿用旧的。
+        fx.h.set_default(LibraryId(i2.id));
+        let list = fx.h.list();
+        assert!(list[0].inbox.is_none());
+        let card = list[1].inbox.clone().unwrap();
+        assert_eq!(PathBuf::from(&card.path), l2.join("收集箱"));
+        assert!(card.thumbs.is_empty() && card.count.is_none());
+
+        // 收集箱改名：旧名字下记的作废。
+        fx.h.note_thumbs(l2.join("收集箱"), keys(), 3);
+        fx.h.set_inbox("网页".into()).unwrap();
+        let card = fx.h.list()[1].inbox.clone().unwrap();
+        assert_eq!(PathBuf::from(&card.path), l2.join("网页"));
+        assert!(card.thumbs.is_empty() && card.count.is_none());
     }
 
     #[test]

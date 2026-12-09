@@ -284,6 +284,14 @@ impl Worker {
         if n == 0 {
             return;
         }
+        // 首页收集箱行的张数：打开过才有，之后收进来的照加（正开着收集箱也加）。
+        if self.inbox_card().is_some_and(|c| c.count.is_some())
+            && let Some(c) = self.list.inbox_card.as_mut()
+        {
+            c.count = c.count.map(|k| k + n as u64);
+            self.save_list();
+            self.emit_libraries();
+        }
         // 正开着收集箱：用户眼前看得到新图，不计数（与打开时清零同一个判断）。
         if self
             .session
@@ -1092,6 +1100,27 @@ mod tests {
         );
         fx.h.collected(vec![item], LIVE);
         fx.h.flush(SEC2);
+    }
+
+    #[test]
+    fn landed_images_bump_inbox_card_count() {
+        let fx = Fx::new();
+        let lib = fx.dir("lib");
+        fx.h.add(AddPath::Abs(lib.clone())).unwrap();
+        let inbox = lib.join("收集箱");
+        put_in_inbox(&fx, &inbox, "a.png");
+        assert_eq!(
+            fx.h.list()[0].inbox.clone().unwrap().count,
+            None,
+            "没打开过就不知道张数"
+        );
+        fx.h.note_thumbs(inbox.clone(), Vec::new(), 2);
+        put_in_inbox(&fx, &inbox, "b.png");
+        assert_eq!(fx.h.list()[0].inbox.clone().unwrap().count, Some(3));
+        // 正开着收集箱时不计未读，张数照样加。
+        fx.h.session_opened(1, inbox.clone(), true, Vec::new());
+        put_in_inbox(&fx, &inbox, "c.png");
+        assert_eq!(fx.h.list()[0].inbox.clone().unwrap().count, Some(4));
     }
 
     #[test]

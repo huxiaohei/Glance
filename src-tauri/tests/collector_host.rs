@@ -132,6 +132,7 @@ fn collects_through_real_process() {
             }],
             default: Some("u1".into()),
             inbox: String::new(),
+            inbox_card: None,
         },
     )
     .unwrap();
@@ -207,6 +208,7 @@ fn tree_lists_library_dirs() {
             }],
             default: Some("u1".into()),
             inbox: String::new(),
+            inbox_card: None,
         },
     )
     .unwrap();
@@ -248,6 +250,7 @@ fn reveal_setup(t: &Path) -> (std::path::PathBuf, std::path::PathBuf) {
             }],
             default: Some("u1".into()),
             inbox: String::new(),
+            inbox_card: None,
         },
     )
     .unwrap();

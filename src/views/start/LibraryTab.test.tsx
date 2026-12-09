@@ -75,6 +75,25 @@ describe("LibraryTab", () => {
     expect(openInbox).toHaveBeenCalled();
   });
 
+  it("inbox_row_shows_thumbs_path_and_count_like_library_rows", () => {
+    useLibrary.setState({
+      libraries: [lib({ isDefault: true, inbox: { path: "/r/参考/收集箱", count: 12, thumbs: ["i1", "i2"] } })],
+    });
+    render(<LibraryTab />);
+    const row = screen.getByTitle("/r/参考/收集箱");
+    expect(row.textContent).toContain(t("sidebar.inbox"));
+    expect(row.querySelector(".recent-path")!.textContent).toBe("/r/参考/收集箱");
+    expect(row.querySelector(".recent-count")!.textContent).toBe(t("start.count", { n: 12 }));
+    expect(row.querySelectorAll(".recent-thumb").length).toBe(4);
+    expect([...row.querySelectorAll("img")].map((i) => i.getAttribute("src"))).toEqual([thumbKeyUrl("i1"), thumbKeyUrl("i2")]);
+  });
+
+  it("inbox_row_without_count_when_never_opened", () => {
+    useLibrary.setState({ libraries: [lib({ isDefault: true, inbox: { path: "/r/参考/收集箱", count: null, thumbs: [] } })] });
+    render(<LibraryTab />);
+    expect(screen.getByTitle("/r/参考/收集箱").querySelector(".recent-count")).toBeNull();
+  });
+
   it("inbox_row_disabled_when_default_library_offline", () => {
     useLibrary.setState({ libraries: [lib({ isDefault: true, state: "offline" })] });
     render(<LibraryTab />);

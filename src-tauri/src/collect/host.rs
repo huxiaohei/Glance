@@ -243,9 +243,7 @@ impl Host {
                 let tree = list_tree(&t.lib_root);
                 Ok(json!({ "dirs": tree.dirs, "truncated": tree.truncated }))
             })),
-            Request::Reveal { id, v, token } => {
-                Some(self.reply(&id, v, |h| h.reveal(&token)))
-            }
+            Request::Reveal { id, v, token } => Some(self.reply(&id, v, |h| h.reveal(&token))),
             Request::Begin {
                 id,
                 v,
@@ -321,8 +319,8 @@ impl Host {
 
     /// 令牌换路径：查不到、文件没了、或不在任何素材库里都按“已失效”答；交给 Glance 失败才是 `RevealFailed`。
     fn reveal(&self, token: &str) -> Result<serde_json::Value, ErrCode> {
-        let path = super::reveal::resolve(&self.config_dir, token, now_ms())
-            .ok_or(ErrCode::RevealGone)?;
+        let path =
+            super::reveal::resolve(&self.config_dir, token, now_ms()).ok_or(ErrCode::RevealGone)?;
         let list = load_list(&self.config_dir)?;
         let inside = list
             .libraries
@@ -590,6 +588,7 @@ mod tests {
                 }],
                 default: Some("u1".into()),
                 inbox: String::new(),
+                inbox_card: None,
             },
         )
         .unwrap();
@@ -834,7 +833,10 @@ mod tests {
         assert_eq!(r["status"], "saved", "{r}");
         let t = r["reveal"].as_str().expect("reveal").to_string();
         assert_eq!(t.len(), 32);
-        assert!(t.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)));
+        assert!(
+            t.bytes()
+                .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+        );
         let f = e.lib.join("收集箱").join("cyber_ronin_03.jpg");
         assert_eq!(
             crate::collect::reveal::resolve(&e.cfg, &t, now_ms()),
@@ -1013,6 +1015,7 @@ mod tests {
                 }],
                 default: Some("u2".into()),
                 inbox: String::new(),
+                inbox_card: None,
             },
         )
         .unwrap();
@@ -1107,6 +1110,7 @@ mod tests {
                 }],
                 default: Some("u1".into()),
                 inbox: String::new(),
+                inbox_card: None,
             },
         )
         .unwrap();

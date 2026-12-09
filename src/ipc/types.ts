@@ -254,7 +254,9 @@ export type DefaultAppOutcome = "done" | "settings" | "failed";
 export type LibraryId = number;
 export type LibStateWire = "loading" | "ready" | "offline" | "readOnly";
 /** path 仅用于显示 */
-export interface LibraryInfo { id: LibraryId; name: string; path: string; count: number | null; state: LibStateWire; isDefault: boolean; thumbs: string[] }
+/** 首页收集箱行（只有默认库带）：path 仅用于显示，打开走 library_open_inbox；count 在没打开过收集箱时为 null */
+export interface InboxInfo { path: string; count: number | null; thumbs: string[] }
+export interface LibraryInfo { id: LibraryId; name: string; path: string; count: number | null; state: LibStateWire; isDefault: boolean; thumbs: string[]; inbox?: InboxInfo | null }
 export interface LibrarySource { page: string; title: string; image: string; collectedMs: number }
 export interface AnnotFull { library: LibraryId; tags: string[]; rating: number | null; note: string | null; source: LibrarySource | null }
 export interface TagInfo { name: string; count: number; depth: number }
